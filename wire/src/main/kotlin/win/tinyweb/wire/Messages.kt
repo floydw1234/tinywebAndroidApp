@@ -1,0 +1,392 @@
+package win.tinyweb.wire
+
+// Mirrors TinyWebC/src/proto — only the chat-path messages are implemented.
+
+data class DeviceCertificate(
+    val memberPubkey: ByteArray,
+    val devicePubkey: ByteArray,
+    val label: String,
+    val issuedAt: Long,
+    val expiresAt: Long,
+    val signature: ByteArray,
+) {
+    fun serialize(): ByteArray = ProtoWriter.concat(
+        ProtoWriter.bytesField(1, memberPubkey),
+        ProtoWriter.bytesField(2, devicePubkey),
+        ProtoWriter.stringField(3, label),
+        ProtoWriter.varintField(4, issuedAt),
+        ProtoWriter.varintField(5, expiresAt),
+        ProtoWriter.bytesField(6, signature),
+    )
+
+    companion object {
+        fun parse(bytes: ByteArray): DeviceCertificate {
+            var member = ByteArray(0); var device = ByteArray(0)
+            var label = ""; var issued = 0L; var expires = 0L
+            var sig = ByteArray(0)
+            val r = ProtoReader(bytes)
+            while (true) {
+                val (field, wt) = r.nextTag() ?: break
+                when (field) {
+                    1 -> member = r.readBytes()
+                    2 -> device = r.readBytes()
+                    3 -> label = String(r.readBytes(), Charsets.UTF_8)
+                    4 -> issued = r.readVarintValue()
+                    5 -> expires = r.readVarintValue()
+                    6 -> sig = r.readBytes()
+                    else -> r.skip(wt)
+                }
+            }
+            return DeviceCertificate(member, device, label, issued, expires, sig)
+        }
+    }
+}
+
+data class EnvelopeHeader(
+    val version: Int = 1,
+    val contentType: Int = 0,
+    val schemaVersion: Int = 1,
+    val timestamp: Long = 0L,
+    val senderPubkey: ByteArray = ByteArray(0),
+    val recipientsPubkey: List<ByteArray> = emptyList(),
+    val groupId: ByteArray = ByteArray(0),
+) {
+    fun serialize(): ByteArray {
+        var out = ProtoWriter.concat(
+            ProtoWriter.varintField(1, version.toLong()),
+            ProtoWriter.varintField(2, contentType.toLong()),
+            ProtoWriter.varintField(3, schemaVersion.toLong()),
+            ProtoWriter.varintField(4, timestamp),
+            ProtoWriter.bytesField(5, senderPubkey),
+        )
+        for (r in recipientsPubkey) out += ProtoWriter.bytesField(6, r)
+        out += ProtoWriter.bytesField(7, groupId)
+        return out
+    }
+}
+
+data class RecipientKeyWrap(
+    val recipientPubkey: ByteArray,
+    val keyNonce: ByteArray,
+    val wrappedKey: ByteArray,
+) {
+    fun serialize(): ByteArray = ProtoWriter.concat(
+        ProtoWriter.bytesField(1, recipientPubkey),
+        ProtoWriter.bytesField(2, keyNonce),
+        ProtoWriter.bytesField(3, wrappedKey),
+    )
+
+    companion object {
+        fun parse(bytes: ByteArray): RecipientKeyWrap {
+            var pk = ByteArray(0); var nonce = ByteArray(0); var wrapped = ByteArray(0)
+            val r = ProtoReader(bytes)
+            while (true) {
+                val (f, wt) = r.nextTag() ?: break
+                when (f) {
+                    1 -> pk = r.readBytes()
+                    2 -> nonce = r.readBytes()
+                    3 -> wrapped = r.readBytes()
+                    else -> r.skip(wt)
+                }
+            }
+            return RecipientKeyWrap(pk, nonce, wrapped)
+        }
+    }
+}
+
+data class Envelope(
+    val header: EnvelopeHeader,
+    val payloadNonce: ByteArray,
+    val ephemeralPubkey: ByteArray,
+    val payloadCiphertext: ByteArray,
+    val keywraps: List<RecipientKeyWrap>,
+    val signature: ByteArray,
+) {
+    fun serialize(): ByteArray {
+        var out = ProtoWriter.concat(
+            ProtoWriter.bytesField(1, header.serialize()),
+            ProtoWriter.bytesField(2, payloadNonce),
+            ProtoWriter.bytesField(3, ephemeralPubkey),
+            ProtoWriter.bytesField(4, payloadCiphertext),
+        )
+        for (k in keywraps) out += ProtoWriter.bytesField(5, k.serialize())
+        out += ProtoWriter.bytesField(6, signature)
+        return out
+    }
+
+    companion object {
+        fun parse(bytes: ByteArray): Envelope {
+            var header: EnvelopeHeader? = null
+            var nonce = ByteArray(0); var eph = ByteArray(0)
+            var ct = ByteArray(0); var sig = ByteArray(0)
+            val wraps = mutableListOf<RecipientKeyWrap>()
+            val r = ProtoReader(bytes)
+            while (true) {
+                val (f, wt) = r.nextTag() ?: break
+                when (f) {
+                    1 -> header = parseHeader(r.readBytes())
+                    2 -> nonce = r.readBytes()
+                    3 -> eph = r.readBytes()
+                    4 -> ct = r.readBytes()
+                    5 -> wraps.add(RecipientKeyWrap.parse(r.readBytes()))
+                    6 -> sig = r.readBytes()
+                    else -> r.skip(wt)
+                }
+            }
+            return Envelope(header ?: EnvelopeHeader(), nonce, eph, ct, wraps, sig)
+        }
+
+        fun parseHeader(bytes: ByteArray): EnvelopeHeader {
+            var version = 0; var ct = 0; var schema = 0
+            var ts = 0L; var sender = ByteArray(0)
+            val recips = mutableListOf<ByteArray>(); var group = ByteArray(0)
+            val r = ProtoReader(bytes)
+            while (true) {
+                val (f, wt) = r.nextTag() ?: break
+                when (f) {
+                    1 -> version = r.readVarintValue().toInt()
+                    2 -> ct = r.readVarintValue().toInt()
+                    3 -> schema = r.readVarintValue().toInt()
+                    4 -> ts = r.readVarintValue()
+                    5 -> sender = r.readBytes()
+                    6 -> recips.add(r.readBytes())
+                    7 -> group = r.readBytes()
+                    else -> r.skip(wt)
+                }
+            }
+            return EnvelopeHeader(version, ct, schema, ts, sender, recips, group)
+        }
+    }
+}
+
+data class MessageHeader(
+    val version: Int = 1,
+    val timestamp: Long = 0L,
+    val senderPubkey: ByteArray = ByteArray(0),
+    val recipientsPubkey: List<ByteArray> = emptyList(),
+    val groupId: ByteArray = ByteArray(0),
+) {
+    fun serialize(): ByteArray {
+        var out = ProtoWriter.concat(
+            ProtoWriter.varintField(1, version.toLong()),
+            ProtoWriter.varintField(2, timestamp),
+            ProtoWriter.bytesField(3, senderPubkey),
+        )
+        for (r in recipientsPubkey) out += ProtoWriter.bytesField(4, r)
+        out += ProtoWriter.bytesField(5, groupId)
+        return out
+    }
+}
+
+data class MessageRecipientKeyWrap(
+    val recipientPubkey: ByteArray,
+    val keyNonce: ByteArray,
+    val wrappedKey: ByteArray,
+) {
+    fun serialize(): ByteArray = ProtoWriter.concat(
+        ProtoWriter.bytesField(1, recipientPubkey),
+        ProtoWriter.bytesField(2, keyNonce),
+        ProtoWriter.bytesField(3, wrappedKey),
+    )
+
+    companion object {
+        fun parse(bytes: ByteArray): MessageRecipientKeyWrap {
+            var pk = ByteArray(0); var n = ByteArray(0); var w = ByteArray(0)
+            val r = ProtoReader(bytes)
+            while (true) {
+                val (f, wt) = r.nextTag() ?: break
+                when (f) {
+                    1 -> pk = r.readBytes()
+                    2 -> n = r.readBytes()
+                    3 -> w = r.readBytes()
+                    else -> r.skip(wt)
+                }
+            }
+            return MessageRecipientKeyWrap(pk, n, w)
+        }
+    }
+}
+
+data class TinyMessage(
+    val header: MessageHeader,
+    val payloadNonce: ByteArray,
+    val ephemeralPubkey: ByteArray,
+    val payloadCiphertext: ByteArray,
+    val keywraps: List<MessageRecipientKeyWrap>,
+    val signature: ByteArray,
+    val sessionId: ByteArray = ByteArray(0),
+    val messageIndex: Long = 0L,
+) {
+    fun serialize(): ByteArray {
+        var out = ProtoWriter.concat(
+            ProtoWriter.bytesField(1, header.serialize()),
+            ProtoWriter.bytesField(2, payloadNonce),
+            ProtoWriter.bytesField(3, ephemeralPubkey),
+            ProtoWriter.bytesField(4, payloadCiphertext),
+        )
+        for (k in keywraps) out += ProtoWriter.bytesField(5, k.serialize())
+        out += ProtoWriter.bytesField(6, signature)
+        out += ProtoWriter.bytesField(7, sessionId)
+        out += ProtoWriter.varintField(8, messageIndex)
+        return out
+    }
+
+    companion object {
+        fun parse(bytes: ByteArray): TinyMessage {
+            var header: MessageHeader? = null
+            var nonce = ByteArray(0); var eph = ByteArray(0)
+            var ct = ByteArray(0); var sig = ByteArray(0)
+            var session = ByteArray(0); var idx = 0L
+            val wraps = mutableListOf<MessageRecipientKeyWrap>()
+            val r = ProtoReader(bytes)
+            while (true) {
+                val (f, wt) = r.nextTag() ?: break
+                when (f) {
+                    1 -> header = parseMessageHeader(r.readBytes())
+                    2 -> nonce = r.readBytes()
+                    3 -> eph = r.readBytes()
+                    4 -> ct = r.readBytes()
+                    5 -> wraps.add(MessageRecipientKeyWrap.parse(r.readBytes()))
+                    6 -> sig = r.readBytes()
+                    7 -> session = r.readBytes()
+                    8 -> idx = r.readVarintValue()
+                    else -> r.skip(wt)
+                }
+            }
+            return TinyMessage(header ?: MessageHeader(), nonce, eph, ct, wraps, sig, session, idx)
+        }
+
+        fun parseMessageHeader(bytes: ByteArray): MessageHeader {
+            var version = 0; var ts = 0L; var sender = ByteArray(0)
+            val recips = mutableListOf<ByteArray>(); var group = ByteArray(0)
+            val r = ProtoReader(bytes)
+            while (true) {
+                val (f, wt) = r.nextTag() ?: break
+                when (f) {
+                    1 -> version = r.readVarintValue().toInt()
+                    2 -> ts = r.readVarintValue()
+                    3 -> sender = r.readBytes()
+                    4 -> recips.add(r.readBytes())
+                    5 -> group = r.readBytes()
+                    else -> r.skip(wt)
+                }
+            }
+            return MessageHeader(version, ts, sender, recips, group)
+        }
+
+        /** MessageList { repeated Message messages = 1; uint32 total_count = 2; } */
+        fun parseList(bytes: ByteArray): List<TinyMessage> {
+            val msgs = mutableListOf<TinyMessage>()
+            val r = ProtoReader(bytes)
+            while (true) {
+                val (f, wt) = r.nextTag() ?: break
+                when (f) {
+                    1 -> msgs.add(parse(r.readBytes()))
+                    2 -> r.readVarintValue()
+                    else -> r.skip(wt)
+                }
+            }
+            return msgs
+        }
+    }
+}
+
+data class GroupKeyShare(
+    val groupId: ByteArray,
+    val sessionId: ByteArray,
+    val senderMemberPubkey: ByteArray,
+    val senderDevicePubkey: ByteArray,
+    val recipientMemberPubkey: ByteArray,
+    val recipientDevicePubkey: ByteArray,
+    val createdAt: Long,
+    val wrappedKeyHash: ByteArray,
+    val signature: ByteArray,
+) {
+    fun serialize(): ByteArray = ProtoWriter.concat(
+        ProtoWriter.bytesField(1, groupId),
+        ProtoWriter.bytesField(2, sessionId),
+        ProtoWriter.bytesField(3, senderMemberPubkey),
+        ProtoWriter.bytesField(4, senderDevicePubkey),
+        ProtoWriter.bytesField(5, recipientMemberPubkey),
+        ProtoWriter.bytesField(6, recipientDevicePubkey),
+        ProtoWriter.varintField(7, createdAt),
+        ProtoWriter.bytesField(8, wrappedKeyHash),
+        ProtoWriter.bytesField(9, signature),
+    )
+
+    companion object {
+        fun parse(bytes: ByteArray): GroupKeyShare {
+            var g = ByteArray(0); var s = ByteArray(0)
+            var sm = ByteArray(0); var sd = ByteArray(0)
+            var rm = ByteArray(0); var rd = ByteArray(0)
+            var created = 0L; var hash = ByteArray(0); var sig = ByteArray(0)
+            val r = ProtoReader(bytes)
+            while (true) {
+                val (f, wt) = r.nextTag() ?: break
+                when (f) {
+                    1 -> g = r.readBytes()
+                    2 -> s = r.readBytes()
+                    3 -> sm = r.readBytes()
+                    4 -> sd = r.readBytes()
+                    5 -> rm = r.readBytes()
+                    6 -> rd = r.readBytes()
+                    7 -> created = r.readVarintValue()
+                    8 -> hash = r.readBytes()
+                    9 -> sig = r.readBytes()
+                    else -> r.skip(wt)
+                }
+            }
+            return GroupKeyShare(g, s, sm, sd, rm, rd, created, hash, sig)
+        }
+    }
+}
+
+data class GroupMessagePayload(
+    val text: String,
+    val groupId: ByteArray,
+) {
+    fun serialize(): ByteArray = ProtoWriter.concat(
+        ProtoWriter.stringField(1, text),
+        ProtoWriter.bytesField(2, groupId),
+    )
+
+    companion object {
+        fun parse(bytes: ByteArray): GroupMessagePayload {
+            var text = ""; var g = ByteArray(0)
+            val r = ProtoReader(bytes)
+            while (true) {
+                val (f, wt) = r.nextTag() ?: break
+                when (f) {
+                    1 -> text = String(r.readBytes(), Charsets.UTF_8)
+                    2 -> g = r.readBytes()
+                    else -> r.skip(wt)
+                }
+            }
+            return GroupMessagePayload(text, g)
+        }
+    }
+}
+
+data class DirectMessagePayload(val text: String) {
+    fun serialize(): ByteArray = ProtoWriter.stringField(1, text)
+
+    companion object {
+        fun parse(bytes: ByteArray): String {
+            val r = ProtoReader(bytes)
+            var text = ""
+            while (true) {
+                val (f, wt) = r.nextTag() ?: break
+                when (f) {
+                    1 -> text = String(r.readBytes(), Charsets.UTF_8)
+                    else -> r.skip(wt)
+                }
+            }
+            return text
+        }
+    }
+}
+
+object ContentTypes {
+    const val GROUP_KEY_SHARE = 25
+    const val CONVERSATION_METADATA = 35
+}

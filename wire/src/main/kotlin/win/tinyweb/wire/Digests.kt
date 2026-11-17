@@ -1,0 +1,146 @@
+package win.tinyweb.wire
+
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+
+/** Domain-separated signing digests, byte-identical to the Rust node. */
+object Digests {
+
+    private fun u32le(v: Int): ByteArray =
+        ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(v).array()
+
+    private fun u64le(v: Long): ByteArray =
+        ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).putLong(v).array()
+
+    fun u64leBytes(v: Long): ByteArray = u64le(v)
+    fun u32leBytes(v: Int): ByteArray = u32le(v)
+
+    /** SHA256("TWREQUEST\0" || method || path || query || timestamp || pubkey32) — query only when non-empty per Rust (always concatenated, empty = no-op). */
+    fun requestDigest(method: String, path: String, query: String, timestamp: String, pubkey: ByteArray): ByteArray {
+        require(pubkey.size == 32)
+        val parts = mutableListOf<ByteArray>()
+        parts.add("TWREQUEST\u0000".toByteArray(Charsets.UTF_8))
+        parts.add(method.toByteArray(Charsets.UTF_8))
+        parts.add(path.toByteArray(Charsets.UTF_8))
+        if (query.isNotEmpty()) parts.add(query.toByteArray(Charsets.UTF_8))
+        parts.add(timestamp.toByteArray(Charsets.UTF_8))
+        parts.add(pubkey)
+        return Crypto.sha256(*parts.toTypedArray())
+    }
+
+    /** SHA256("TWENVELOPE\0" || version u32 || contentType u32 || schema u32 || ts u64 || sender || count u32 || recips || groupLen u32 || group || SHA256(ct)) */
+    fun envelopeDigest(header: EnvelopeHeader, ciphertext: ByteArray): ByteArray {
+        require(header.senderPubkey.size == 32)
+        val parts = mutableListOf<ByteArray>()
+        parts.add("TWENVELOPE\u0000".toByteArray(Charsets.UTF_8))
+        parts.add(u32le(header.version))
+        parts.add(u32le(header.contentType))
+        parts.add(u32le(header.schemaVersion))
+        parts.add(u64le(header.timestamp))
+        parts.add(header.senderPubkey)
+        parts.add(u32le(header.recipientsPubkey.size))
+        for (r in header.recipientsPubkey) {
+            require(r.size == 32)
+            parts.add(r)
+        }
+        parts.add(u32le(header.groupId.size))
+        parts.add(header.groupId)
+        parts.add(Crypto.sha256(ciphertext))
+        return Crypto.sha256(*parts.toTypedArray())
+    }
+
+    /** SHA256("TWMESSAGE\0" || version u32 || ts u64 || sender || count u32 || recips || groupLen u32 || group || SHA256(ct)) */
+    fun messageDigest(header: MessageHeader, ciphertext: ByteArray): ByteArray {
+        require(header.senderPubkey.size == 32)
+        val parts = mutableListOf<ByteArray>()
+        parts.add("TWMESSAGE\u0000".toByteArray(Charsets.UTF_8))
+        parts.add(u32le(header.version))
+        parts.add(u64le(header.timestamp))
+        parts.add(header.senderPubkey)
+        parts.add(u32le(header.recipientsPubkey.size))
+        for (r in header.recipientsPubkey) {
+            require(r.size == 32)
+            parts.add(r)
+        }
+        parts.add(u32le(header.groupId.size))
+        parts.add(header.groupId)
+        parts.add(Crypto.sha256(ciphertext))
+        return Crypto.sha256(*parts.toTypedArray())
+    }
+
+    /** SHA256("TWDEVCERT\0" || member || device || issued u64le || expires u64le || SHA256(label)) */
+    fun deviceCertDigest(memberPubkey: ByteArray, devicePubkey: ByteArray, label: String, issuedAt: Long, expiresAt: Long): ByteArray {
+        require(memberPubkey.size == 32 && devicePubkey.size == 32)
+        return Crypto.sha256(
+            "TWDEVCERT\u0000".toByteArray(Charsets.UTF_8),
+            memberPubkey,
+            devicePubkey,
+            u64le(issuedAt),
+            u64le(expiresAt),
+            Crypto.sha256(label.toByteArray(Charsets.UTF_8)),
+        )
+    }
+
+    /** SHA256("TWENROLLAPPROVE\0" || member || device || certHash || timestamp u64le) */
+    fun enrollApproveDigest(memberPubkey: ByteArray, devicePubkey: ByteArray, certHash: ByteArray, timestamp: Long): ByteArray {
+        require(memberPubkey.size == 32 && devicePubkey.size == 32 && certHash.size == 32)
+        return Crypto.sha256(
+            "TWENROLLAPPROVE\u0000".toByteArray(Charsets.UTF_8),
+            memberPubkey,
+            devicePubkey,
+            certHash,
+            u64le(timestamp),
+        )
+    }
+
+    /** SHA256("TWPRESENCE\0" || nonce || enrollmentId(=codeHash) || parentDevicePubkey) */
+    fun presenceDigest(nonce: ByteArray, enrollmentId: ByteArray, parentDevicePubkey: ByteArray): ByteArray {
+        require(nonce.size == 32 && enrollmentId.size == 32 && parentDevicePubkey.size == 32)
+        return Crypto.sha256(
+            "TWPRESENCE\u0000".toByteArray(Charsets.UTF_8),
+            nonce,
+            enrollmentId,
+            parentDevicePubkey,
+        )
+    }
+
+    /** Pairing code hash: SHA256 of normalized (trimmed, lowercased) code ASCII. */
+    fun pairingCodeHash(code: String): ByteArray =
+        Crypto.sha256(code.trim().lowercase().toByteArray(Charsets.US_ASCII))
+
+    /** SHA256("TWGROUPSHARE\0" || group || session || senderMember || senderDevice || recipientMember || recipientDevice || createdAt u64le || wrappedKeyHash) */
+    fun groupShareDigest(
+        groupId: ByteArray, sessionId: ByteArray,
+        senderMember: ByteArray, senderDevice: ByteArray,
+        recipientMember: ByteArray, recipientDevice: ByteArray,
+        createdAt: Long, wrappedKeyHash: ByteArray,
+    ): ByteArray {
+        return Crypto.sha256(
+            "TWGROUPSHARE\u0000".toByteArray(Charsets.UTF_8),
+            groupId, sessionId, senderMember, senderDevice,
+            recipientMember, recipientDevice, u64le(createdAt), wrappedKeyHash,
+        )
+    }
+
+    // ---- Sender-session ratchet (sessions.rs) ----
+
+    /** message_key(i) = SHA256("TWMESSAGEKEY\0" || chain(i)) */
+    fun deriveMessageKey(chainKey: ByteArray): ByteArray =
+        Crypto.sha256("TWMESSAGEKEY\u0000".toByteArray(Charsets.UTF_8), chainKey)
+
+    /** chain(i+1) = SHA256("TWCHAINKEY\0" || chain(i)) */
+    fun advanceChainKey(chainKey: ByteArray): ByteArray =
+        Crypto.sha256("TWCHAINKEY\u0000".toByteArray(Charsets.UTF_8), chainKey)
+
+    /** nonce(i) = SHA256("TWMSGNONCE\0" || message_key(i))[0..24] */
+    fun messageNonce(messageKey: ByteArray): ByteArray =
+        Crypto.sha256("TWMSGNONCE\u0000".toByteArray(Charsets.UTF_8), messageKey).copyOfRange(0, 24)
+
+    /** aad = "TWGROUPMSG\0" || group || session || index u64le || senderMember */
+    fun messageAad(groupId: ByteArray, sessionId: ByteArray, index: Long, senderMember: ByteArray): ByteArray {
+        val domain = "TWGROUPMSG\u0000".toByteArray(Charsets.UTF_8)
+        return domain + groupId + sessionId + u64le(index) + senderMember
+    }
+
+    fun sha256(data: ByteArray): ByteArray = Crypto.sha256(data)
+}

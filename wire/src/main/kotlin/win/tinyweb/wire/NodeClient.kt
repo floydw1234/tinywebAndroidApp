@@ -1,0 +1,410 @@
+package win.tinyweb.wire
+
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+
+data class NodeUser(val pubkeyHex: String, val username: String)
+
+data class NodeGroup(
+    val groupIdHex: String,
+    val name: String,
+    val creatorHex: String,
+    val membersHex: List<String>,
+)
+
+data class BeginResult(val code: String, val expiresAt: Long)
+data class EnrollStatusResult(val status: String, val memberHex: String?, val deviceHex: String?, val expiresAt: Long?)
+data class PendingInfo(
+    val status: String,
+    val displayName: String?,
+    val deviceLabel: String?,
+    val memberHex: String?,
+    val deviceHex: String?,
+    val certHashHex: String?,
+    val expiresAt: Long?,
+)
+
+data class FetchedEnvelope(val contentType: Int, val timestamp: Long, val envelope: Envelope)
+
+/**
+ * Node HTTP client. Pure JVM (HttpURLConnection) so JVM tests and the
+ * live-check harness use exactly the code the app ships.
+ */
+class NodeClient(var baseUrl: String) {
+
+    private fun openConnection(
+        method: String, path: String, query: String,
+        identity: Identity?, body: ByteArray?, contentType: String?,
+    ): Pair<Int, ByteArray> {
+        val urlStr = baseUrl.trimEnd('/') + path + if (query.isNotEmpty()) "?$query" else ""
+        val conn = URL(urlStr).openConnection() as HttpURLConnection
+        conn.requestMethod = method
+        conn.connectTimeout = 10_000
+        conn.readTimeout = 15_000
+        conn.doInput = true
+        if (identity != null) {
+            val now = System.currentTimeMillis() / 1000
+            val headers = identity.signedHeaders(method, path, query, now)
+            for ((k, v) in headers) conn.setRequestProperty(k, v)
+        }
+        if (body != null) {
+            conn.doOutput = true
+            if (contentType != null) conn.setRequestProperty("Content-Type", contentType)
+            conn.outputStream.use { it.write(body) }
+        }
+        val code = conn.responseCode
+        val bytes = try {
+            (if (code in 200..299) conn.inputStream else conn.errorStream)?.readBytes() ?: ByteArray(0)
+        } catch (e: Exception) {
+            ByteArray(0)
+        }
+        return code to bytes
+    }
+
+    private fun jsonEscape(s: String): String = s
+        .replace("\\", "\\\\").replace("\"", "\\\"")
+        .replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")
+
+    private fun errorMessage(bytes: ByteArray, code: Int): String {
+        val text = String(bytes, Charsets.UTF_8)
+        return extractJsonString(text, "error") ?: "HTTP $code: ${text.take(200)}"
+    }
+
+    // Minimal JSON parsing: enough for the node's flat response shapes.
+    companion object {
+        fun extractJsonString(json: String, key: String): String? {
+            val needle = "\"$key\""
+            val idx = json.indexOf(needle)
+            if (idx < 0) return null
+            val colon = json.indexOf(':', idx + needle.length)
+            if (colon < 0) return null
+            val rest = json.substring(colon + 1).trimStart()
+            if (!rest.startsWith("\"")) return null
+            val sb = StringBuilder()
+            var i = 1
+            while (i < rest.length) {
+                val c = rest[i]
+                if (c == '\\' && i + 1 < rest.length) {
+                    sb.append(rest[i + 1]); i += 2; continue
+                }
+                if (c == '"') break
+                sb.append(c); i++
+            }
+            return sb.toString()
+        }
+
+        fun extractJsonLong(json: String, key: String): Long? {
+            val needle = "\"$key\""
+            val idx = json.indexOf(needle)
+            if (idx < 0) return null
+            val colon = json.indexOf(':', idx + needle.length)
+            if (colon < 0) return null
+            val rest = json.substring(colon + 1).trimStart()
+            val num = rest.takeWhile { it.isDigit() || it == '-' }
+            return num.toLongOrNull()
+        }
+
+        fun extractJsonBool(json: String, key: String): Boolean? {
+            val needle = "\"$key\""
+            val idx = json.indexOf(needle)
+            if (idx < 0) return null
+            val colon = json.indexOf(':', idx + needle.length)
+            if (colon < 0) return null
+            val rest = json.substring(colon + 1).trimStart()
+            return when {
+                rest.startsWith("true") -> true
+                rest.startsWith("false") -> false
+                else -> null
+            }
+        }
+
+        /** Extract the top-level object texts of a JSON array under [key] (naive brace matching). */
+        fun extractJsonObjects(json: String, key: String): List<String> {
+            val needle = "\"$key\""
+            val idx = json.indexOf(needle)
+            if (idx < 0) return emptyList()
+            val arrStart = json.indexOf('[', idx)
+            if (arrStart < 0) return emptyList()
+            val out = mutableListOf<String>()
+            var depth = 0; var start = -1; var inStr = false; var esc = false
+            var i = arrStart + 1
+            while (i < json.length) {
+                val c = json[i]
+                if (inStr) {
+                    if (esc) esc = false else if (c == '\\') esc = true else if (c == '"') inStr = false
+                } else {
+                    when (c) {
+                        '"' -> inStr = true
+                        '{' -> { if (depth == 0) start = i; depth++ }
+                        '}' -> { depth--; if (depth == 0 && start >= 0) { out.add(json.substring(start, i + 1)); start = -1 } }
+                        ']' -> if (depth == 0) break
+                    }
+                }
+                i++
+            }
+            return out
+        }
+
+        fun extractJsonStringArray(json: String, key: String): List<String> {
+            val needle = "\"$key\""
+            val idx = json.indexOf(needle)
+            if (idx < 0) return emptyList()
+            val arrStart = json.indexOf('[', idx)
+            val arrEnd = json.indexOf(']', arrStart)
+            if (arrStart < 0 || arrEnd < 0) return emptyList()
+            val inner = json.substring(arrStart + 1, arrEnd)
+            return Regex("\"([0-9a-fA-F]*)\"").findAll(inner).map { it.groupValues[1] }.toList()
+        }
+    }
+
+    // ---- Setup / enrollment ----
+
+    fun setupStatus(): Pair<Boolean, Int> {
+        val (code, bytes) = openConnection("GET", "/setup/status", "", null, null, null)
+        check(code == 200) { "setup/status failed: ${errorMessage(bytes, code)}" }
+        val text = String(bytes, Charsets.UTF_8)
+        return (extractJsonBool(text, "fresh") ?: false) to (extractJsonLong(text, "member_count") ?: 0).toInt()
+    }
+
+    /** POST /setup/founder. Generates a recovery key locally; only its pubkey is sent. */
+    fun setupFounder(identity: Identity, recoveryPubkey: ByteArray): String {
+        val cert = identity.deviceCertificate(System.currentTimeMillis() / 1000)
+        val body = buildString {
+            append("{")
+            append("\"display_name\":\"${jsonEscape(identity.displayName)}\",")
+            append("\"device_label\":\"${jsonEscape(identity.deviceLabel)}\",")
+            append("\"member_pubkey\":\"${identity.memberHex()}\",")
+            append("\"device_pubkey\":\"${identity.deviceHex()}\",")
+            append("\"device_cert\":\"${Hex.encode(cert.serialize())}\",")
+            append("\"recovery_pubkey\":\"${Hex.encode(recoveryPubkey)}\"")
+            append("}")
+        }
+        val (code, bytes) = openConnection(
+            "POST", "/setup/founder", "", null,
+            body.toByteArray(Charsets.UTF_8), "application/json",
+        )
+        check(code == 200) { "founder setup failed: ${errorMessage(bytes, code)}" }
+        return String(bytes, Charsets.UTF_8)
+    }
+
+    fun enrollBegin(identity: Identity): BeginResult {
+        val cert = identity.deviceCertificate(System.currentTimeMillis() / 1000)
+        val body = buildString {
+            append("{")
+            append("\"member_pubkey\":\"${identity.memberHex()}\",")
+            append("\"device_pubkey\":\"${identity.deviceHex()}\",")
+            append("\"display_name\":\"${jsonEscape(identity.displayName)}\",")
+            append("\"device_cert\":\"${Hex.encode(cert.serialize())}\"")
+            append("}")
+        }
+        val (code, bytes) = openConnection(
+            "POST", "/enroll/begin", "", null,
+            body.toByteArray(Charsets.UTF_8), "application/json",
+        )
+        check(code == 200) { "enroll begin failed: ${errorMessage(bytes, code)}" }
+        val text = String(bytes, Charsets.UTF_8)
+        val pairingCode = extractJsonString(text, "code")
+            ?: throw IllegalStateException("enroll begin returned no code: $text")
+        return BeginResult(pairingCode, extractJsonLong(text, "expires_at") ?: 0L)
+    }
+
+    fun enrollStatus(code: String): EnrollStatusResult {
+        val q = "code=${URLEncoder.encode(code, "UTF-8")}"
+        val (http, bytes) = openConnection("GET", "/enroll/status", q, null, null, null)
+        check(http == 200) { "enroll status failed: ${errorMessage(bytes, http)}" }
+        val text = String(bytes, Charsets.UTF_8)
+        return EnrollStatusResult(
+            status = extractJsonString(text, "status") ?: "unknown",
+            memberHex = extractJsonString(text, "member_pubkey"),
+            deviceHex = extractJsonString(text, "device_pubkey"),
+            expiresAt = extractJsonLong(text, "expires_at"),
+        )
+    }
+
+    fun enrollPending(approver: Identity, code: String): PendingInfo {
+        val q = "code=${URLEncoder.encode(code, "UTF-8")}"
+        val (http, bytes) = openConnection("GET", "/enroll/pending", q, approver, null, null)
+        check(http == 200) { "enroll pending failed: ${errorMessage(bytes, http)}" }
+        val text = String(bytes, Charsets.UTF_8)
+        return PendingInfo(
+            status = extractJsonString(text, "status") ?: "unknown",
+            displayName = extractJsonString(text, "display_name"),
+            deviceLabel = extractJsonString(text, "device_label"),
+            memberHex = extractJsonString(text, "member_pubkey"),
+            deviceHex = extractJsonString(text, "device_pubkey"),
+            certHashHex = extractJsonString(text, "cert_hash"),
+            expiresAt = extractJsonLong(text, "expires_at"),
+        )
+    }
+
+    fun presenceChallenge(approver: Identity, code: String): Pair<String, Long> {
+        val body = "{\"code\":\"${jsonEscape(code)}\"}"
+        val (http, bytes) = openConnection(
+            "POST", "/enroll/presence-challenge", "", approver,
+            body.toByteArray(Charsets.UTF_8), "application/json",
+        )
+        check(http == 200) { "presence challenge failed: ${errorMessage(bytes, http)}" }
+        val text = String(bytes, Charsets.UTF_8)
+        val nonce = extractJsonString(text, "nonce")
+            ?: throw IllegalStateException("no nonce in challenge response: $text")
+        return nonce to (extractJsonLong(text, "expires_at") ?: 0L)
+    }
+
+    fun enrollApprove(
+        approver: Identity,
+        pairingCode: String,
+        joinerMemberHex: String,
+        joinerDeviceHex: String,
+        certHashHex: String,
+        presenceNonceHex: String,
+        presenceSignatureHex: String,
+    ): String {
+        val now = System.currentTimeMillis() / 1000
+        val digest = Digests.enrollApproveDigest(
+            Hex.decode(joinerMemberHex), Hex.decode(joinerDeviceHex),
+            Hex.decode(certHashHex), now,
+        )
+        // Approval signature is by the approver DEVICE key.
+        val signature = Crypto.ed25519Sign(digest, approver.deviceSecret)
+        val body = buildString {
+            append("{")
+            append("\"code\":\"${jsonEscape(pairingCode)}\",")
+            append("\"timestamp\":$now,")
+            append("\"signature\":\"${Hex.encode(signature)}\",")
+            append("\"approver_member_pubkey\":\"${approver.memberHex()}\",")
+            append("\"approver_device_pubkey\":\"${approver.deviceHex()}\",")
+            append("\"presence_nonce\":\"$presenceNonceHex\",")
+            append("\"presence_signature\":\"$presenceSignatureHex\"")
+            append("}")
+        }
+        val (http, bytes) = openConnection(
+            "POST", "/enroll/approve", "", null,
+            body.toByteArray(Charsets.UTF_8), "application/json",
+        )
+        check(http == 200) { "enroll approve failed: ${errorMessage(bytes, http)}" }
+        return String(bytes, Charsets.UTF_8)
+    }
+
+    /** The joiner device signs the presence transcript (TWPRESENCE). */
+    fun presenceSign(joiner: Identity, nonceHex: String, pairingCode: String, parentDeviceHex: String): String {
+        val enrollmentId = Digests.pairingCodeHash(pairingCode)
+        val digest = Digests.presenceDigest(Hex.decode(nonceHex), enrollmentId, Hex.decode(parentDeviceHex))
+        return Hex.encode(Crypto.ed25519Sign(digest, joiner.deviceSecret))
+    }
+
+    // ---- Members / groups ----
+
+    fun users(identity: Identity): List<NodeUser> {
+        val (code, bytes) = openConnection("GET", "/users", "", identity, null, null)
+        check(code == 200) { "users failed: ${errorMessage(bytes, code)}" }
+        val text = String(bytes, Charsets.UTF_8)
+        return extractJsonObjects(text, "users").mapNotNull { obj ->
+            val pk = extractJsonString(obj, "pubkey") ?: return@mapNotNull null
+            NodeUser(pk, extractJsonString(obj, "username") ?: pk.take(8))
+        }
+    }
+
+    fun groups(identity: Identity): List<NodeGroup> {
+        val (code, bytes) = openConnection("GET", "/groups", "", identity, null, null)
+        check(code == 200) { "groups failed: ${errorMessage(bytes, code)}" }
+        val text = String(bytes, Charsets.UTF_8)
+        return extractJsonObjects(text, "groups").mapNotNull { obj ->
+            val id = extractJsonString(obj, "group_id") ?: extractJsonString(obj, "id")
+                ?: return@mapNotNull null
+            NodeGroup(
+                groupIdHex = id,
+                name = extractJsonString(obj, "name") ?: "Group",
+                creatorHex = extractJsonString(obj, "creator") ?: "",
+                membersHex = extractJsonStringArray(obj, "members"),
+            )
+        }
+    }
+
+    fun createGroup(identity: Identity, name: String, memberHexes: List<String>): NodeGroup {
+        val membersJson = memberHexes.joinToString(",") { "\"$it\"" }
+        val body = "{\"name\":\"${jsonEscape(name)}\",\"members\":[$membersJson]}"
+        val (code, bytes) = openConnection(
+            "POST", "/groups", "", identity,
+            body.toByteArray(Charsets.UTF_8), "application/json",
+        )
+        check(code == 200) { "create group failed: ${errorMessage(bytes, code)}" }
+        val text = String(bytes, Charsets.UTF_8)
+        val id = extractJsonString(text, "group_id") ?: extractJsonString(text, "id")
+            ?: throw IllegalStateException("create group returned no id: $text")
+        return NodeGroup(id, extractJsonString(text, "name") ?: name, identity.memberHex(), extractJsonStringArray(text, "members"))
+    }
+
+    /** GET /groups/:id/share-recipients?sender_device=<hex> -> device list for share distribution. */
+    fun groupShareRecipients(identity: Identity, groupIdHex: String): List<Pair<String, String>> {
+        val q = "sender_device=${identity.deviceHex()}"
+        val (code, bytes) = openConnection("GET", "/groups/$groupIdHex/share-recipients", q, identity, null, null)
+        check(code == 200) { "share-recipients failed: ${errorMessage(bytes, code)}" }
+        val text = String(bytes, Charsets.UTF_8)
+        val out = mutableListOf<Pair<String, String>>()
+        // Shape: {"recipients":[{"member_pubkey":..,"device_pubkey":..},...]} (fallbacks handled in caller).
+        for (obj in extractJsonObjects(text, "recipients")) {
+            val m = extractJsonString(obj, "member_pubkey")
+            val d = extractJsonString(obj, "device_pubkey")
+            if (m != null && d != null) out.add(m to d)
+        }
+        if (out.isEmpty()) {
+            for (obj in extractJsonObjects(text, "devices")) {
+                val m = extractJsonString(obj, "member_pubkey")
+                val d = extractJsonString(obj, "device_pubkey")
+                if (m != null && d != null) out.add(m to d)
+            }
+        }
+        return out
+    }
+
+    // ---- Content path ----
+
+    fun submitContent(identity: Identity, envelope: Envelope): String {
+        val (code, bytes) = openConnection(
+            "POST", "/content/submit", "", identity,
+            envelope.serialize(), "application/octet-stream",
+        )
+        check(code == 202 || code == 200) { "content submit failed: ${errorMessage(bytes, code)}" }
+        return String(bytes, Charsets.UTF_8)
+    }
+
+    fun contentRecent(identity: Identity, forHex: String, contentType: Int, limit: Int = 100): List<FetchedEnvelope> {
+        val q = "for=$forHex&content_type=$contentType&limit=$limit"
+        val (code, bytes) = openConnection("GET", "/content/recent", q, identity, null, null)
+        check(code == 200) { "content recent failed: ${errorMessage(bytes, code)}" }
+        val text = String(bytes, Charsets.UTF_8)
+        return extractJsonObjects(text, "envelopes").map { obj ->
+            val envHex = extractJsonString(obj, "envelope") ?: ""
+            FetchedEnvelope(
+                contentType = (extractJsonLong(obj, "content_type") ?: 0).toInt(),
+                timestamp = extractJsonLong(obj, "timestamp") ?: 0L,
+                envelope = Envelope.parse(Hex.decode(envHex)),
+            )
+        }
+    }
+
+    // ---- Legacy 1:1 messages (message.proto) ----
+
+    fun submitMessage(identity: Identity, message: TinyMessage) {
+        val (code, bytes) = openConnection(
+            "POST", "/messages/submit", "", identity,
+            message.serialize(), "application/x-protobuf",
+        )
+        check(code == 202 || code == 200) { "message submit failed: ${errorMessage(bytes, code)}" }
+    }
+
+    fun conversation(identity: Identity, userHex: String, withHex: String): List<TinyMessage> {
+        val q = "user=$userHex&with=$withHex"
+        val (code, bytes) = openConnection("GET", "/messages/conversation", q, identity, null, null)
+        check(code == 200) { "conversation failed: ${errorMessage(bytes, code)}" }
+        return TinyMessage.parseList(bytes)
+    }
+
+    fun recentMessages(identity: Identity, userHex: String, limit: Int = 50): List<TinyMessage> {
+        val q = "user=$userHex&limit=$limit"
+        val (code, bytes) = openConnection("GET", "/messages/recent", q, identity, null, null)
+        check(code == 200) { "recent messages failed: ${errorMessage(bytes, code)}" }
+        return TinyMessage.parseList(bytes)
+    }
+}
