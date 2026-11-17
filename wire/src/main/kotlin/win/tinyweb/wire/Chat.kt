@@ -1,0 +1,148 @@
+package win.tinyweb.wire
+
+/**
+ * Chat construction on top of the wire primitives.
+ *
+ * 1:1 uses the legacy per-recipient wrap format (message.proto, no
+ * session id): plaintext is the raw UTF-8 text, wrapped to the
+ * recipient and to the sender so both sides can read history.
+ * Group threads use sender sessions (B4): a signed GroupKeyShare
+ * envelope per recipient device, then ratcheted Message records.
+ */
+object Chat {
+
+    /** Build a signed legacy 1:1 Message from [sender] to [recipientMember]. */
+    fun buildDirectMessage(sender: Identity, recipientMember: ByteArray, text: String, nowSeconds: Long): TinyMessage {
+        val recipients = mutableListOf<ByteArray>()
+        recipients.add(recipientMember)
+        if (!recipientMember.contentEquals(sender.memberPubkey)) recipients.add(sender.memberPubkey)
+        val header = MessageHeader(
+            version = 1,
+            timestamp = nowSeconds,
+            senderPubkey = sender.memberPubkey,
+            recipientsPubkey = recipients,
+            groupId = ByteArray(0),
+        )
+        val enc = PayloadCrypto.encryptPayload(text.toByteArray(Charsets.UTF_8), recipients)
+        val digest = Digests.messageDigest(header, enc.ciphertext)
+        val signature = Crypto.ed25519Sign(digest, sender.memberSecret)
+        return TinyMessage(
+            header = header,
+            payloadNonce = enc.payloadNonce,
+            ephemeralPubkey = enc.ephemeralPubkey,
+            payloadCiphertext = enc.ciphertext,
+            keywraps = enc.keywraps.map { MessageRecipientKeyWrap(it.recipientPubkey, it.keyNonce, it.wrappedKey) },
+            signature = signature,
+        )
+    }
+
+    /** Decrypt a legacy message as [me]; returns null when undecryptable. */
+    fun decryptDirectMessage(message: TinyMessage, me: Identity): String? {
+        if (message.sessionId.isNotEmpty()) return null
+        return try {
+            val plain = PayloadCrypto.decryptPayload(
+                message.payloadNonce, message.ephemeralPubkey, message.payloadCiphertext,
+                message.keywraps.map { RecipientKeyWrap(it.recipientPubkey, it.keyNonce, it.wrappedKey) },
+                me.memberPubkey, me.memberSecret,
+            )
+            String(plain, Charsets.UTF_8)
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    fun verifyMessageSignature(message: TinyMessage): Boolean {
+        val digest = Digests.messageDigest(message.header, message.payloadCiphertext)
+        return Crypto.ed25519Verify(message.signature, digest, message.header.senderPubkey)
+    }
+
+    /** Build one signed GroupKeyShare envelope handing [rootKey] to one recipient device. */
+    fun buildShareEnvelope(
+        sender: Identity,
+        recipientMember: ByteArray,
+        recipientDevice: ByteArray,
+        groupId: ByteArray,
+        sessionId: ByteArray,
+        rootKey: ByteArray,
+        createdAt: Long,
+    ): Envelope {
+        val (ephPub, wrap) = PayloadCrypto.wrapKeyForRecipient(rootKey, recipientDevice)
+        val wrappedHash = Crypto.sha256(wrap.wrappedKey)
+        val shareDigest = Digests.groupShareDigest(
+            groupId, sessionId, sender.memberPubkey, sender.devicePubkey,
+            recipientMember, recipientDevice, createdAt, wrappedHash,
+        )
+        val shareSignature = Crypto.ed25519Sign(shareDigest, sender.deviceSecret)
+        val share = GroupKeyShare(
+            groupId, sessionId, sender.memberPubkey, sender.devicePubkey,
+            recipientMember, recipientDevice, createdAt, wrappedHash, shareSignature,
+        )
+        val shareBytes = share.serialize()
+        val header = EnvelopeHeader(
+            version = 1,
+            contentType = ContentTypes.GROUP_KEY_SHARE,
+            schemaVersion = 1,
+            timestamp = createdAt,
+            senderPubkey = sender.devicePubkey,
+            recipientsPubkey = listOf(recipientDevice),
+            groupId = groupId,
+        )
+        val envDigest = Digests.envelopeDigest(header, shareBytes)
+        val envSignature = Crypto.ed25519Sign(envDigest, sender.deviceSecret)
+        return Envelope(header, ByteArray(24), ephPub, shareBytes, listOf(wrap), envSignature)
+    }
+
+    /** Verify and unwrap a share envelope addressed to [me]; returns (sessionId, rootKey). */
+    fun openShareEnvelope(envelope: Envelope, me: Identity): Pair<ByteArray, ByteArray>? {
+        return try {
+            if (envelope.header.contentType != ContentTypes.GROUP_KEY_SHARE) return null
+            val share = GroupKeyShare.parse(envelope.payloadCiphertext)
+            if (envelope.keywraps.size != 1) return null
+            val wrap = envelope.keywraps[0]
+            if (!Crypto.sha256(wrap.wrappedKey).contentEquals(share.wrappedKeyHash)) return null
+            val envDigest = Digests.envelopeDigest(envelope.header, envelope.payloadCiphertext)
+            if (!Crypto.ed25519Verify(envelope.signature, envDigest, share.senderDevicePubkey)) return null
+            val shareDigest = Digests.groupShareDigest(
+                share.groupId, share.sessionId, share.senderMemberPubkey, share.senderDevicePubkey,
+                share.recipientMemberPubkey, share.recipientDevicePubkey, share.createdAt, share.wrappedKeyHash,
+            )
+            if (!Crypto.ed25519Verify(share.signature, shareDigest, share.senderDevicePubkey)) return null
+            val rootKey = PayloadCrypto.unwrapKey(envelope.ephemeralPubkey, wrap, me.deviceSecret)
+            share.sessionId to rootKey
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    /** Build a signed session (group) Message under [session]. */
+    fun buildSessionMessage(
+        sender: Identity,
+        session: SenderSession,
+        recipientsMember: List<ByteArray>,
+        text: String,
+        nowSeconds: Long,
+    ): TinyMessage {
+        val payload = GroupMessagePayload(text, session.groupId).serialize()
+        val (index, ciphertext, payloadNonce) = session.sealNextWithNonce(payload)
+        val header = MessageHeader(
+            version = 1,
+            timestamp = nowSeconds,
+            senderPubkey = sender.memberPubkey,
+            recipientsPubkey = recipientsMember,
+            groupId = session.groupId,
+        )
+        val digest = Digests.messageDigest(header, ciphertext)
+        // Session messages are signed with the member key, like the node does.
+        val signature = Crypto.ed25519Sign(digest, sender.memberSecret)
+        return TinyMessage(
+            header = header,
+            payloadNonce = payloadNonce,
+            ephemeralPubkey = sender.devicePubkey,
+            payloadCiphertext = ciphertext,
+            keywraps = emptyList(),
+            signature = signature,
+            sessionId = session.sessionId,
+            messageIndex = index,
+        )
+    }
+}

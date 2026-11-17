@@ -27,12 +27,18 @@ class SenderSession(
 ) {
     /** Returns (messageIndex, ciphertext) and advances the chain. */
     fun sealNext(plaintext: ByteArray): Pair<Long, ByteArray> {
+        val (index, ciphertext) = sealNextWithNonce(plaintext)
+        return index to ciphertext
+    }
+
+    /** Returns (messageIndex, ciphertext, payloadNonce) and advances the chain. */
+    fun sealNextWithNonce(plaintext: ByteArray): Triple<Long, ByteArray, ByteArray> {
         val index = nextIndex
         val messageKey = Digests.deriveMessageKey(chainKey)
         chainKey = Digests.advanceChainKey(chainKey)
         nextIndex += 1
         val ciphertext = GroupCrypto.seal(messageKey, groupId, sessionId, index, senderMember, plaintext)
-        return index to ciphertext
+        return Triple(index, ciphertext, Digests.messageNonce(messageKey))
     }
 
     fun chainKeyHex(): String = Hex.encode(chainKey)
