@@ -9,6 +9,7 @@ import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -79,7 +80,10 @@ fun QrScannerView(onCode: (String) -> Unit, modifier: Modifier = Modifier) {
         Text(
             "Point the camera at the code",
             style = MaterialTheme.typography.bodyMedium,
-            modifier = Modifier.align(Alignment.BottomCenter).padding(24.dp),
+            color = androidx.compose.ui.graphics.Color.White,
+            modifier = Modifier.align(Alignment.BottomCenter).padding(24.dp)
+                .background(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.55f), androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
+                .padding(horizontal = 12.dp, vertical = 6.dp),
         )
     }
     DisposableEffect(Unit) {

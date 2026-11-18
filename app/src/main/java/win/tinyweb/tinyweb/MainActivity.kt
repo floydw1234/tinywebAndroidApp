@@ -25,13 +25,12 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -44,6 +43,17 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.graphics.Color
+import win.tinyweb.tinyweb.ui.theme.LocalTinyWebColors
+import win.tinyweb.tinyweb.ui.theme.PlayerBackground
+import win.tinyweb.tinyweb.ui.theme.PlayerOnBackground
+import win.tinyweb.tinyweb.ui.theme.TinyWebTheme
 import win.tinyweb.wire.Records
 import win.tinyweb.wire.CallPhase
 import java.text.SimpleDateFormat
@@ -53,7 +63,7 @@ import java.util.Locale
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent { MaterialTheme { Surface(Modifier.fillMaxSize()) { TinyWebApp() } } }
+        setContent { TinyWebTheme { Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) { TinyWebApp() } } }
     }
 }
 
@@ -64,7 +74,7 @@ private fun fmtEvent(ts: Long): String = SimpleDateFormat("EEE d MMM HH:mm", Loc
 fun TinyWebApp(vm: AppViewModel = viewModel()) {
     val s by vm.state.collectAsState()
     Box(Modifier.fillMaxSize()) {
-    Column(Modifier.fillMaxSize().padding(16.dp)) {
+    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).padding(16.dp)) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text("TinyWeb", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
             if (s.identity?.enrolled == true && s.screen != Screen.SETTINGS) TextButton(onClick = { vm.openSettings() }) { Text("Settings") }
@@ -121,7 +131,7 @@ private fun CallOverlay(vm: AppViewModel, s: UiState) {
         CallPhase.IN_CALL -> "On a call"
         CallPhase.IDLE -> ""
     }
-    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+    Surface(Modifier.fillMaxSize(), color = PlayerBackground, contentColor = PlayerOnBackground) {
         Box(Modifier.fillMaxSize()) {
             // Remote video full-bleed (video calls once media exists); local preview in the corner.
             val egl = vm.callEngineEglContext()
@@ -163,24 +173,24 @@ private fun CallOverlay(vm: AppViewModel, s: UiState) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(vm.callPeerName(), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
                     Text(statusText, style = MaterialTheme.typography.titleMedium)
-                    Text(if (video) "Video call — nothing is recorded." else "Voice call — nothing is recorded.", style = MaterialTheme.typography.bodySmall)
+                    Text(if (video) "Video call — nothing is recorded." else "Voice call — nothing is recorded.", style = MaterialTheme.typography.bodySmall, color = PlayerOnBackground.copy(alpha = 0.7f))
                     s.callError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 }
                 if (call.phase == CallPhase.INCOMING) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         Button(onClick = { acceptWithPermissions() }, modifier = Modifier.weight(1f)) { Text("Answer") }
-                        OutlinedButton(onClick = { vm.declineCall() }, modifier = Modifier.weight(1f)) { Text("Decline") }
+                        TextButton(onClick = { vm.declineCall() }, modifier = Modifier.weight(1f)) { Text("Decline") }
                     }
                 } else {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(onClick = { vm.setCallMuted(!s.callMuted) }, modifier = Modifier.weight(1f)) {
+                            TextButton(onClick = { vm.setCallMuted(!s.callMuted) }, modifier = Modifier.weight(1f)) {
                                 Text(if (s.callMuted) "Unmute" else "Mute")
                             }
-                            if (video) OutlinedButton(onClick = { vm.setCallCameraOn(!s.callCameraOn) }, modifier = Modifier.weight(1f)) {
+                            if (video) TextButton(onClick = { vm.setCallCameraOn(!s.callCameraOn) }, modifier = Modifier.weight(1f)) {
                                 Text(if (s.callCameraOn) "Camera off" else "Camera on")
                             }
-                            OutlinedButton(onClick = { vm.setCallSpeakerOn(!s.callSpeakerOn) }, modifier = Modifier.weight(1f)) {
+                            TextButton(onClick = { vm.setCallSpeakerOn(!s.callSpeakerOn) }, modifier = Modifier.weight(1f)) {
                                 Text(if (s.callSpeakerOn) "Speaker on" else "Speaker off")
                             }
                         }
@@ -208,7 +218,7 @@ private fun ScannerScreen(vm: AppViewModel, joiner: Boolean) {
     ) { granted -> cameraGranted = granted; denied = !granted }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = { vm.closeScanner() }) { Text("Cancel") }
+            TextButton(onClick = { vm.closeScanner() }) { Text("Cancel") }
             Text(if (joiner) "Scan their code" else "Scan a code", style = MaterialTheme.typography.titleLarge)
         }
         if (denied) {
@@ -238,7 +248,7 @@ private fun FirstRunScreen(vm: AppViewModel, s: UiState) {
     val scannedJoin = s.entryRoute is win.tinyweb.wire.EntryRoute.Join
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text(if (s.screen == Screen.ADD_FAMILY) "Add another family" else if (scannedSetup) "Set up your family" else "Join your family", style = MaterialTheme.typography.titleLarge)
-        Text("Family box: ${s.nodeUrl}", style = MaterialTheme.typography.bodySmall)
+        Text("Family box: ${s.nodeUrl}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         s.scanMessage?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         if (cameraDenied) Text("TinyWeb needs the camera to scan codes. Open Settings, tap Apps, TinyWeb, Permissions, allow Camera, then try again.", color = MaterialTheme.colorScheme.error)
         if (s.entryRoute == null) {
@@ -260,10 +270,10 @@ private fun FirstRunScreen(vm: AppViewModel, s: UiState) {
         when {
             scannedSetup -> Button(onClick = { vm.submitScannedEntry(name) }, enabled = !s.busy && name.isNotBlank(), modifier = Modifier.fillMaxWidth()) { Text("Set up my family") }
             scannedJoin -> Button(onClick = { vm.submitScannedEntry(name) }, enabled = !s.busy && name.isNotBlank(), modifier = Modifier.fillMaxWidth()) { Text("Join my family") }
-            else -> OutlinedButton(onClick = { vm.beginJoin(name) }, enabled = !s.busy && name.isNotBlank(), modifier = Modifier.fillMaxWidth()) { Text("Join a family nearby") }
+            else -> TextButton(onClick = { vm.beginJoin(name) }, enabled = !s.busy && name.isNotBlank(), modifier = Modifier.fillMaxWidth()) { Text("Join a family nearby") }
         }
-        if (s.entryRoute != null) OutlinedButton(onClick = { vm.clearEntryRoute() }, enabled = !s.busy, modifier = Modifier.fillMaxWidth()) { Text("Start over") }
-        if (s.screen == Screen.ADD_FAMILY) OutlinedButton(onClick = { vm.goHouse() }, modifier = Modifier.fillMaxWidth()) { Text("Back") }
+        if (s.entryRoute != null) TextButton(onClick = { vm.clearEntryRoute() }, enabled = !s.busy, modifier = Modifier.fillMaxWidth()) { Text("Start over") }
+        if (s.screen == Screen.ADD_FAMILY) TextButton(onClick = { vm.goHouse() }, modifier = Modifier.fillMaxWidth()) { Text("Back") }
         if (s.busy) Text("Working…")
     }
 }
@@ -293,7 +303,7 @@ private fun PendingScreen(vm: AppViewModel, s: UiState) {
         }
         s.enrollmentStatus?.let { Text("Status: $it") }
         Button(onClick = { vm.pollEnrollment() }, enabled = !s.busy, modifier = Modifier.fillMaxWidth()) { Text("Check now") }
-        if (s.families.size > 1) OutlinedButton(onClick = { vm.openSettings() }, modifier = Modifier.fillMaxWidth()) { Text("Switch family") }
+        if (s.families.size > 1) TextButton(onClick = { vm.openSettings() }, modifier = Modifier.fillMaxWidth()) { Text("Switch family") }
     }
 }
 
@@ -346,7 +356,7 @@ private fun WatchTile(vm: AppViewModel, s: UiState, item: win.tinyweb.wire.Watch
                     Text(item.title, fontWeight = FontWeight.SemiBold, maxLines = 2)
                     Text(
                         if (item.kind == "episode") "${item.showTitle} · S${item.season} E${item.episode}" else "Movie",
-                        style = MaterialTheme.typography.bodySmall,
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }
@@ -381,7 +391,7 @@ private fun WatchShelf(vm: AppViewModel, s: UiState) {
             Text("Your shelf", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
             Button(onClick = { vm.loadWatch() }, enabled = !s.busy) { Text("Refresh") }
         }
-        Text("Solo watching stays private and separate from the TV.", style = MaterialTheme.typography.bodySmall)
+        Text("Solo watching stays private and separate from the TV.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         s.watchWarning?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         val continueWatching = remember(s.watchItems, s.watchProgress) { win.tinyweb.wire.WatchMath.continueWatching(s.watchItems, s.watchProgress) }
         if (continueWatching.isNotEmpty()) {
@@ -412,7 +422,7 @@ private fun WatchShelf(vm: AppViewModel, s: UiState) {
             if (uri != null) vm.addVideo(uri, addTitle, addKind, addShow, addSeason.toIntOrNull() ?: 0, addEpisode.toIntOrNull() ?: 0)
         }
         Text("Add a video", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-        Text("Videos already in MP4 (H.264 + AAC) go up as they are. Anything else playable is converted to MP4 on this phone first — only a file this phone cannot convert at all is refused.", style = MaterialTheme.typography.bodySmall)
+        Text("Videos already in MP4 (H.264 + AAC) go up as they are. Anything else playable is converted to MP4 on this phone first — only a file this phone cannot convert at all is refused.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         OutlinedTextField(addTitle, { addTitle = it }, label = { Text("Title (optional — the file name is used otherwise)") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Row { RadioButton(selected = addKind == "movie", onClick = { addKind = "movie" }); Text("Movie", Modifier.padding(top = 12.dp)) }
@@ -435,7 +445,7 @@ private fun WatchShelf(vm: AppViewModel, s: UiState) {
             s.watchAdd.message?.let { Text(it, color = if (s.watchAdd.phase == "failed") MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary) }
             if (adding) androidx.compose.material3.LinearProgressIndicator(progress = { s.watchAdd.percent / 100f }, modifier = Modifier.fillMaxWidth())
             if (s.watchAdd.phase == "done" || s.watchAdd.phase == "failed") {
-                OutlinedButton(onClick = { vm.clearWatchAdd() }, modifier = Modifier.fillMaxWidth()) { Text("OK") }
+                TextButton(onClick = { vm.clearWatchAdd() }, modifier = Modifier.fillMaxWidth()) { Text("OK") }
             }
         }
     }
@@ -446,7 +456,7 @@ private fun WatchPlayerScreen(vm: AppViewModel, s: UiState) {
     val item = s.playerItem
     if (item == null) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            OutlinedButton(onClick = { vm.closePlayer() }) { Text("Living Room") }
+            TextButton(onClick = { vm.closePlayer() }) { Text("Living Room") }
             Text("Nothing is playing.")
         }
         return
@@ -490,15 +500,16 @@ private fun WatchPlayerScreen(vm: AppViewModel, s: UiState) {
             vm.saveWatchProgress(player.currentPosition, player.duration)
         }
     }
-    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    CompositionLocalProvider(LocalContentColor provides PlayerOnBackground) {
+    Column(Modifier.fillMaxSize().background(PlayerBackground).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = {
+            TextButton(onClick = {
                 vm.saveWatchProgress(player.currentPosition, player.duration)
                 vm.closePlayer()
             }) { Text("Done") }
             Text(item.title, style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(top = 6.dp))
         }
-        if (item.kind == "episode") Text("${item.showTitle} · Season ${item.season}, Episode ${item.episode}", style = MaterialTheme.typography.bodySmall)
+        if (item.kind == "episode") Text("${item.showTitle} · Season ${item.season}, Episode ${item.episode}", style = MaterialTheme.typography.bodySmall, color = PlayerOnBackground.copy(alpha = 0.7f))
         if (s.playerUrl == null) {
             Text("Starting playback…")
         } else {
@@ -510,7 +521,8 @@ private fun WatchPlayerScreen(vm: AppViewModel, s: UiState) {
             )
         }
         val saved = vm.savedPositionSeconds(item)
-        if (saved > 0) Text("Resumes at ${saved / 60}:${(saved % 60).toString().padStart(2, '0')} — progress saves as you watch.", style = MaterialTheme.typography.bodySmall)
+        if (saved > 0) Text("Resumes at ${saved / 60}:${(saved % 60).toString().padStart(2, '0')} — progress saves as you watch.", style = MaterialTheme.typography.bodySmall, color = PlayerOnBackground.copy(alpha = 0.7f))
+    }
     }
 }
 
@@ -524,14 +536,14 @@ private fun TvCard(vm: AppViewModel, s: UiState) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("TV", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
         s.tvRefusal?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-        Card(modifier = Modifier.fillMaxWidth()) {
+        Card(modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = PlayerBackground, contentColor = PlayerOnBackground)) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (tv == null || !tv.isOn) {
                     Text("📺 The TV is off", fontWeight = FontWeight.SemiBold)
                     Text("Pick something from the shelf below to turn it on — you will hold the remote.")
                     if (s.watchItems.isEmpty()) Text("Nothing on the shelf yet — add a video below first.")
                     s.watchItems.forEach { item ->
-                        OutlinedButton(onClick = { vm.turnOnTv(item) }, modifier = Modifier.fillMaxWidth()) {
+                        TextButton(onClick = { vm.turnOnTv(item) }, modifier = Modifier.fillMaxWidth()) {
                             Text("Turn on with ${item.title}")
                         }
                     }
@@ -550,13 +562,13 @@ private fun TvCard(vm: AppViewModel, s: UiState) {
                             tv.status == "playing" -> "Playing at ${live / 60}:${(live % 60).toString().padStart(2, '0')}"
                             else -> "Paused at ${live / 60}:${(live % 60).toString().padStart(2, '0')}"
                         },
-                        style = MaterialTheme.typography.bodySmall,
+                        style = MaterialTheme.typography.bodySmall, color = PlayerOnBackground.copy(alpha = 0.7f),
                     )
-                    Text("Remote: ${nameOf(tv.remoteMemberHex)}", style = MaterialTheme.typography.bodySmall)
+                    Text("Remote: ${nameOf(tv.remoteMemberHex)}", style = MaterialTheme.typography.bodySmall, color = PlayerOnBackground.copy(alpha = 0.7f))
                     val couchNames = s.couchSeats.map { nameOf(it.memberHex) }
                     Text(
                         if (couchNames.isEmpty()) "Nobody is on the couch yet." else "On the couch: ${couchNames.joinToString(", ")}",
-                        style = MaterialTheme.typography.bodySmall,
+                        style = MaterialTheme.typography.bodySmall, color = PlayerOnBackground.copy(alpha = 0.7f),
                     )
                     val meHex = s.identity?.memberHex() ?: ""
                     val meDevice = s.identity?.deviceHex() ?: ""
@@ -564,27 +576,27 @@ private fun TvCard(vm: AppViewModel, s: UiState) {
                     val canCtl = win.tinyweb.wire.TvMath.canControl(tv, meHex, meDevice)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(onClick = { vm.openTvPlayer() }) { Text("Join the TV") }
-                        if (s.tvSeated) OutlinedButton(onClick = { vm.leaveCouch() }) { Text("Leave couch") }
-                        else OutlinedButton(onClick = { vm.sitOnCouch() }) { Text("Sit on couch") }
+                        if (s.tvSeated) TextButton(onClick = { vm.leaveCouch() }) { Text("Leave couch") }
+                        else TextButton(onClick = { vm.sitOnCouch() }) { Text("Sit on couch") }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(onClick = { vm.tvPlayPause(live) }, enabled = canCtl) { Text(if (tv.status == "playing") "Pause" else "Play") }
-                        OutlinedButton(onClick = { vm.tvSeekTo(live + 30) }, enabled = canCtl) { Text("+30s") }
-                        OutlinedButton(onClick = { vm.turnOffTv() }, enabled = canCtl) { Text("Turn off") }
+                        TextButton(onClick = { vm.tvSeekTo(live + 30) }, enabled = canCtl) { Text("+30s") }
+                        TextButton(onClick = { vm.turnOffTv() }, enabled = canCtl) { Text("Turn off") }
                     }
                     if (!holder) {
-                        Text("Only ${nameOf(tv.remoteMemberHex)} holds the remote. A parent can still control the TV — the family box will refuse anyone else, in plain words above.", style = MaterialTheme.typography.bodySmall)
+                        Text("Only ${nameOf(tv.remoteMemberHex)} holds the remote. A parent can still control the TV — the family box will refuse anyone else, in plain words above.", style = MaterialTheme.typography.bodySmall, color = PlayerOnBackground.copy(alpha = 0.7f))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(onClick = { vm.askForRemote() }) { Text("Ask for remote") }
+                            TextButton(onClick = { vm.askForRemote() }) { Text("Ask for remote") }
                             // Parent attempt: goes through the publish path; a non-parent 403 is surfaced, never silent.
-                            OutlinedButton(onClick = { vm.tvPlayPause(live) }) { Text("Parent: ${if (tv.status == "playing") "pause" else "play"}") }
+                            TextButton(onClick = { vm.tvPlayPause(live) }) { Text("Parent: ${if (tv.status == "playing") "pause" else "play"}") }
                         }
                     }
                     if (holder || canCtl) {
-                        OutlinedButton(onClick = { passOpen = !passOpen }) { Text("Pass remote") }
+                        TextButton(onClick = { passOpen = !passOpen }) { Text("Pass remote") }
                         if (passOpen) {
                             s.members.filter { !it.pubkeyHex.equals(tv.remoteMemberHex, ignoreCase = true) }.forEach { m ->
-                                OutlinedButton(onClick = { vm.passRemoteTo(m); passOpen = false }, modifier = Modifier.fillMaxWidth()) {
+                                TextButton(onClick = { vm.passRemoteTo(m); passOpen = false }, modifier = Modifier.fillMaxWidth()) {
                                     Text("Give remote to ${m.username}")
                                 }
                             }
@@ -592,12 +604,12 @@ private fun TvCard(vm: AppViewModel, s: UiState) {
                     }
                     // Couch chat strip for the current session; gone when the TV goes off.
                     Text("Couch chat", fontWeight = FontWeight.SemiBold)
-                    if (s.couchChat.isEmpty()) Text("No lines yet — say hello.", style = MaterialTheme.typography.bodySmall)
+                    if (s.couchChat.isEmpty()) Text("No lines yet — say hello.", style = MaterialTheme.typography.bodySmall, color = PlayerOnBackground.copy(alpha = 0.7f))
                     s.couchChat.forEach { line ->
                         Text(
                             if (line.kind == "remote_request") "🙋 ${nameOf(line.memberHex)} asks for the remote"
                             else "${nameOf(line.memberHex)}: ${line.text}",
-                            style = MaterialTheme.typography.bodySmall,
+                            style = MaterialTheme.typography.bodySmall, color = PlayerOnBackground.copy(alpha = 0.7f),
                         )
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -620,7 +632,7 @@ private fun TvPlayerScreen(vm: AppViewModel, s: UiState) {
     val tv = s.tvState
     if (item == null || tv == null || !tv.isOn) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            OutlinedButton(onClick = { vm.closeTvPlayer() }) { Text("Living Room") }
+            TextButton(onClick = { vm.closeTvPlayer() }) { Text("Living Room") }
             Text("The TV is off.")
         }
         return
@@ -689,9 +701,10 @@ private fun TvPlayerScreen(vm: AppViewModel, s: UiState) {
             }
         }
     }
-    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    CompositionLocalProvider(LocalContentColor provides PlayerOnBackground) {
+    Column(Modifier.fillMaxSize().background(PlayerBackground).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = { vm.closeTvPlayer() }) { Text("Living Room") }
+            TextButton(onClick = { vm.closeTvPlayer() }) { Text("Living Room") }
             Text(item.title, style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(top = 6.dp))
         }
         if (s.tvPlayerUrl == null) {
@@ -710,28 +723,29 @@ private fun TvPlayerScreen(vm: AppViewModel, s: UiState) {
         Text(
             if (standingByPlayer) "Finished at ${liveNow / 60}:${(liveNow % 60).toString().padStart(2, '0')}. Couch chat stays open on the TV card until the TV turns off."
             else if (iHoldRemote) "You hold the remote." else "Following the TV — drift past ${win.tinyweb.wire.TvMath.DRIFT_THRESHOLD_SECONDS}s is corrected.",
-            style = MaterialTheme.typography.bodySmall,
+            style = MaterialTheme.typography.bodySmall, color = PlayerOnBackground.copy(alpha = 0.7f),
         )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(
                 onClick = { vm.tvPlayPause(player.currentPosition / 1000) },
                 enabled = win.tinyweb.wire.TvMath.canControl(tv, meHex, meDevice),
             ) { Text(if (tv.status == "playing") "Pause" else "Play") }
-            OutlinedButton(
+            TextButton(
                 onClick = { vm.tvSeekTo((player.currentPosition / 1000 - 30).coerceAtLeast(0L)) },
                 enabled = win.tinyweb.wire.TvMath.canControl(tv, meHex, meDevice),
             ) { Text("-30s") }
-            OutlinedButton(
+            TextButton(
                 onClick = { vm.tvSeekTo(player.currentPosition / 1000 + 30) },
                 enabled = win.tinyweb.wire.TvMath.canControl(tv, meHex, meDevice),
             ) { Text("+30s") }
-            OutlinedButton(
+            TextButton(
                 onClick = { vm.turnOffTv() },
                 enabled = win.tinyweb.wire.TvMath.canControl(tv, meHex, meDevice),
             ) { Text("Turn off") }
         }
-        if (!iHoldRemote) OutlinedButton(onClick = { vm.askForRemote() }) { Text("Ask for remote") }
+        if (!iHoldRemote) TextButton(onClick = { vm.askForRemote() }) { Text("Ask for remote") }
         s.tvRefusal?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+    }
     }
 }
 
@@ -739,7 +753,7 @@ private fun TvPlayerScreen(vm: AppViewModel, s: UiState) {
 private fun LivingRoomScreen(vm: AppViewModel, s: UiState) {
     Column(Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = { vm.goHouse() }) { Text("House") }
+            TextButton(onClick = { vm.goHouse() }) { Text("House") }
             Text("Living Room", style = MaterialTheme.typography.titleLarge)
         }
         s.bulletin?.let { b ->
@@ -781,7 +795,7 @@ private fun BedroomScreen(vm: AppViewModel, s: UiState) {
     }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = { vm.goHouse() }) { Text("House") }
+            TextButton(onClick = { vm.goHouse() }) { Text("House") }
             Text(m.username, style = MaterialTheme.typography.titleLarge)
         }
         // Missed-call note at the top of this person's bedroom.
@@ -789,10 +803,10 @@ private fun BedroomScreen(vm: AppViewModel, s: UiState) {
         if (missed != null && !mine) {
             Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("Missed ${if (missed.isVideo) "video" else "voice"} call from ${m.username}", fontWeight = FontWeight.SemiBold)
-                Text(fmtTime(missed.atSeconds), style = MaterialTheme.typography.bodySmall)
+                Text(fmtTime(missed.atSeconds), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(onClick = { requestCall(missed.isVideo) }) { Text("Call back") }
-                    OutlinedButton(onClick = { vm.dismissMissed(m.pubkeyHex) }) { Text("Dismiss") }
+                    TextButton(onClick = { vm.dismissMissed(m.pubkeyHex) }) { Text("Dismiss") }
                 }
             } }
         }
@@ -803,16 +817,16 @@ private fun BedroomScreen(vm: AppViewModel, s: UiState) {
             val place = s.placeNames[m.pubkeyHex.lowercase()]
             Card(onClick = { vm.openFamilyMap(m.pubkeyHex) }, modifier = Modifier.fillMaxWidth()) { Column(Modifier.padding(14.dp)) {
                 Text("📍 ${if (place != null) place else "%.4f, %.4f".format(loc.latitude, loc.longitude)}", fontWeight = FontWeight.SemiBold)
-                Text("Updated ${freshnessText(loc.updatedAt, System.currentTimeMillis() / 1000)} · tap to see the family map", style = MaterialTheme.typography.bodySmall)
+                Text("Updated ${freshnessText(loc.updatedAt, System.currentTimeMillis() / 1000)} · tap to see the family map", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             } }
         }
-        Text(m.pubkeyHex.take(16) + "…", style = MaterialTheme.typography.bodySmall)
+        Text(m.pubkeyHex.take(16) + "…", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         if (!mine) {
             Button(onClick = { vm.openDirectChat(m) }, enabled = !s.busy, modifier = Modifier.fillMaxWidth()) { Text("Message ${m.username}") }
             // We use your microphone so they can hear you; camera too on a video call. Nothing is recorded.
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                OutlinedButton(onClick = { requestCall(false) }, modifier = Modifier.weight(1f)) { Text("📞 Voice call") }
-                OutlinedButton(onClick = { requestCall(true) }, modifier = Modifier.weight(1f)) { Text("🎥 Video call") }
+                TextButton(onClick = { requestCall(false) }, modifier = Modifier.weight(1f)) { Text("📞 Voice call") }
+                TextButton(onClick = { requestCall(true) }, modifier = Modifier.weight(1f)) { Text("🎥 Video call") }
             }
             s.callError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         }
@@ -828,7 +842,7 @@ private fun KitchenScreen(vm: AppViewModel, s: UiState) {
     val fmt = remember { SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()) }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = { vm.goHouse() }) { Text("House") }
+            TextButton(onClick = { vm.goHouse() }) { Text("House") }
             Text("Kitchen — Family calendar", style = MaterialTheme.typography.titleLarge)
             Button(onClick = { vm.loadEvents() }, enabled = !s.busy) { Text("Refresh") }
         }
@@ -838,7 +852,7 @@ private fun KitchenScreen(vm: AppViewModel, s: UiState) {
                 0 -> "Nobody is sharing their location right now."
                 1 -> "1 person is sharing their location."
                 else -> "${s.locations.size} people are sharing their location."
-            }, style = MaterialTheme.typography.bodySmall)
+            }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         } }
         LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(s.events, key = { it.eventIdHex }) { e -> Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(12.dp)) {
@@ -876,7 +890,7 @@ private fun InviteSomeoneSection(vm: AppViewModel, s: UiState) {
             Text("Looking for people nearby…", color = MaterialTheme.colorScheme.onSurfaceVariant)
         } else {
             s.nearbyJoiners.forEach { nearby ->
-                OutlinedButton(onClick = { vm.approveNearby(nearby.address) }, enabled = !s.isPresenceApproving, modifier = Modifier.fillMaxWidth()) {
+                TextButton(onClick = { vm.approveNearby(nearby.address) }, enabled = !s.isPresenceApproving, modifier = Modifier.fillMaxWidth()) {
                     Text(buildString {
                         append(nearby.displayName)
                         if (nearby.bandLabel.isNotEmpty()) append(" — ${nearby.bandLabel}")
@@ -886,7 +900,7 @@ private fun InviteSomeoneSection(vm: AppViewModel, s: UiState) {
             }
         }
         Text("or scan their code")
-        OutlinedButton(onClick = { vm.openJoinerScanner() }, enabled = !s.isPresenceApproving, modifier = Modifier.fillMaxWidth()) { Text("Scan their code") }
+        TextButton(onClick = { vm.openJoinerScanner() }, enabled = !s.isPresenceApproving, modifier = Modifier.fillMaxWidth()) { Text("Scan their code") }
         s.joinApprovalStatus?.let { Text(it, color = MaterialTheme.colorScheme.primary) }
     }
 }
@@ -920,7 +934,7 @@ private fun LocationSection(vm: AppViewModel, s: UiState) {
     }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text("Location", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-        Text("Share where you are with your family, so you can meet up and coordinate. Only people in this family can see it, only while sharing is on, and there is no history — just where you are now.", style = MaterialTheme.typography.bodySmall)
+        Text("Share where you are with your family, so you can meet up and coordinate. Only people in this family can see it, only while sharing is on, and there is no history — just where you are now.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         listOf(
             LocationModes.OFF to ("Off" to "You do not share your location with this family."),
             LocationModes.WHILE_USING to ("While using" to "Share while TinyWeb is open on this phone."),
@@ -930,7 +944,7 @@ private fun LocationSection(vm: AppViewModel, s: UiState) {
                 RadioButton(selected = mode == m, onClick = { choose(m) })
                 Column {
                     Text(labelDesc.first, fontWeight = FontWeight.SemiBold)
-                    Text(labelDesc.second, style = MaterialTheme.typography.bodySmall)
+                    Text(labelDesc.second, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         }
@@ -940,7 +954,7 @@ private fun LocationSection(vm: AppViewModel, s: UiState) {
                 Text(
                     if (fam.locationPrecise) "Your family sees your location as exactly as this phone knows it."
                     else "Your location is rounded to about a kilometre on this phone before it is sent. Your exact location never leaves this phone.",
-                    style = MaterialTheme.typography.bodySmall,
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
             Switch(checked = fam.locationPrecise, onCheckedChange = { vm.setLocationPrecise(it) }, enabled = mode != LocationModes.OFF)
@@ -963,7 +977,7 @@ private fun FamilyMapScreen(vm: AppViewModel, s: UiState) {
     val selectedMember = s.members.firstOrNull { it.pubkeyHex.equals(selectedHex, ignoreCase = true) }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = { vm.openKitchen() }) { Text("Kitchen") }
+            TextButton(onClick = { vm.openKitchen() }) { Text("Kitchen") }
             Text("Family map", style = MaterialTheme.typography.titleLarge)
             Button(onClick = { vm.loadLocations() }, enabled = !s.busy) { Text("Refresh") }
         }
@@ -1010,7 +1024,7 @@ private fun FamilyMapScreen(vm: AppViewModel, s: UiState) {
                 Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(14.dp)) {
                     Text(name, fontWeight = FontWeight.SemiBold)
                     Text(place ?: "%.4f, %.4f".format(selected.latitude, selected.longitude))
-                    Text("Updated ${freshnessText(selected.updatedAt, System.currentTimeMillis() / 1000)}", style = MaterialTheme.typography.bodySmall)
+                    Text("Updated ${freshnessText(selected.updatedAt, System.currentTimeMillis() / 1000)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 } }
                 if (selectedMember != null) {
                     Button(onClick = { vm.enterBedroom(selectedMember) }, modifier = Modifier.fillMaxWidth()) { Text("Open ${selectedMember.username}'s room") }
@@ -1027,7 +1041,7 @@ private fun SettingsScreen(vm: AppViewModel, s: UiState) {
     val allApps = listOf("messages", "calendar", "photos", "location", "files")
     Column(Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = { vm.goHouse() }) { Text("House") }
+            TextButton(onClick = { vm.goHouse() }) { Text("House") }
             Text("Settings", style = MaterialTheme.typography.titleLarge)
         }
         if (s.identity?.enrolled == true) InviteSomeoneSection(vm, s)
@@ -1036,11 +1050,11 @@ private fun SettingsScreen(vm: AppViewModel, s: UiState) {
         s.families.forEachIndexed { i, f ->
             Card(onClick = { vm.switchFamily(i) }, modifier = Modifier.fillMaxWidth()) { Column(Modifier.padding(12.dp)) {
                 Text("${f.identity.displayName}${if (i == s.activeFamily) " — active" else ""}", fontWeight = FontWeight.SemiBold)
-                Text(f.identity.nodeBaseUrl, style = MaterialTheme.typography.bodySmall)
-                Text(if (f.identity.enrolled) "Enrolled" else "Pending approval", style = MaterialTheme.typography.bodySmall)
+                Text(f.identity.nodeBaseUrl, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(if (f.identity.enrolled) "Enrolled" else "Pending approval", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             } }
         }
-        OutlinedButton(onClick = { vm.addFamily() }, modifier = Modifier.fillMaxWidth()) { Text("Add another family") }
+        TextButton(onClick = { vm.addFamily() }, modifier = Modifier.fillMaxWidth()) { Text("Add another family") }
         Text("Household sections (parent-only on the node)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
         val current = s.enabledApps ?: allApps
         allApps.forEach { app ->
@@ -1051,8 +1065,8 @@ private fun SettingsScreen(vm: AppViewModel, s: UiState) {
                 Text(app)
             }
         }
-        s.identity?.let { Text("You: ${it.displayName} · ${it.memberHex().take(12)}…", style = MaterialTheme.typography.bodySmall) }
-        OutlinedButton(onClick = { vm.resetAll() }, modifier = Modifier.fillMaxWidth()) { Text("Reset all families on this phone") }
+        s.identity?.let { Text("You: ${it.displayName} · ${it.memberHex().take(12)}…", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        TextButton(onClick = { vm.resetAll() }, modifier = Modifier.fillMaxWidth()) { Text("Reset all families on this phone") }
     }
 }
 
@@ -1083,17 +1097,17 @@ private fun ChatScreen(vm: AppViewModel, s: UiState) {
     }
     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = { if (s.chatGroup != null) vm.openLivingRoom() else vm.goHouse() }) { Text("Back") }
+            TextButton(onClick = { if (s.chatGroup != null) vm.openLivingRoom() else vm.goHouse() }) { Text("Back") }
             Text(s.chatTitle, style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(top = 6.dp))
             Button(onClick = { vm.loadChat() }, enabled = !s.busy) { Text("Refresh") }
         }
         if (s.chatPartner != null) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                OutlinedButton(onClick = { requestChatCall(false) }, modifier = Modifier.weight(1f)) { Text("📞 Voice call") }
-                OutlinedButton(onClick = { requestChatCall(true) }, modifier = Modifier.weight(1f)) { Text("🎥 Video call") }
+                TextButton(onClick = { requestChatCall(false) }, modifier = Modifier.weight(1f)) { Text("📞 Voice call") }
+                TextButton(onClick = { requestChatCall(true) }, modifier = Modifier.weight(1f)) { Text("🎥 Video call") }
             }
         }
-        Text("Oldest at top · drag left to ${if (showTimes) "hide" else "show"} times · long-press a message for reactions/reply", style = MaterialTheme.typography.bodySmall)
+        Text("Oldest at top · drag left to ${if (showTimes) "hide" else "show"} times · long-press a message for reactions/reply", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Box(Modifier.weight(1f).fillMaxWidth().pointerInput(Unit) {
             detectHorizontalDragGestures { change, drag ->
                 change.consume()
@@ -1103,25 +1117,39 @@ private fun ChatScreen(vm: AppViewModel, s: UiState) {
         }) {
             LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 items(s.chatLines, key = { it.id }) { line ->
-                    Box {
-                        Card(Modifier.fillMaxWidth().pointerInput(line.id) {
-                            detectTapGestures(
-                                onLongPress = { menuFor = line },
-                                onDoubleTap = { vm.setReply(line) },
-                            )
-                        }) { Column(Modifier.padding(10.dp)) {
+                    Box(Modifier.fillMaxWidth()) {
+                        val extras = LocalTinyWebColors.current
+                        val bubbleColor = if (line.mine) extras.ownBubble else extras.theirBubble
+                        val bubbleText = if (line.mine) extras.ownBubbleText else extras.theirBubbleText
+                        val bubbleSecondary = if (line.mine) Color.White.copy(alpha = 0.75f) else MaterialTheme.colorScheme.onSurfaceVariant
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = if (line.mine) Arrangement.End else Arrangement.Start,
+                        ) {
+                        Surface(
+                            modifier = Modifier.widthIn(max = 300.dp).pointerInput(line.id) {
+                                detectTapGestures(
+                                    onLongPress = { menuFor = line },
+                                    onDoubleTap = { vm.setReply(line) },
+                                )
+                            },
+                            shape = RoundedCornerShape(18.dp),
+                            color = bubbleColor,
+                            contentColor = bubbleText,
+                        ) { Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text(line.senderName, fontWeight = FontWeight.SemiBold)
-                                if (showTimes) Text(fmtTime(line.timestamp), style = MaterialTheme.typography.bodySmall)
+                                if (!line.mine) Text(line.senderName, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodySmall, color = bubbleSecondary)
+                                if (showTimes) Text(fmtTime(line.timestamp), style = MaterialTheme.typography.bodySmall, color = bubbleSecondary)
                             }
-                            line.replyPreview?.let { Text("↪ $it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary) }
-                            Text(if (line.undecryptable) "[could not decrypt]" else line.text ?: "")
+                            line.replyPreview?.let { Text("↪ $it", style = MaterialTheme.typography.bodySmall, color = if (line.mine) Color.White else MaterialTheme.colorScheme.primary) }
+                            Text(if (line.undecryptable) "[could not decrypt]" else line.text ?: "", color = bubbleText)
                             if (line.reactions.isNotEmpty()) Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 line.reactions.forEach { b ->
-                                    TextButton(onClick = { vm.toggleReaction(line, b.emoji) }) { Text("${b.emoji} ${b.count}${if (b.mine) " •" else ""}") }
+                                    TextButton(onClick = { vm.toggleReaction(line, b.emoji) }) { Text("${b.emoji} ${b.count}${if (b.mine) " •" else ""}", color = bubbleText) }
                                 }
                             }
                         } }
+                        }
                         DropdownMenu(expanded = menuFor?.id == line.id, onDismissRequest = { menuFor = null }) {
                             Records.EMOJIS.forEach { e ->
                                 DropdownMenuItem(text = { Text(e) }, onClick = { vm.toggleReaction(line, e); menuFor = null })
@@ -1138,7 +1166,7 @@ private fun ChatScreen(vm: AppViewModel, s: UiState) {
                 TextButton(onClick = { vm.setReply(null) }) { Text("Cancel") }
             }
         }
-        OutlinedTextField(draft, { draft = it }, label = { Text("Message") }, modifier = Modifier.fillMaxWidth())
-        Button(onClick = { vm.sendMessage(draft); draft = "" }, enabled = !s.busy && draft.isNotBlank(), modifier = Modifier.fillMaxWidth()) { Text("Send") }
+        OutlinedTextField(draft, { draft = it }, label = { Text("Message") }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(24.dp))
+        Button(onClick = { vm.sendMessage(draft); draft = "" }, enabled = !s.busy && draft.isNotBlank(), modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(50)) { Text("Send") }
     }
 }
