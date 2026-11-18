@@ -1,7 +1,12 @@
 package win.tinyweb.tinyweb
 
 import android.content.Context
+import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
+import android.media.AudioFocusRequest
 import android.media.AudioManager
+import android.os.Build
+import android.util.Log
 import org.webrtc.AudioSource
 import org.webrtc.AudioTrack
 import org.webrtc.Camera2Enumerator
@@ -22,6 +27,8 @@ import org.webrtc.SurfaceViewRenderer
 import org.webrtc.VideoCapturer
 import org.webrtc.VideoSource
 import org.webrtc.VideoTrack
+import org.webrtc.audio.JavaAudioDeviceModule
+import win.tinyweb.wire.CALL_LOG_TAG
 import win.tinyweb.wire.CallIce
 
 /**
@@ -34,9 +41,15 @@ import win.tinyweb.wire.CallIce
  * routers; it carries no media and no family data. There is no
  * TURN relay and nothing is recorded.
  *
- * Not proven on this dev host (no phones/GPU audio path): the
- * ICE/DTLS handshake, audio/video rendering and speaker routing
- * need two physical phones.
+ * Device audio path (K26): before the peer connection is built the
+ * phone is put into MODE_IN_COMMUNICATION with audio focus held
+ * ([beginCallAudio]); the local audio track is created enabled and
+ * the remote audio track is enabled at full volume when it arrives;
+ * video calls start on the speaker (Android 12+ via
+ * setCommunicationDevice, older phones via isSpeakerphoneOn). When
+ * the call ends, focus is abandoned and the previous audio mode is
+ * restored. Every step logs under [CALL_LOG_TAG] and every failure
+ * is logged — nothing on this path fails silently.
  */
 class WebRtcCallEngine(
     private val context: Context,
@@ -55,6 +68,7 @@ class WebRtcCallEngine(
     val eglContext: EglBase.Context get() = eglBase.eglBaseContext
 
     private var factory: PeerConnectionFactory? = null
+    private var audioDeviceModule: JavaAudioDeviceModule? = null
     private var peer: PeerConnection? = null
     private var audioSource: AudioSource? = null
     private var audioTrack: AudioTrack? = null
@@ -63,9 +77,16 @@ class WebRtcCallEngine(
     private var capturer: VideoCapturer? = null
     private var surfaceHelper: SurfaceTextureHelper? = null
     private var remoteVideoTrack: VideoTrack? = null
+    private var remoteAudioTrack: AudioTrack? = null
     private var localRenderer: SurfaceViewRenderer? = null
     private var remoteRenderer: SurfaceViewRenderer? = null
     private var closed = false
+
+    // Device audio session state, saved so close() can put it back.
+    private var previousAudioMode: Int? = null
+    private var audioFocusRequest: AudioFocusRequest? = null
+    private var audioFocusHeld = false
+    private var speakerOn = false
 
     var isVideo: Boolean = false
         private set
@@ -89,13 +110,13 @@ class WebRtcCallEngine(
 
     /** Renderers are owned by the Compose UI; sinks are (re)attached whenever either side appears. */
     fun setLocalRenderer(local: SurfaceViewRenderer?) {
-        localRenderer?.let { try { videoTrack?.removeSink(it) } catch (e: Exception) { } }
+        localRenderer?.let { try { videoTrack?.removeSink(it) } catch (e: Exception) { Log.e(CALL_LOG_TAG, "audio/video: removing local renderer failed: ${e.message}", e) } }
         localRenderer = local
         local?.let { r -> videoTrack?.addSink(r) }
     }
 
     fun setRemoteRenderer(remote: SurfaceViewRenderer?) {
-        remoteRenderer?.let { try { remoteVideoTrack?.removeSink(it) } catch (e: Exception) { } }
+        remoteRenderer?.let { try { remoteVideoTrack?.removeSink(it) } catch (e: Exception) { Log.e(CALL_LOG_TAG, "audio/video: removing remote renderer failed: ${e.message}", e) } }
         remoteRenderer = remote
         remote?.let { r -> remoteVideoTrack?.addSink(r) }
     }
@@ -105,7 +126,15 @@ class WebRtcCallEngine(
         check(!closed) { "engine already closed" }
         isVideo = video
         ensureFactoryInitialized(context)
+        // Audio session first: mode + focus must be in place before the
+        // audio device module starts recording/playout, or WebRTC audio
+        // is silent or routed nowhere on many phones.
+        beginCallAudio(speaker = CallAudioPolicy.speakerOnByDefault(video))
+        val adm = JavaAudioDeviceModule.builder(context.applicationContext).createAudioDeviceModule()
+        audioDeviceModule = adm
+        Log.i(CALL_LOG_TAG, "audio: audio device module created (hardware AEC=${JavaAudioDeviceModule.isBuiltInAcousticEchoCancelerSupported()}, hardware NS=${JavaAudioDeviceModule.isBuiltInNoiseSuppressorSupported()})")
         val f = PeerConnectionFactory.builder()
+            .setAudioDeviceModule(adm)
             .setVideoEncoderFactory(DefaultVideoEncoderFactory(eglContext, true, true))
             .setVideoDecoderFactory(DefaultVideoDecoderFactory(eglContext))
             .createPeerConnectionFactory()
@@ -114,8 +143,9 @@ class WebRtcCallEngine(
         val audioSrc = f.createAudioSource(MediaConstraints())
         audioSource = audioSrc
         val aTrack = f.createAudioTrack("tinyweb-audio", audioSrc)
-        aTrack.setEnabled(true)
+        aTrack.setEnabled(CallAudioPolicy.localAudioEnabled(CallAudioPolicy.DEFAULT_MUTED))
         audioTrack = aTrack
+        Log.i(CALL_LOG_TAG, "audio: local audio track created id=${aTrack.id()} kind=${aTrack.kind()} enabled=${aTrack.enabled()} state=${aTrack.state()} (muted=${CallAudioPolicy.DEFAULT_MUTED})")
 
         if (video) startVideoCapture(f)
 
@@ -130,8 +160,92 @@ class WebRtcCallEngine(
         peer = pc
         pc.addTrack(aTrack, listOf(STREAM_ID))
         videoTrack?.let { pc.addTrack(it, listOf(STREAM_ID)) }
-        routeAudio(speaker = video)
+        Log.i(CALL_LOG_TAG, "audio: peer connection built, local audio track added (video=$video, speakerOn=$speakerOn)")
     }
+
+    /**
+     * Put the phone into its in-call audio state: remember the current
+     * mode, switch to MODE_IN_COMMUNICATION, take audio focus, then
+     * route to speaker or earpiece. Failures are logged, never silent;
+     * a refused focus request is a warning, not a silent call-killer.
+     */
+    private fun beginCallAudio(speaker: Boolean) {
+        try {
+            val am = audioManager()
+            if (previousAudioMode == null) previousAudioMode = am.mode
+            am.mode = AudioManager.MODE_IN_COMMUNICATION
+            Log.i(CALL_LOG_TAG, "audio: mode set MODE_IN_COMMUNICATION (was ${previousAudioMode}), now mode=${am.mode}")
+            requestAudioFocus(am)
+            routeSpeaker(am, speaker)
+        } catch (e: Exception) {
+            Log.e(CALL_LOG_TAG, "audio: could not set up in-call audio mode/speaker: ${e.message}", e)
+        }
+    }
+
+    private fun requestAudioFocus(am: AudioManager) {
+        try {
+            val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build()
+                )
+                .setOnAudioFocusChangeListener { change ->
+                    Log.i(CALL_LOG_TAG, "audio: focus change=$change")
+                }
+                .build()
+            audioFocusRequest = request
+            val result = am.requestAudioFocus(request)
+            audioFocusHeld = result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+            Log.i(CALL_LOG_TAG, "audio: focus requested result=$result granted=$audioFocusHeld")
+            if (!audioFocusHeld) Log.w(CALL_LOG_TAG, "audio: audio focus was NOT granted; call audio may be ducked or silent")
+        } catch (e: Exception) {
+            Log.e(CALL_LOG_TAG, "audio: requesting audio focus failed: ${e.message}", e)
+        }
+    }
+
+    /** Route call audio to the speaker or the earpiece for [speaker]. */
+    private fun routeSpeaker(am: AudioManager, speaker: Boolean) {
+        speakerOn = speaker
+        try {
+            when (CallAudioPolicy.route(Build.VERSION.SDK_INT, speaker)) {
+                CallAudioPolicy.Route.COMMUNICATION_SPEAKER -> {
+                    val device = am.availableCommunicationDevices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+                    if (device == null) {
+                        Log.w(CALL_LOG_TAG, "audio: no built-in speaker communication device listed; falling back to speakerphone flag")
+                        @Suppress("DEPRECATION") am.isSpeakerphoneOn = true
+                    } else {
+                        val ok = am.setCommunicationDevice(device)
+                        Log.i(CALL_LOG_TAG, "audio: speaker route setCommunicationDevice(speaker) ok=$ok device=${device.type}")
+                        if (!ok) Log.w(CALL_LOG_TAG, "audio: setCommunicationDevice(speaker) returned false; audio may stay on the earpiece")
+                    }
+                }
+                CallAudioPolicy.Route.COMMUNICATION_EARPIECE -> {
+                    val device = am.availableCommunicationDevices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE }
+                    if (device == null) {
+                        am.clearCommunicationDevice()
+                        Log.i(CALL_LOG_TAG, "audio: earpiece route via clearCommunicationDevice() (no earpiece device listed)")
+                    } else {
+                        val ok = am.setCommunicationDevice(device)
+                        Log.i(CALL_LOG_TAG, "audio: earpiece route setCommunicationDevice(earpiece) ok=$ok device=${device.type}")
+                        if (!ok) Log.w(CALL_LOG_TAG, "audio: setCommunicationDevice(earpiece) returned false")
+                    }
+                }
+                CallAudioPolicy.Route.LEGACY_SPEAKERPHONE_FLAG -> {
+                    @Suppress("DEPRECATION") am.isSpeakerphoneOn = speaker
+                    @Suppress("DEPRECATION") Log.i(CALL_LOG_TAG, "audio: speaker route via legacy flag isSpeakerphoneOn=${am.isSpeakerphoneOn}")
+                }
+            }
+            val current = if (Build.VERSION.SDK_INT >= 31) am.communicationDevice?.type else null
+            Log.i(CALL_LOG_TAG, "audio: speakerOn=$speakerOn mode=${am.mode} communicationDeviceType=$current")
+        } catch (e: Exception) {
+            Log.e(CALL_LOG_TAG, "audio: routing speaker=$speaker failed: ${e.message}", e)
+        }
+    }
+
+    private fun audioManager(): AudioManager =
+        context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
 
     private fun startVideoCapture(f: PeerConnectionFactory) {
         val enumerator = Camera2Enumerator(context)
@@ -191,53 +305,110 @@ class WebRtcCallEngine(
 
     fun addRemoteCandidate(payloadJson: String) {
         val parsed = CallIce.parse(payloadJson) ?: return
-        try { peer?.addIceCandidate(IceCandidate(parsed.sdpMid, parsed.sdpMLineIndex, parsed.candidate)) } catch (e: Exception) { }
+        try { peer?.addIceCandidate(IceCandidate(parsed.sdpMid, parsed.sdpMLineIndex, parsed.candidate)) } catch (e: Exception) { Log.e(CALL_LOG_TAG, "audio/video: adding remote ICE candidate failed: ${e.message}", e) }
     }
 
-    fun setMuted(muted: Boolean) { try { audioTrack?.setEnabled(!muted) } catch (e: Exception) { } }
+    /** Mute flips the local track only; the remote track keeps playing. */
+    fun setMuted(muted: Boolean) {
+        try {
+            val track = audioTrack
+            if (track == null) { Log.w(CALL_LOG_TAG, "audio: mute=$muted ignored, no local audio track yet"); return }
+            track.setEnabled(CallAudioPolicy.localAudioEnabled(muted))
+            Log.i(CALL_LOG_TAG, "audio: local audio track enabled=${track.enabled()} after mute=$muted (remote track untouched, enabled=${remoteAudioTrack?.enabled()})")
+        } catch (e: Exception) {
+            Log.e(CALL_LOG_TAG, "audio: setting mute=$muted failed: ${e.message}", e)
+        }
+    }
 
     fun setCameraOn(on: Boolean) {
         try {
             videoTrack?.setEnabled(on)
             val cap = capturer ?: return
             if (on) cap.startCapture(1280, 720, 30) else cap.stopCapture()
-        } catch (e: Exception) { }
+        } catch (e: Exception) { Log.e(CALL_LOG_TAG, "audio/video: setting camera on=$on failed: ${e.message}", e) }
     }
 
-    fun setSpeakerOn(on: Boolean) = routeAudio(on)
-
-    private fun routeAudio(speaker: Boolean) {
+    fun setSpeakerOn(on: Boolean) {
         try {
-            val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-            @Suppress("DEPRECATION")
-            am.mode = AudioManager.MODE_IN_COMMUNICATION
-            @Suppress("DEPRECATION")
-            am.isSpeakerphoneOn = speaker
-        } catch (e: Exception) { }
+            val am = audioManager()
+            if (am.mode != AudioManager.MODE_IN_COMMUNICATION) {
+                am.mode = AudioManager.MODE_IN_COMMUNICATION
+                Log.i(CALL_LOG_TAG, "audio: mode re-set MODE_IN_COMMUNICATION for speaker change, now mode=${am.mode}")
+            }
+            routeSpeaker(am, on)
+        } catch (e: Exception) {
+            Log.e(CALL_LOG_TAG, "audio: setting speaker on=$on failed: ${e.message}", e)
+        }
+    }
+
+    /** Attach a remote track: audio is enabled at full volume, video goes to its renderer. */
+    private fun onRemoteTrack(track: org.webrtc.MediaStreamTrack?) {
+        when (track) {
+            is AudioTrack -> {
+                if (remoteAudioTrack === track) return
+                remoteAudioTrack = track
+                try {
+                    track.setEnabled(CallAudioPolicy.REMOTE_AUDIO_ENABLED)
+                    track.setVolume(CallAudioPolicy.REMOTE_AUDIO_VOLUME)
+                    Log.i(CALL_LOG_TAG, "audio: remote audio track attached id=${track.id()} kind=${track.kind()} enabled=${track.enabled()} state=${track.state()} volume=${CallAudioPolicy.REMOTE_AUDIO_VOLUME} speakerOn=$speakerOn")
+                } catch (e: Exception) {
+                    Log.e(CALL_LOG_TAG, "audio: enabling remote audio track failed: ${e.message}", e)
+                }
+            }
+            is VideoTrack -> {
+                remoteVideoTrack = track
+                remoteRenderer?.let { track.addSink(it) }
+                Log.i(CALL_LOG_TAG, "audio/video: remote video track attached id=${track.id()} enabled=${track.enabled()}")
+            }
+            null -> Log.w(CALL_LOG_TAG, "audio/video: remote track callback with no track")
+            else -> Log.i(CALL_LOG_TAG, "audio/video: remote track attached kind=${track.kind()} id=${track.id()}")
+        }
     }
 
     fun close() {
         if (closed) return
         closed = true
-        try { localRenderer?.let { videoTrack?.removeSink(it) } } catch (e: Exception) { }
-        try { remoteRenderer?.let { remoteVideoTrack?.removeSink(it) } } catch (e: Exception) { }
+        try { localRenderer?.let { videoTrack?.removeSink(it) } } catch (e: Exception) { Log.e(CALL_LOG_TAG, "audio/video: removing local renderer on close failed: ${e.message}", e) }
+        try { remoteRenderer?.let { remoteVideoTrack?.removeSink(it) } } catch (e: Exception) { Log.e(CALL_LOG_TAG, "audio/video: removing remote renderer on close failed: ${e.message}", e) }
         localRenderer = null; remoteRenderer = null
-        try { capturer?.stopCapture() } catch (e: Exception) { }
-        try { capturer?.dispose() } catch (e: Exception) { }
-        try { surfaceHelper?.dispose() } catch (e: Exception) { }
-        try { peer?.close() } catch (e: Exception) { }
-        try { peer?.dispose() } catch (e: Exception) { }
-        try { videoTrack?.dispose() } catch (e: Exception) { }
-        try { audioTrack?.dispose() } catch (e: Exception) { }
-        try { videoSource?.dispose() } catch (e: Exception) { }
-        try { audioSource?.dispose() } catch (e: Exception) { }
-        try { factory?.dispose() } catch (e: Exception) { }
+        try { capturer?.stopCapture() } catch (e: Exception) { Log.e(CALL_LOG_TAG, "audio/video: stopping capture on close failed: ${e.message}", e) }
+        try { capturer?.dispose() } catch (e: Exception) { Log.e(CALL_LOG_TAG, "audio/video: disposing capturer on close failed: ${e.message}", e) }
+        try { surfaceHelper?.dispose() } catch (e: Exception) { Log.e(CALL_LOG_TAG, "audio/video: disposing surface helper on close failed: ${e.message}", e) }
+        try { peer?.close() } catch (e: Exception) { Log.e(CALL_LOG_TAG, "audio/video: closing peer on close failed: ${e.message}", e) }
+        try { peer?.dispose() } catch (e: Exception) { Log.e(CALL_LOG_TAG, "audio/video: disposing peer on close failed: ${e.message}", e) }
+        try { videoTrack?.dispose() } catch (e: Exception) { Log.e(CALL_LOG_TAG, "audio/video: disposing video track on close failed: ${e.message}", e) }
+        try { audioTrack?.dispose() } catch (e: Exception) { Log.e(CALL_LOG_TAG, "audio: disposing local audio track on close failed: ${e.message}", e) }
+        try { videoSource?.dispose() } catch (e: Exception) { Log.e(CALL_LOG_TAG, "audio/video: disposing video source on close failed: ${e.message}", e) }
+        try { audioSource?.dispose() } catch (e: Exception) { Log.e(CALL_LOG_TAG, "audio: disposing audio source on close failed: ${e.message}", e) }
+        // Remote tracks are owned by the peer connection; do not dispose them.
+        remoteAudioTrack = null; remoteVideoTrack = null
+        try { factory?.dispose() } catch (e: Exception) { Log.e(CALL_LOG_TAG, "audio/video: disposing factory on close failed: ${e.message}", e) }
+        try { audioDeviceModule?.release() } catch (e: Exception) { Log.e(CALL_LOG_TAG, "audio: releasing audio device module on close failed: ${e.message}", e) }
+        endCallAudio()
+        try { eglBase.release() } catch (e: Exception) { Log.e(CALL_LOG_TAG, "audio/video: releasing EGL on close failed: ${e.message}", e) }
+    }
+
+    /** Undo [beginCallAudio]: drop the speaker route, abandon focus, restore the previous mode. */
+    private fun endCallAudio() {
         try {
-            val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-            @Suppress("DEPRECATION") am.mode = AudioManager.MODE_NORMAL
+            val am = audioManager()
+            if (Build.VERSION.SDK_INT >= 31) {
+                try { am.clearCommunicationDevice() } catch (e: Exception) { Log.e(CALL_LOG_TAG, "audio: clearing communication device on close failed: ${e.message}", e) }
+            }
             @Suppress("DEPRECATION") am.isSpeakerphoneOn = false
-        } catch (e: Exception) { }
-        try { eglBase.release() } catch (e: Exception) { }
+            val request = audioFocusRequest
+            if (request != null) {
+                val result = am.abandonAudioFocusRequest(request)
+                Log.i(CALL_LOG_TAG, "audio: focus abandoned result=$result held=$audioFocusHeld")
+            }
+            audioFocusRequest = null; audioFocusHeld = false
+            val restored = CallAudioPolicy.modeAfterCallEnds(previousAudioMode ?: AudioManager.MODE_NORMAL)
+            am.mode = restored
+            Log.i(CALL_LOG_TAG, "audio: mode restored to $restored (previousAudioMode=$previousAudioMode), now mode=${am.mode}, speakerOn=$speakerOn")
+            previousAudioMode = null; speakerOn = false
+        } catch (e: Exception) {
+            Log.e(CALL_LOG_TAG, "audio: restoring audio mode/focus on close failed: ${e.message}", e)
+        }
     }
 
     private fun peerObserver() = object : PeerConnection.Observer {
@@ -260,17 +431,21 @@ class WebRtcCallEngine(
         override fun onStandardizedIceConnectionChange(newState: PeerConnection.IceConnectionState?) {}
         override fun onIceConnectionReceivingChange(receiving: Boolean) {}
         override fun onIceGatheringChange(newState: PeerConnection.IceGatheringState?) {}
-        override fun onAddStream(stream: MediaStream?) {}
+        override fun onAddStream(stream: MediaStream?) {
+            // Plan-B style delivery; Unified Plan normally uses onAddTrack/onTrack.
+            stream?.audioTracks?.forEach { onRemoteTrack(it) }
+            stream?.videoTracks?.forEach { onRemoteTrack(it) }
+        }
         override fun onRemoveStream(stream: MediaStream?) {}
         override fun onDataChannel(channel: DataChannel?) {}
         override fun onRenegotiationNeeded() {}
         override fun onSignalingChange(newState: PeerConnection.SignalingState?) {}
         override fun onAddTrack(receiver: RtpReceiver?, streams: Array<out MediaStream>?) {
-            val track = receiver?.track() as? VideoTrack ?: return
-            remoteVideoTrack = track
-            remoteRenderer?.let { track.addSink(it) }
+            onRemoteTrack(receiver?.track())
         }
-        override fun onTrack(transceiver: org.webrtc.RtpTransceiver?) {}
+        override fun onTrack(transceiver: org.webrtc.RtpTransceiver?) {
+            onRemoteTrack(transceiver?.receiver?.track())
+        }
     }
 
     private open class SimpleSdpObserver : SdpObserver {

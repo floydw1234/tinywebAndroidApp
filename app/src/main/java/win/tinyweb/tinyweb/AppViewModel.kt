@@ -1162,7 +1162,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                             )))
                         }
                     } catch (e: Exception) {
-                        android.util.Log.w("TinyWebCall", "signal $kind failed: ${e.message}")
+                        android.util.Log.w(CALL_LOG_TAG, "signal $kind failed: ${e.message}")
                         if (kind == Calls.KIND_INVITE) _state.update { it.copy(callError = "That call could not be sent: ${e.message ?: "the family box did not answer"}") }
                     }
                 }
@@ -1327,17 +1327,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setCallMuted(muted: Boolean) {
         _state.update { it.copy(callMuted = muted) }
-        try { callEngine?.setMuted(muted) } catch (e: Exception) { }
+        try { callEngine?.setMuted(muted) } catch (e: Exception) { android.util.Log.e(CALL_LOG_TAG, "audio: view-model mute=$muted failed: ${e.message}", e) }
     }
 
     fun setCallCameraOn(on: Boolean) {
         _state.update { it.copy(callCameraOn = on) }
-        try { callEngine?.setCameraOn(on) } catch (e: Exception) { }
+        try { callEngine?.setCameraOn(on) } catch (e: Exception) { android.util.Log.e(CALL_LOG_TAG, "audio/video: view-model camera on=$on failed: ${e.message}", e) }
     }
 
     fun setCallSpeakerOn(on: Boolean) {
         _state.update { it.copy(callSpeakerOn = on) }
-        try { callEngine?.setSpeakerOn(on) } catch (e: Exception) { }
+        try { callEngine?.setSpeakerOn(on) } catch (e: Exception) { android.util.Log.e(CALL_LOG_TAG, "audio: view-model speaker on=$on failed: ${e.message}", e) }
     }
 
     fun dismissMissed(memberHex: String) =
