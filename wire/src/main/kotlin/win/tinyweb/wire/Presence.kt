@@ -24,29 +24,6 @@ object Presence {
     /** Canonical enrollment id: the 32-byte code_hash (SHA256 of the normalized pairing code). */
     fun enrollmentId(pairingCode: String): ByteArray = Digests.pairingCodeHash(pairingCode)
 
-    /**
-     * Human comparison code shown on both screens at join time (like a
-     * Bluetooth pairing / Signal number): the first 4 bytes of
-     * SHA256("TWJOIN\0" || code_bytes), read big-endian, mod 1,000,000,
-     * printed as 6 digits with leading zeros. [codeBytes] is the 16 bytes
-     * of the enrollment's hex pairing code. This is a comparison check
-     * only — not a secret, not a credential, and no substitute for the
-     * presence signature below.
-     */
-    fun comparisonCode(codeBytes: ByteArray): String {
-        require(codeBytes.size == 16) { "pairing code must be 16 bytes" }
-        val digest = Crypto.sha256("TWJOIN\u0000".toByteArray(Charsets.UTF_8), codeBytes)
-        val value = ((digest[0].toLong() and 0xFF) shl 24) or
-            ((digest[1].toLong() and 0xFF) shl 16) or
-            ((digest[2].toLong() and 0xFF) shl 8) or
-            (digest[3].toLong() and 0xFF)
-        return (value % 1_000_000L).toString().padStart(6, '0')
-    }
-
-    /** Comparison code for a hex pairing code, as carried by a pending enrollment. */
-    fun comparisonCodeForCode(pairingCode: String): String =
-        comparisonCode(Hex.decode(pairingCode.trim().lowercase()))
-
     /** First 8 bytes of SHA256(enrollment_id): matches a radio sighting to a pending enrollment. */
     fun serviceData(enrollmentId: ByteArray): ByteArray {
         require(enrollmentId.size == 32) { "enrollment id must be 32 bytes" }
@@ -83,7 +60,7 @@ object Presence {
         return IdentityValue(token, name)
     }
 
-    /** The 8 token bytes of an identity value or enrollment id derivation, for direct comparison. */
+    /** The 8 token bytes of an identity value or enrollment id derivation, for token matching. */
     fun identityToken(identityValue: ByteArray?): ByteArray? = parseIdentity(identityValue)?.token
 
     /**

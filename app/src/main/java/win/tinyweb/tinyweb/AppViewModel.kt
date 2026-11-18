@@ -58,7 +58,7 @@ data class WatchAddState(
 data class NearbyJoinerUi(
     val address: String, val code: String, val displayName: String,
     val bandLabel: String, val isWeak: Boolean, val rssi: Int,
-    val comparisonCode: String = "", val approvalError: String? = null,
+    val approvalError: String? = null,
 )
 
 data class UiState(
@@ -181,9 +181,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         groupSessions = GroupSessions(fam.identity); persist(); loadHouseInternal()
     }
 
-    fun beginJoin(name: String) = beginJoin(name, _state.value.scannedJoinInvite, _state.value.scannedInviteId)
-
     fun beginJoin(name: String, inviteCode: String?, inviteId: String?) = run {
+        require(inviteCode != null || inviteId != null) { "Scan a code first." }
         val trimmed = name.trim(); require(trimmed.isNotEmpty()) { "Enter your name first." }
         val nodeUrl = _state.value.nodeUrl; val id = Identity.generate(trimmed); val c = NodeClient(nodeUrl, BuildConfig.TW_DEV_KEY)
         val result = c.enrollBegin(id, inviteCode, inviteId)
@@ -284,7 +283,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             is EntryRoute.Setup -> setupFounder(name)
             is EntryRoute.Join -> beginJoin(name, route.inviteCode, null)
             is EntryRoute.Invite -> beginJoin(name, null, route.inviteId)
-            null -> beginJoin(name)
+            null -> Unit // No scanned payload: there is no enrollment to begin.
         }
     }
 
@@ -384,7 +383,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 address = s.address, code = code,
                 displayName = s.name ?: info.displayName ?: "Someone nearby",
                 bandLabel = s.band.label, isWeak = s.band.isWeak, rssi = s.rssi,
-                comparisonCode = runCatching { Presence.comparisonCodeForCode(code) }.getOrDefault(""),
                 approvalError = previousErrors[s.address],
             )
         }.sortedByDescending { it.rssi }
