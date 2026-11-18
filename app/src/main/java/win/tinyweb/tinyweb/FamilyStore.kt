@@ -1,0 +1,98 @@
+package win.tinyweb.tinyweb
+
+import android.content.Context
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+import win.tinyweb.wire.Hex
+import win.tinyweb.wire.Identity
+
+/** One enrolled (or pending) family: identity + node + local per-family state. */
+data class Family(
+    val identity: Identity,
+    val recoverySecretHex: String?,
+    val lastEntered: MutableMap<String, Long> = mutableMapOf(),
+    val ownTexts: MutableMap<String, String> = mutableMapOf(),
+) {
+    val id: String get() = identity.memberHex()
+}
+
+/**
+ * Multi-family store: all families encrypted under one Keystore AES-GCM
+ * key (same scheme as K1 IdentityStore). Per-family state (keys, node URL,
+ * last-entered, own group texts) never leaks across families.
+ */
+class FamilyStore(context: Context) {
+    private val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    private val legacy = IdentityStore(context)
+
+    fun loadAll(): List<Family> {
+        val plain = decrypt() ?: run {
+            // Migrate K1 single identity, if present.
+            val id = legacy.load() ?: return emptyList()
+            val f = listOf(Family(id, legacy.recoverySecretHex()))
+            saveAll(f, 0); return f
+        }
+        if (plain.isBlank()) return emptyList()
+        return plain.split("\n").filter { it.isNotBlank() }.mapNotNull { line ->
+            val p = line.split(SEP); if (p.size < 10) return@mapNotNull null
+            val identity = Identity(Hex.decode(p[0]), Hex.decode(p[1]), Hex.decode(p[2]), Hex.decode(p[3]), p[4], p[5], p[6] == "1", p[7])
+            val last = mutableMapOf<String, Long>()
+            if (p[9].isNotEmpty()) p[9].split(",").forEach { kv -> val kvp = kv.split("="); if (kvp.size == 2) last[kvp[0]] = kvp[1].toLongOrNull() ?: 0L }
+            val own = mutableMapOf<String, String>()
+            if (p.size > 10 && p[10].isNotEmpty()) p[10].split(",").forEach { kv -> val kvp = kv.split("=", limit = 2); if (kvp.size == 2) own[kvp[0]] = String(Base64.decode(kvp[1], Base64.NO_WRAP), Charsets.UTF_8) }
+            Family(identity, p[8].takeIf { it.isNotEmpty() }, last, own)
+        }
+    }
+
+    fun activeIndex(): Int = prefs.getInt(KEY_ACTIVE, 0)
+
+    fun saveAll(families: List<Family>, active: Int) {
+        val plain = families.joinToString("\n") { f ->
+            val i = f.identity
+            listOf(
+                Hex.encode(i.memberPubkey), Hex.encode(i.memberSecret), Hex.encode(i.devicePubkey), Hex.encode(i.deviceSecret),
+                i.displayName, i.deviceLabel, if (i.enrolled) "1" else "0", i.nodeBaseUrl,
+                f.recoverySecretHex ?: "", f.lastEntered.entries.joinToString(",") { "${it.key}=${it.value}" },
+                f.ownTexts.entries.joinToString(",") { "${it.key}=${Base64.encodeToString(it.value.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)}" },
+            ).joinToString(SEP)
+        }
+        val cipher = Cipher.getInstance(TRANSFORMATION); cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
+        prefs.edit().putString(KEY_IV, Base64.encodeToString(cipher.iv, Base64.NO_WRAP))
+            .putString(KEY_CT, Base64.encodeToString(cipher.doFinal(plain.toByteArray(Charsets.UTF_8)), Base64.NO_WRAP))
+            .putInt(KEY_ACTIVE, active).apply()
+    }
+
+    fun clear() { prefs.edit().clear().apply(); legacy.clear() }
+
+    private fun decrypt(): String? {
+        val iv = prefs.getString(KEY_IV, null) ?: return null
+        val ct = prefs.getString(KEY_CT, null) ?: return null
+        return try {
+            val c = Cipher.getInstance(TRANSFORMATION)
+            c.init(Cipher.DECRYPT_MODE, getOrCreateKey(), GCMParameterSpec(128, Base64.decode(iv, Base64.DEFAULT)))
+            String(c.doFinal(Base64.decode(ct, Base64.DEFAULT)), Charsets.UTF_8)
+        } catch (e: Exception) { null }
+    }
+
+    private fun getOrCreateKey(): SecretKey {
+        val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        (ks.getKey(ALIAS, null) as? SecretKey)?.let { return it }
+        val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+        gen.init(KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).setKeySize(256).build())
+        return gen.generateKey()
+    }
+
+    companion object {
+        private const val PREFS = "tinyweb_families"
+        private const val KEY_IV = "iv"; private const val KEY_CT = "ct"; private const val KEY_ACTIVE = "active"
+        private const val ALIAS = "tinyweb_identity_key"; private const val TRANSFORMATION = "AES/GCM/NoPadding"
+        private const val SEP = "|"
+    }
+}
