@@ -93,7 +93,20 @@ class NodeClient(var baseUrl: String) {
             while (i < rest.length) {
                 val c = rest[i]
                 if (c == '\\' && i + 1 < rest.length) {
-                    sb.append(rest[i + 1]); i += 2; continue
+                    when (rest[i + 1]) {
+                        'n' -> { sb.append('\n'); i += 2 }
+                        'r' -> { sb.append('\r'); i += 2 }
+                        't' -> { sb.append('\t'); i += 2 }
+                        'b' -> { sb.append('\b'); i += 2 }
+                        'f' -> { sb.append('\u000C'); i += 2 }
+                        'u' -> {
+                            val hex = if (i + 5 < rest.length) rest.substring(i + 2, i + 6) else ""
+                            val code = hex.toIntOrNull(16)
+                            if (code != null) { sb.append(code.toChar()); i += 6 } else { sb.append('u'); i += 2 }
+                        }
+                        else -> { sb.append(rest[i + 1]); i += 2 }
+                    }
+                    continue
                 }
                 if (c == '"') break
                 sb.append(c); i++
@@ -614,6 +627,31 @@ class NodeClient(var baseUrl: String) {
                 kind = extractJsonString(obj, "kind") ?: "text",
                 text = extractJsonString(obj, "text") ?: "",
                 createdAt = extractJsonLong(obj, "created_at") ?: 0,
+            )
+        }
+    }
+
+    // ---- Calls (K7): transient WebRTC signaling relay ----
+
+    /**
+     * GET /calls/signals?since=<unix>: only signals addressed to the
+     * caller's devices (the node filters by its device registry),
+     * oldest first, created_at > since.
+     */
+    fun callSignals(identity: Identity, since: Long = 0L): List<CallSignalRow> {
+        val (code, bytes) = openConnection("GET", "/calls/signals", "since=$since", identity, null, null)
+        check(code == 200) { "call signals failed: ${errorMessage(bytes, code)}" }
+        val text = String(bytes, Charsets.UTF_8)
+        return extractJsonObjects(text, "signals").mapNotNull { obj ->
+            val id = extractJsonString(obj, "call_id") ?: return@mapNotNull null
+            CallSignalRow(
+                callIdHex = id,
+                kind = extractJsonString(obj, "kind") ?: "",
+                fromMemberHex = extractJsonString(obj, "from_member_pubkey") ?: "",
+                fromDeviceHex = extractJsonString(obj, "from_device_pubkey") ?: "",
+                mediaFingerprint = extractJsonString(obj, "media_fingerprint") ?: "",
+                payload = extractJsonString(obj, "payload") ?: "",
+                createdAt = extractJsonLong(obj, "created_at") ?: 0L,
             )
         }
     }

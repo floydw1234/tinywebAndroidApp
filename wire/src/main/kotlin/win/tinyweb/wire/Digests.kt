@@ -236,6 +236,21 @@ object Digests {
         c.actorMemberPubkey, c.actorDevicePubkey,
     )
 
+    /** TWCALL: SHA256("TWCALL\0" || call_id raw || kind lp || from_member raw || from_device raw || to_member raw || to_device raw || media_fingerprint lp || payload lp || created_at u64le). Signature excluded. */
+    fun callSignalDigest(s: CallSignal): ByteArray {
+        require(s.callId.size == 16)
+        require(s.fromMemberPubkey.size == 32 && s.fromDevicePubkey.size == 32)
+        require(s.toMemberPubkey.size == 32 && s.toDevicePubkey.size == 32)
+        return Crypto.sha256(
+            "TWCALL\u0000".toByteArray(Charsets.UTF_8),
+            s.callId, lp(s.kind),
+            s.fromMemberPubkey, s.fromDevicePubkey,
+            s.toMemberPubkey, s.toDevicePubkey,
+            lp(s.mediaFingerprint), lp(s.payload),
+            u64le(s.createdAt),
+        )
+    }
+
     /** TWEVENT: SHA256("TWEVENT\0" || eventId || lp(title) || lp(notes) || lp(location) || start i64le || end i64le || lp(tz) || allDay byte || lp(rrule) || createdBy || actorMember || actorDevice || created u64le || updated u64le || deleted byte). */
     fun calendarEventDigest(e: CalendarEvent): ByteArray = Crypto.sha256(
         "TWEVENT\u0000".toByteArray(Charsets.UTF_8),
