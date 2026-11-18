@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -63,7 +64,16 @@ import java.util.Locale
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent { TinyWebTheme { Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) { TinyWebApp() } } }
+        setContent {
+            TinyWebTheme {
+                // Root inset: no screen (first-run, waiting, house, players,
+                // call overlay) draws under the status bar. The surface
+                // background still fills the inset area; only content is held below it.
+                Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                    Box(Modifier.fillMaxSize().statusBarsPadding()) { TinyWebApp() }
+                }
+            }
+        }
     }
 }
 
@@ -289,20 +299,30 @@ private fun PendingScreen(vm: AppViewModel, s: UiState) {
         if (BlePermissions.granted(context)) vm.startJoinerPresence() else bleLauncher.launch(perms)
         onDispose { vm.stopJoinerPresence() }
     }
+    val dead = isDeadJoinStatus(s.enrollmentStatus)
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text("Waiting to join", style = MaterialTheme.typography.titleLarge)
-        Text("Waiting for a parent nearby to approve you — keep this screen open.")
+        if (dead) {
+            Text("This join request is no longer open. Start over to get a fresh one.")
+        } else {
+            Text("Waiting for a parent nearby to approve you — keep this screen open.")
+        }
         s.bleJoinerMessage?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         val payload = remember(s.pairingCode, s.families.size) { vm.joinPayloadString() }
-        if (payload != null) {
+        if (!dead && payload != null) {
             QrCodeImage(payload, modifier = Modifier.fillMaxWidth())
             Text("Show this to a parent", fontWeight = FontWeight.SemiBold)
             Text("A parent scans this with their app to let you in. Keep this open — we will check now and then for you.")
-        } else {
+        } else if (!dead) {
             Text("Ask to join again to refresh your request, then show the new code to a parent.")
         }
         s.enrollmentStatus?.let { Text("Status: $it") }
-        Button(onClick = { vm.pollEnrollment() }, enabled = !s.busy, modifier = Modifier.fillMaxWidth()) { Text("Check now") }
+        if (dead) {
+            Button(onClick = { vm.abandonJoin() }, enabled = !s.busy, modifier = Modifier.fillMaxWidth()) { Text("Start over") }
+        } else {
+            Button(onClick = { vm.pollEnrollment() }, enabled = !s.busy, modifier = Modifier.fillMaxWidth()) { Text("Check now") }
+            TextButton(onClick = { vm.abandonJoin() }, enabled = !s.busy, modifier = Modifier.fillMaxWidth()) { Text("Cancel") }
+        }
         if (s.families.size > 1) TextButton(onClick = { vm.openSettings() }, modifier = Modifier.fillMaxWidth()) { Text("Switch family") }
     }
 }

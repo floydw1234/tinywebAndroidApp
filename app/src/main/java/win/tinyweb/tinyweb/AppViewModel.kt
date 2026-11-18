@@ -227,6 +227,24 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun stopPolling() { pollJob?.cancel(); pollJob = null }
 
+    /**
+     * Escape from a pending join at any stage (live, expired or unknown):
+     * stop polling and BLE presence, drop the persisted pending family
+     * (pairing code + enrollment state), and return to the first-run
+     * screen — or to an enrolled family's house if one remains.
+     * Scoped to the pending join, unlike [resetAll]: no enrolled
+     * family's data is wiped.
+     */
+    fun abandonJoin() {
+        stopPolling(); stopJoinerPresence()
+        if (_state.value.identity?.enrolled == true) return
+        val next = _state.value.afterAbandonJoin()
+        groupSessions = null
+        _state.update { next }
+        persist()
+        if (next.screen == Screen.HOUSE) loadHouse()
+    }
+
     // ---- K3: scanned entry (setup / join), no typed codes ----
 
     fun openEntryScanner() = _state.update { it.copy(screen = Screen.SCAN_ENTRY, scanMessage = null) }
