@@ -56,5 +56,7 @@ dependencies {
     // QR display on the joiner's waiting screen (Android has no built-in
     // QR encoder; iOS uses CoreImage). ZXing core is pure Java.
     implementation("com.google.zxing:core:3.5.3")
+    // Family map: OpenStreetMap tiles via osmdroid — open source, no API key.
+    implementation("org.osmdroid:osmdroid-android:6.1.20")
     testImplementation("junit:junit:4.13.2")
 }

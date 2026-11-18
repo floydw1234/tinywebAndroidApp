@@ -26,7 +26,9 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -79,6 +81,7 @@ fun TinyWebApp(vm: AppViewModel = viewModel()) {
             Screen.SETTINGS -> SettingsScreen(vm, s)
             Screen.SCAN_ENTRY -> ScannerScreen(vm, joiner = false)
             Screen.SCAN_JOINER -> ScannerScreen(vm, joiner = true)
+            Screen.FAMILY_MAP -> FamilyMapScreen(vm, s)
         }
     }
 }
@@ -249,6 +252,15 @@ private fun BedroomScreen(vm: AppViewModel, s: UiState) {
             Text(m.username, style = MaterialTheme.typography.titleLarge)
         }
         Text(if (mine) "This is your room." else "${m.username}'s room")
+        // Location card: only when this person is currently sharing.
+        val loc = s.locations.firstOrNull { it.memberHex.equals(m.pubkeyHex, ignoreCase = true) }
+        if (loc != null) {
+            val place = s.placeNames[m.pubkeyHex.lowercase()]
+            Card(onClick = { vm.openFamilyMap(m.pubkeyHex) }, modifier = Modifier.fillMaxWidth()) { Column(Modifier.padding(14.dp)) {
+                Text("📍 ${if (place != null) place else "%.4f, %.4f".format(loc.latitude, loc.longitude)}", fontWeight = FontWeight.SemiBold)
+                Text("Updated ${freshnessText(loc.updatedAt, System.currentTimeMillis() / 1000)} · tap to see the family map", style = MaterialTheme.typography.bodySmall)
+            } }
+        }
         Text(m.pubkeyHex.take(16) + "…", style = MaterialTheme.typography.bodySmall)
         if (!mine) Button(onClick = { vm.openDirectChat(m) }, enabled = !s.busy, modifier = Modifier.fillMaxWidth()) { Text("Message ${m.username}") }
         else Text("Open the Living Room bulletin or message someone from their door.")
@@ -267,6 +279,14 @@ private fun KitchenScreen(vm: AppViewModel, s: UiState) {
             Text("Kitchen — Family calendar", style = MaterialTheme.typography.titleLarge)
             Button(onClick = { vm.loadEvents() }, enabled = !s.busy) { Text("Refresh") }
         }
+        Card(onClick = { vm.openFamilyMap(null) }, modifier = Modifier.fillMaxWidth()) { Column(Modifier.padding(14.dp)) {
+            Text("🗺 Family map", fontWeight = FontWeight.SemiBold)
+            Text(when (s.locations.size) {
+                0 -> "Nobody is sharing their location right now."
+                1 -> "1 person is sharing their location."
+                else -> "${s.locations.size} people are sharing their location."
+            }, style = MaterialTheme.typography.bodySmall)
+        } }
         LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(s.events, key = { it.eventIdHex }) { e -> Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(12.dp)) {
                 Text(e.title, fontWeight = FontWeight.SemiBold); Text("${fmtEvent(e.startUnix)} → ${fmtEvent(e.endUnix)}")
@@ -319,6 +339,137 @@ private fun InviteSomeoneSection(vm: AppViewModel, s: UiState) {
 }
 
 @Composable
+private fun LocationSection(vm: AppViewModel, s: UiState) {
+    val fam = s.families.getOrNull(s.activeFamily) ?: return
+    val mode = fam.locationMode
+    var pendingMode by remember { mutableStateOf<String?>(null) }
+    val bgLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
+    ) { granted -> val m = pendingMode; pendingMode = null; if (granted && m != null) vm.setLocationMode(m) else vm.onLocationPermissionDenied() }
+    val fgLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        val m = pendingMode
+        val granted = results[android.Manifest.permission.ACCESS_FINE_LOCATION] == true
+        when {
+            !granted || m == null -> { pendingMode = null; vm.onLocationPermissionDenied() }
+            m == LocationModes.ALWAYS && !vm.hasBackgroundLocation() -> bgLauncher.launch(android.Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+            else -> { pendingMode = null; vm.setLocationMode(m) }
+        }
+    }
+    fun choose(m: String) {
+        when {
+            m == LocationModes.OFF -> vm.setLocationMode(m)
+            !vm.hasFineLocation() -> { pendingMode = m; fgLauncher.launch(arrayOf(android.Manifest.permission.ACCESS_FINE_LOCATION, android.Manifest.permission.ACCESS_COARSE_LOCATION)) }
+            m == LocationModes.ALWAYS && !vm.hasBackgroundLocation() -> { pendingMode = m; bgLauncher.launch(android.Manifest.permission.ACCESS_BACKGROUND_LOCATION) }
+            else -> vm.setLocationMode(m)
+        }
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text("Location", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+        Text("Share where you are with your family, so you can meet up and coordinate. Only people in this family can see it, only while sharing is on, and there is no history — just where you are now.", style = MaterialTheme.typography.bodySmall)
+        listOf(
+            LocationModes.OFF to ("Off" to "You do not share your location with this family."),
+            LocationModes.WHILE_USING to ("While using" to "Share while TinyWeb is open on this phone."),
+            LocationModes.ALWAYS to ("Always" to "Share even when TinyWeb is in the background. A note in your notifications shows while it is on."),
+        ).forEach { (m, labelDesc) ->
+            Row(Modifier.fillMaxWidth()) {
+                RadioButton(selected = mode == m, onClick = { choose(m) })
+                Column {
+                    Text(labelDesc.first, fontWeight = FontWeight.SemiBold)
+                    Text(labelDesc.second, style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Column(Modifier.weight(1f)) {
+                Text(if (fam.locationPrecise) "Precise" else "Approximate", fontWeight = FontWeight.SemiBold)
+                Text(
+                    if (fam.locationPrecise) "Your family sees your location as exactly as this phone knows it."
+                    else "Your location is rounded to about a kilometre on this phone before it is sent. Your exact location never leaves this phone.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+            Switch(checked = fam.locationPrecise, onCheckedChange = { vm.setLocationPrecise(it) }, enabled = mode != LocationModes.OFF)
+        }
+        if (mode != LocationModes.OFF && !vm.hasFineLocation()) {
+            Text("Location sharing is on here, but this phone has not allowed TinyWeb to use your location, so nothing is being shared. Open Settings, tap Apps, TinyWeb, Permissions, Location, and allow it.", color = MaterialTheme.colorScheme.error)
+        }
+        s.locationMessage?.let { Text(it, color = MaterialTheme.colorScheme.primary) }
+    }
+}
+
+@Composable
+private fun FamilyMapScreen(vm: AppViewModel, s: UiState) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val names = remember(s.members) { s.members.associate { it.pubkeyHex.lowercase() to it.username } }
+    var selectedHex by remember(s.mapFocusMemberHex, s.locations.size) {
+        mutableStateOf(s.mapFocusMemberHex ?: s.locations.firstOrNull()?.memberHex)
+    }
+    val selected = s.locations.firstOrNull { it.memberHex.equals(selectedHex, ignoreCase = true) }
+    val selectedMember = s.members.firstOrNull { it.pubkeyHex.equals(selectedHex, ignoreCase = true) }
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { vm.openKitchen() }) { Text("Kitchen") }
+            Text("Family map", style = MaterialTheme.typography.titleLarge)
+            Button(onClick = { vm.loadLocations() }, enabled = !s.busy) { Text("Refresh") }
+        }
+        if (s.locations.isEmpty()) {
+            Text("Nobody is sharing their location right now. When someone in the family turns sharing on, they will appear here.")
+        } else {
+            // OpenStreetMap tiles via osmdroid: open source, no API key needed.
+            androidx.compose.ui.viewinterop.AndroidView(
+                factory = { ctx ->
+                    org.osmdroid.config.Configuration.getInstance().userAgentValue = ctx.packageName
+                    org.osmdroid.views.MapView(ctx).apply {
+                        setTileSource(org.osmdroid.tileprovider.tilesource.TileSourceFactory.MAPNIK)
+                        setMultiTouchControls(true)
+                        controller.setZoom(13.0)
+                    }
+                },
+                update = { map ->
+                    map.overlays.clear()
+                    for (row in s.locations) {
+                        val name = names[row.memberHex.lowercase()] ?: "Family member"
+                        val marker = org.osmdroid.views.overlay.Marker(map)
+                        marker.position = org.osmdroid.util.GeoPoint(row.latitude, row.longitude)
+                        marker.title = name
+                        marker.snippet = "Updated ${freshnessText(row.updatedAt, System.currentTimeMillis() / 1000)}"
+                        marker.setAnchor(org.osmdroid.views.overlay.Marker.ANCHOR_CENTER, org.osmdroid.views.overlay.Marker.ANCHOR_BOTTOM)
+                        marker.setOnMarkerClickListener { m, mv ->
+                            selectedHex = row.memberHex; m.showInfoWindow(); mv.controller.animateTo(m.position); true
+                        }
+                        map.overlays.add(marker)
+                        if (row.memberHex.equals(selectedHex, ignoreCase = true)) {
+                            map.controller.setCenter(marker.position)
+                        }
+                    }
+                    if (s.mapFocusMemberHex == null && selectedHex == null) s.locations.firstOrNull()?.let {
+                        map.controller.setCenter(org.osmdroid.util.GeoPoint(it.latitude, it.longitude))
+                    }
+                    map.invalidate()
+                },
+                modifier = Modifier.fillMaxWidth().weight(1f),
+            )
+            if (selected != null) {
+                val name = selectedMember?.username ?: names[selected.memberHex.lowercase()] ?: "Family member"
+                val place = s.placeNames[selected.memberHex.lowercase()]
+                Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(14.dp)) {
+                    Text(name, fontWeight = FontWeight.SemiBold)
+                    Text(place ?: "%.4f, %.4f".format(selected.latitude, selected.longitude))
+                    Text("Updated ${freshnessText(selected.updatedAt, System.currentTimeMillis() / 1000)}", style = MaterialTheme.typography.bodySmall)
+                } }
+                if (selectedMember != null) {
+                    Button(onClick = { vm.enterBedroom(selectedMember) }, modifier = Modifier.fillMaxWidth()) { Text("Open ${selectedMember.username}'s room") }
+                }
+            } else {
+                Text("Tap a pin to see who it is.")
+            }
+        }
+    }
+}
+
+@Composable
 private fun SettingsScreen(vm: AppViewModel, s: UiState) {
     val allApps = listOf("messages", "calendar", "photos", "location", "files")
     Column(Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -327,6 +478,7 @@ private fun SettingsScreen(vm: AppViewModel, s: UiState) {
             Text("Settings", style = MaterialTheme.typography.titleLarge)
         }
         if (s.identity?.enrolled == true) InviteSomeoneSection(vm, s)
+        if (s.identity?.enrolled == true) LocationSection(vm, s)
         Text("Families", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
         s.families.forEachIndexed { i, f ->
             Card(onClick = { vm.switchFamily(i) }, modifier = Modifier.fillMaxWidth()) { Column(Modifier.padding(12.dp)) {
