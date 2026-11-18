@@ -3,6 +3,12 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.CAMERA" />
+    <!-- Family calls: the microphone so your family can hear you on a
+         call, the camera (above) so they can see you on a video call,
+         and audio routing so a call can use the speaker. Nothing on a
+         call is recorded or stored. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <!-- Android 12+ Bluetooth presence (advertise / scan / connect). -->
     <uses-permission android:name="android.permission.BLUETOOTH_SCAN"
         android:usesPermissionFlags="neverForLocation" />

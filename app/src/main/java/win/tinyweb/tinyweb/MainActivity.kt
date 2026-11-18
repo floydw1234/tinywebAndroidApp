@@ -45,6 +45,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import win.tinyweb.wire.Records
+import win.tinyweb.wire.CallPhase
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -62,6 +63,7 @@ private fun fmtEvent(ts: Long): String = SimpleDateFormat("EEE d MMM HH:mm", Loc
 @Composable
 fun TinyWebApp(vm: AppViewModel = viewModel()) {
     val s by vm.state.collectAsState()
+    Box(Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize().padding(16.dp)) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text("TinyWeb", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
@@ -86,6 +88,110 @@ fun TinyWebApp(vm: AppViewModel = viewModel()) {
             Screen.FAMILY_MAP -> FamilyMapScreen(vm, s)
             Screen.WATCH_PLAYER -> WatchPlayerScreen(vm, s)
             Screen.TV_PLAYER -> TvPlayerScreen(vm, s)
+        }
+    }
+    if (s.call.phase != CallPhase.IDLE) CallOverlay(vm, s)
+    }
+}
+
+@Composable
+private fun CallOverlay(vm: AppViewModel, s: UiState) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val call = s.call
+    val video = call.isVideo
+    var acceptPending by remember { mutableStateOf(false) }
+    val permissionLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        if (acceptPending && results.values.all { it }) vm.acceptCall()
+        acceptPending = false
+    }
+    fun acceptWithPermissions() {
+        val needed = if (video) arrayOf(android.Manifest.permission.RECORD_AUDIO, android.Manifest.permission.CAMERA)
+            else arrayOf(android.Manifest.permission.RECORD_AUDIO)
+        val missing = needed.filter {
+            androidx.core.content.ContextCompat.checkSelfPermission(context, it) != android.content.pm.PackageManager.PERMISSION_GRANTED
+        }
+        if (missing.isEmpty()) vm.acceptCall() else { acceptPending = true; permissionLauncher.launch(missing.toTypedArray()) }
+    }
+    val statusText = when (call.phase) {
+        CallPhase.OUTGOING -> "Calling…"
+        CallPhase.INCOMING -> if (video) "Incoming video call" else "Incoming voice call"
+        CallPhase.CONNECTING -> "Connecting…"
+        CallPhase.IN_CALL -> "On a call"
+        CallPhase.IDLE -> ""
+    }
+    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+        Box(Modifier.fillMaxSize()) {
+            // Remote video full-bleed (video calls once media exists); local preview in the corner.
+            val egl = vm.callEngineEglContext()
+            if (video && egl != null && call.phase != CallPhase.INCOMING) {
+                androidx.compose.ui.viewinterop.AndroidView(
+                    factory = { ctx ->
+                        org.webrtc.SurfaceViewRenderer(ctx).apply {
+                            init(egl, null)
+                            setEnableHardwareScaler(true)
+                            vm.bindCallRemoteRenderer(this)
+                        }
+                    },
+                    onRelease = { renderer ->
+                        vm.bindCallRemoteRenderer(null)
+                        try { renderer.release() } catch (e: Exception) { }
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                )
+                androidx.compose.ui.viewinterop.AndroidView(
+                    factory = { ctx ->
+                        org.webrtc.SurfaceViewRenderer(ctx).apply {
+                            init(egl, null)
+                            setMirror(true)
+                            setEnableHardwareScaler(true)
+                            vm.bindCallLocalRenderer(this)
+                        }
+                    },
+                    onRelease = { renderer ->
+                        vm.bindCallLocalRenderer(null)
+                        try { renderer.release() } catch (e: Exception) { }
+                    },
+                    modifier = Modifier.align(androidx.compose.ui.Alignment.TopEnd).padding(12.dp).height(170.dp).aspectRatio(3f / 4f),
+                )
+            }
+            Column(
+                Modifier.fillMaxSize().padding(20.dp),
+                verticalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(vm.callPeerName(), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                    Text(statusText, style = MaterialTheme.typography.titleMedium)
+                    Text(if (video) "Video call — nothing is recorded." else "Voice call — nothing is recorded.", style = MaterialTheme.typography.bodySmall)
+                    s.callError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                }
+                if (call.phase == CallPhase.INCOMING) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Button(onClick = { acceptWithPermissions() }, modifier = Modifier.weight(1f)) { Text("Answer") }
+                        OutlinedButton(onClick = { vm.declineCall() }, modifier = Modifier.weight(1f)) { Text("Decline") }
+                    }
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(onClick = { vm.setCallMuted(!s.callMuted) }, modifier = Modifier.weight(1f)) {
+                                Text(if (s.callMuted) "Unmute" else "Mute")
+                            }
+                            if (video) OutlinedButton(onClick = { vm.setCallCameraOn(!s.callCameraOn) }, modifier = Modifier.weight(1f)) {
+                                Text(if (s.callCameraOn) "Camera off" else "Camera on")
+                            }
+                            OutlinedButton(onClick = { vm.setCallSpeakerOn(!s.callSpeakerOn) }, modifier = Modifier.weight(1f)) {
+                                Text(if (s.callSpeakerOn) "Speaker on" else "Speaker off")
+                            }
+                        }
+                        Button(
+                            onClick = { vm.endCall() },
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                        ) { Text("End call") }
+                    }
+                }
+            }
         }
     }
 }
@@ -628,10 +734,38 @@ private fun LivingRoomScreen(vm: AppViewModel, s: UiState) {
 private fun BedroomScreen(vm: AppViewModel, s: UiState) {
     val m = s.bedroomMember ?: return
     val mine = m.pubkeyHex.equals(s.identity?.memberHex(), true)
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var pendingCallVideo by remember { mutableStateOf<Boolean?>(null) }
+    val callPermissionLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        val video = pendingCallVideo; pendingCallVideo = null
+        if (video != null && results.values.all { it }) vm.startCall(m, video)
+    }
+    fun requestCall(video: Boolean) {
+        val needed = if (video) arrayOf(android.Manifest.permission.RECORD_AUDIO, android.Manifest.permission.CAMERA)
+            else arrayOf(android.Manifest.permission.RECORD_AUDIO)
+        val missing = needed.filter {
+            androidx.core.content.ContextCompat.checkSelfPermission(context, it) != android.content.pm.PackageManager.PERMISSION_GRANTED
+        }
+        if (missing.isEmpty()) vm.startCall(m, video) else { pendingCallVideo = video; callPermissionLauncher.launch(missing.toTypedArray()) }
+    }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(onClick = { vm.goHouse() }) { Text("House") }
             Text(m.username, style = MaterialTheme.typography.titleLarge)
+        }
+        // Missed-call note at the top of this person's bedroom.
+        val missed = s.missedCalls[m.pubkeyHex.lowercase()]
+        if (missed != null && !mine) {
+            Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Missed ${if (missed.isVideo) "video" else "voice"} call from ${m.username}", fontWeight = FontWeight.SemiBold)
+                Text(fmtTime(missed.atSeconds), style = MaterialTheme.typography.bodySmall)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = { requestCall(missed.isVideo) }) { Text("Call back") }
+                    OutlinedButton(onClick = { vm.dismissMissed(m.pubkeyHex) }) { Text("Dismiss") }
+                }
+            } }
         }
         Text(if (mine) "This is your room." else "${m.username}'s room")
         // Location card: only when this person is currently sharing.
@@ -644,7 +778,15 @@ private fun BedroomScreen(vm: AppViewModel, s: UiState) {
             } }
         }
         Text(m.pubkeyHex.take(16) + "…", style = MaterialTheme.typography.bodySmall)
-        if (!mine) Button(onClick = { vm.openDirectChat(m) }, enabled = !s.busy, modifier = Modifier.fillMaxWidth()) { Text("Message ${m.username}") }
+        if (!mine) {
+            Button(onClick = { vm.openDirectChat(m) }, enabled = !s.busy, modifier = Modifier.fillMaxWidth()) { Text("Message ${m.username}") }
+            // We use your microphone so they can hear you; camera too on a video call. Nothing is recorded.
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                OutlinedButton(onClick = { requestCall(false) }, modifier = Modifier.weight(1f)) { Text("📞 Voice call") }
+                OutlinedButton(onClick = { requestCall(true) }, modifier = Modifier.weight(1f)) { Text("🎥 Video call") }
+            }
+            s.callError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        }
         else Text("Open the Living Room bulletin or message someone from their door.")
     }
 }
@@ -892,11 +1034,35 @@ private fun ChatScreen(vm: AppViewModel, s: UiState) {
     // Timestamps: dragging the conversation left reveals the time column.
     var showTimes by remember { mutableStateOf(false) }
     var menuFor by remember { mutableStateOf<ChatLine?>(null) }
+    val chatContextForCall = androidx.compose.ui.platform.LocalContext.current
+    var pendingChatCallVideo by remember { mutableStateOf<Boolean?>(null) }
+    val chatCallLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        val video = pendingChatCallVideo; pendingChatCallVideo = null
+        val partner = s.chatPartner
+        if (video != null && partner != null && results.values.all { it }) vm.startCall(partner, video)
+    }
+    fun requestChatCall(video: Boolean) {
+        val partner = s.chatPartner ?: return
+        val needed = if (video) arrayOf(android.Manifest.permission.RECORD_AUDIO, android.Manifest.permission.CAMERA)
+            else arrayOf(android.Manifest.permission.RECORD_AUDIO)
+        val missing = needed.filter {
+            androidx.core.content.ContextCompat.checkSelfPermission(chatContextForCall, it) != android.content.pm.PackageManager.PERMISSION_GRANTED
+        }
+        if (missing.isEmpty()) vm.startCall(partner, video) else { pendingChatCallVideo = video; chatCallLauncher.launch(missing.toTypedArray()) }
+    }
     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(onClick = { if (s.chatGroup != null) vm.openLivingRoom() else vm.goHouse() }) { Text("Back") }
             Text(s.chatTitle, style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(top = 6.dp))
             Button(onClick = { vm.loadChat() }, enabled = !s.busy) { Text("Refresh") }
+        }
+        if (s.chatPartner != null) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                OutlinedButton(onClick = { requestChatCall(false) }, modifier = Modifier.weight(1f)) { Text("📞 Voice call") }
+                OutlinedButton(onClick = { requestChatCall(true) }, modifier = Modifier.weight(1f)) { Text("🎥 Video call") }
+            }
         }
         Text("Oldest at top · drag left to ${if (showTimes) "hide" else "show"} times · long-press a message for reactions/reply", style = MaterialTheme.typography.bodySmall)
         Box(Modifier.weight(1f).fillMaxWidth().pointerInput(Unit) {

@@ -65,5 +65,13 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer:1.4.1")
     implementation("androidx.media3:media3-ui:1.4.1")
     implementation("androidx.media3:media3-transformer:1.4.1")
+    // Voice/video calls: Stream's Android WebRTC (io.getstream) — the
+    // actively maintained fork of Google's WebRTC for Android, shipping
+    // the standard org.webrtc API from Maven Central. Google's own
+    // org.webrtc:google-webrtc artifact is unmaintained/discontinued,
+    // and building WebRTC from Chromium source is not viable here.
+    // Media is direct phone-to-phone (DTLS-SRTP); the family box only
+    // relays the signed signaling notes (wire Calls.kt).
+    implementation("io.getstream:stream-webrtc-android:1.3.10")
     testImplementation("junit:junit:4.13.2")
 }

@@ -28,6 +28,12 @@ import win.tinyweb.wire.PresenceBluetoothState
 import win.tinyweb.wire.PresenceFailure
 import win.tinyweb.wire.ThreadIds
 import win.tinyweb.wire.TinyMessage
+import win.tinyweb.wire.CallFingerprint
+import win.tinyweb.wire.CallPhase
+import win.tinyweb.wire.CallSignal
+import win.tinyweb.wire.CallSnapshot
+import win.tinyweb.wire.CallStateMachine
+import win.tinyweb.wire.Calls
 
 data class ReactionBadge(val emoji: String, val count: Int, val mine: Boolean, val actors: List<String>)
 
@@ -39,6 +45,9 @@ data class ChatLine(
 )
 
 enum class Screen { FIRST_RUN, PENDING, HOUSE, LIVING_ROOM, KITCHEN, BEDROOM, CHAT, SETTINGS, ADD_FAMILY, SCAN_ENTRY, SCAN_JOINER, FAMILY_MAP, WATCH_PLAYER, TV_PLAYER }
+
+/** A missed call left at the top of that person's bedroom (in memory; nothing about calls is stored). */
+data class MissedCallNote(val memberHex: String, val atSeconds: Long, val isVideo: Boolean)
 
 /** Honest add-video progress: converting %, then uploading %, then done. */
 data class WatchAddState(
@@ -93,6 +102,13 @@ data class UiState(
     val tvSeated: Boolean = false,
     val tvPlayerItem: win.tinyweb.wire.WatchItem? = null,
     val tvPlayerUrl: String? = null,
+    // K7 calls: live call snapshot, missed-call notes per member, in-call toggles.
+    val call: CallSnapshot = CallSnapshot(),
+    val missedCalls: Map<String, MissedCallNote> = emptyMap(),
+    val callMuted: Boolean = false,
+    val callCameraOn: Boolean = true,
+    val callSpeakerOn: Boolean = false,
+    val callError: String? = null,
 ) {
     val identity: Identity? get() = families.getOrNull(activeFamily)?.identity
 }
@@ -114,7 +130,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val fams = store.loadAll(); val active = store.activeIndex().coerceIn(0, maxOf(0, fams.size - 1))
         val enrolled = fams.getOrNull(active)?.identity?.enrolled == true
         _state.update { it.copy(families = fams, activeFamily = active, screen = if (enrolled) Screen.HOUSE else if (fams.isEmpty()) Screen.FIRST_RUN else Screen.PENDING, nodeUrl = fams.getOrNull(active)?.identity?.nodeBaseUrl?.ifEmpty { it.nodeUrl } ?: it.nodeUrl, pairingCode = fams.getOrNull(active)?.pairingCode, enrollmentStatus = if (enrolled) null else "pending") }
-        if (enrolled) { syncLocationRuntime(); loadHouse() } else if (fams.getOrNull(active)?.pairingCode != null) startPolling()
+        if (enrolled) { syncLocationRuntime(); loadHouse(); startCallPolling() } else if (fams.getOrNull(active)?.pairingCode != null) startPolling()
     }
 
     private fun family(): Family? = _state.value.families.getOrNull(_state.value.activeFamily)
@@ -548,6 +564,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         } catch (e: Exception) { /* badges are best-effort */ }
         _state.update { it.copy(members = users, groups = allGroups, bulletin = bulletin, badges = badges, enabledApps = cfg, configWarning = cfg == null) }
         persist()
+        startCallPolling()
         loadLocationsInternal()
     }
 
@@ -912,6 +929,231 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun clearWatchAdd() = _state.update { it.copy(watchAdd = WatchAddState()) }
 
+    // ---- K7: voice/video calls (app-open only; no push/lock-screen ringing) ----
+
+    private var callMachine: CallStateMachine? = null
+    private var callEngine: WebRtcCallEngine? = null
+    private var callPollJob: kotlinx.coroutines.Job? = null
+    private var callSince: Long = 0L
+    private var pendingCandidates: MutableList<String> = mutableListOf()
+
+    private fun ensureCallMachine(): CallStateMachine? {
+        callMachine?.let { return it }
+        val id = identity() ?: return null
+        val machine = CallStateMachine(id.memberPubkey, id.devicePubkey, object : CallStateMachine.Listener {
+            override fun sendSignal(kind: String, callId: ByteArray, toMember: ByteArray, toDevice: ByteArray, mediaFingerprint: String, payload: String) {
+                val actor = identity() ?: return
+                val now = System.currentTimeMillis() / 1000
+                viewModelScope.launch {
+                    try {
+                        withContext(Dispatchers.IO) {
+                            client().submitContent(actor, Calls.buildCallSignalEnvelope(actor, CallSignal(
+                                callId = callId, kind = kind,
+                                toMemberPubkey = toMember, toDevicePubkey = toDevice,
+                                mediaFingerprint = mediaFingerprint, payload = payload, createdAt = now,
+                            )))
+                        }
+                    } catch (e: Exception) {
+                        android.util.Log.w("TinyWebCall", "signal $kind failed: ${e.message}")
+                        if (kind == Calls.KIND_INVITE) _state.update { it.copy(callError = "That call could not be sent: ${e.message ?: "the family box did not answer"}") }
+                    }
+                }
+            }
+            override fun onIncomingCall(snapshot: CallSnapshot) { /* snapshot already published below */ }
+            override fun onRemoteAnswer(sdp: String) {
+                try { callEngine?.setRemoteAnswer(sdp) } catch (e: Exception) { }
+                flushPendingCandidates()
+            }
+            override fun onRemoteCandidate(payloadJson: String) {
+                val engine = callEngine
+                if (engine == null) synchronized(pendingCandidates) { pendingCandidates.add(payloadJson) }
+                else try { engine.addRemoteCandidate(payloadJson) } catch (e: Exception) { }
+            }
+            override fun onMissedCall(peerMemberHex: String, callIdHex: String, isVideo: Boolean) {
+                _state.update {
+                    it.copy(missedCalls = it.missedCalls + (peerMemberHex.lowercase() to MissedCallNote(peerMemberHex, System.currentTimeMillis() / 1000, isVideo)))
+                }
+            }
+            override fun onCallEnded(reason: String) { closeCallEngine() }
+            override fun onSnapshot(snapshot: CallSnapshot) {
+                _state.update { it.copy(call = snapshot) }
+                if (snapshot.phase == CallPhase.IDLE) closeCallEngine()
+            }
+        })
+        callMachine = machine
+        return machine
+    }
+
+    private fun flushPendingCandidates() {
+        val engine = callEngine ?: return
+        val queued = synchronized(pendingCandidates) { pendingCandidates.toList().also { pendingCandidates.clear() } }
+        queued.forEach { try { engine.addRemoteCandidate(it) } catch (e: Exception) { } }
+    }
+
+    private fun closeCallEngine() {
+        val engine = callEngine ?: return
+        callEngine = null
+        try { engine.close() } catch (e: Exception) { }
+        _state.update { it.copy(callMuted = false, callCameraOn = true, callSpeakerOn = false) }
+    }
+
+    /** Bind the overlay's renderers to the live engine (called by the call UI). */
+    fun bindCallLocalRenderer(local: org.webrtc.SurfaceViewRenderer?) {
+        try { callEngine?.setLocalRenderer(local) } catch (e: Exception) { }
+    }
+
+    fun bindCallRemoteRenderer(remote: org.webrtc.SurfaceViewRenderer?) {
+        try { callEngine?.setRemoteRenderer(remote) } catch (e: Exception) { }
+    }
+
+    fun callEngineEglContext(): org.webrtc.EglBase.Context? = callEngine?.eglContext
+
+    private fun newCallEngine(onLocal: (sdp: String, isOffer: Boolean) -> Unit): WebRtcCallEngine {
+        closeCallEngine()
+        val engine = WebRtcCallEngine(getApplication(), object : WebRtcCallEngine.Listener {
+            override fun onLocalDescription(sdp: String, isOffer: Boolean) = onLocal(sdp, isOffer)
+            override fun onLocalCandidate(payloadJson: String) { callMachine?.onLocalCandidate(payloadJson) }
+            override fun onMediaConnected() { callMachine?.onMediaConnected(System.currentTimeMillis() / 1000) }
+            override fun onMediaDisconnected() {
+                // Media dropped mid-call: end the signaling side too, in plain words.
+                if (callMachine?.snapshot?.phase == CallPhase.IN_CALL || callMachine?.snapshot?.phase == CallPhase.CONNECTING) {
+                    _state.update { it.copy(callError = "The call connection dropped.") }
+                    callMachine?.endCall()
+                }
+            }
+            override fun onMediaFailure(message: String) {
+                _state.update { it.copy(callError = message) }
+                callMachine?.endCall()
+            }
+        })
+        callEngine = engine
+        return engine
+    }
+
+    /**
+     * Start a voice/video call to [member]. Their phone is resolved
+     * through the bulletin group's share recipients (same lookup as
+     * passing the TV remote). Permissions are requested by the UI
+     * before this is called.
+     */
+    fun startCall(member: NodeUser, video: Boolean) {
+        val id = identity() ?: return
+        val machine = ensureCallMachine() ?: return
+        if (machine.snapshot.phase != CallPhase.IDLE) { _state.update { it.copy(callError = "You are already in a call.") }; return }
+        _state.update { it.copy(callError = null) }
+        dismissMissed(member.pubkeyHex)
+        viewModelScope.launch {
+            try {
+                val deviceHex = withContext(Dispatchers.IO) {
+                    val bulletin = _state.value.bulletin ?: client().groups(id).firstOrNull { g ->
+                        g.membersHex.map { h -> h.lowercase() }.sorted() == _state.value.members.map { u -> u.pubkeyHex.lowercase() }.sorted()
+                    }
+                    val group = bulletin ?: _state.value.bulletin ?: return@withContext null
+                    client().groupShareRecipients(id, group.groupIdHex)
+                        .firstOrNull { it.first.equals(member.pubkeyHex, ignoreCase = true) }?.second
+                }
+                if (deviceHex == null) {
+                    _state.update { it.copy(callError = "We could not find ${member.username}'s phone in this family, so the call cannot go through yet. Ask them to open TinyWeb, then try again.") }
+                    return@launch
+                }
+                val engine = newCallEngine { sdp, isOffer ->
+                    if (!isOffer) return@newCallEngine
+                    val fp = CallFingerprint.extractFromSdp(sdp) ?: ""
+                    if (fp.isEmpty()) { _state.update { it.copy(callError = "This phone could not set up a safe call connection.") }; return@newCallEngine }
+                    machine.startOutgoing(Calls.newCallId(), Hex.decode(member.pubkeyHex), Hex.decode(deviceHex), video, sdp, fp, System.currentTimeMillis() / 1000)
+                }
+                withContext(Dispatchers.Main) { engine.start(video) }
+                _state.update { it.copy(callSpeakerOn = video) }
+                engine.createOffer()
+            } catch (e: Exception) {
+                _state.update { it.copy(callError = "That call could not start: ${e.message ?: "something went wrong"}") }
+                closeCallEngine()
+            }
+        }
+    }
+
+    /** Accept the ringing call; the answer SDP carries our signed fingerprint like the invite did. */
+    fun acceptCall() {
+        val machine = ensureCallMachine() ?: return
+        val snapshot = machine.snapshot
+        if (snapshot.phase != CallPhase.INCOMING) return
+        _state.update { it.copy(callError = null) }
+        viewModelScope.launch {
+            try {
+                val engine = newCallEngine { sdp, isOffer ->
+                    if (isOffer) return@newCallEngine
+                    val fp = CallFingerprint.extractFromSdp(sdp) ?: ""
+                    if (fp.isEmpty()) { _state.update { it.copy(callError = "This phone could not set up a safe call connection.") }; return@newCallEngine }
+                    machine.acceptIncoming(sdp, fp, System.currentTimeMillis() / 1000)
+                    flushPendingCandidates()
+                }
+                withContext(Dispatchers.Main) { engine.start(snapshot.isVideo) }
+                _state.update { it.copy(callSpeakerOn = snapshot.isVideo) }
+                engine.setRemoteOfferAndAnswer(snapshot.remoteSdp)
+            } catch (e: Exception) {
+                _state.update { it.copy(callError = "That call could not be answered: ${e.message ?: "something went wrong"}") }
+                closeCallEngine()
+            }
+        }
+    }
+
+    fun declineCall() { ensureCallMachine()?.declineIncoming() }
+
+    fun endCall() { callMachine?.endCall(); closeCallEngine() }
+
+    fun setCallMuted(muted: Boolean) {
+        _state.update { it.copy(callMuted = muted) }
+        try { callEngine?.setMuted(muted) } catch (e: Exception) { }
+    }
+
+    fun setCallCameraOn(on: Boolean) {
+        _state.update { it.copy(callCameraOn = on) }
+        try { callEngine?.setCameraOn(on) } catch (e: Exception) { }
+    }
+
+    fun setCallSpeakerOn(on: Boolean) {
+        _state.update { it.copy(callSpeakerOn = on) }
+        try { callEngine?.setSpeakerOn(on) } catch (e: Exception) { }
+    }
+
+    fun dismissMissed(memberHex: String) =
+        _state.update { it.copy(missedCalls = it.missedCalls - memberHex.lowercase()) }
+
+    fun clearCallError() = _state.update { it.copy(callError = null) }
+
+    fun callPeerName(): String {
+        val hex = _state.value.call.peerMemberHex.lowercase()
+        return _state.value.members.firstOrNull { it.pubkeyHex.lowercase() == hex }?.username ?: "Family member"
+    }
+
+    /** Poll GET /calls/signals while the app is open (about every 2 s) and drive ring timeouts. */
+    fun startCallPolling() {
+        if (callPollJob?.isActive == true) return
+        val id = identity() ?: return
+        if (!id.enrolled) return
+        ensureCallMachine()
+        if (callSince == 0L) callSince = System.currentTimeMillis() / 1000
+        callPollJob = viewModelScope.launch {
+            while (true) {
+                try {
+                    val rows = withContext(Dispatchers.IO) { client().callSignals(id, callSince) }
+                    val machine = ensureCallMachine()
+                    if (machine != null) {
+                        val now = System.currentTimeMillis() / 1000
+                        for (row in rows) {
+                            machine.onSignalRow(row, now)
+                            if (row.createdAt > callSince) callSince = row.createdAt
+                        }
+                        machine.tick(now)
+                    }
+                } catch (e: Exception) { /* next tick retries; calls are best-effort while open */ }
+                kotlinx.coroutines.delay(2000)
+            }
+        }
+    }
+
+    fun stopCallPolling() { callPollJob?.cancel(); callPollJob = null }
+
     /**
      * Add a picked video: MP4 H.264+AAC goes as-is; anything else
      * playable is converted on this device; only an impossible
@@ -1142,7 +1384,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (index == _state.value.activeFamily) return
         groupSessions = null; configRefusalShown = false
         val fams = _state.value.families; val id = fams.getOrNull(index)?.identity
-        stopJoinerPresence(); stopPolling(); stopTvPolling()
+        stopJoinerPresence(); stopPolling(); stopTvPolling(); stopCallPolling()
+        callMachine?.endCall(); callMachine = null; callSince = 0L; closeCallEngine()
+        _state.update { it.copy(call = CallSnapshot(), missedCalls = emptyMap(), callError = null) }
         _state.update { it.copy(activeFamily = index, screen = if (id?.enrolled == true) Screen.HOUSE else Screen.PENDING, members = emptyList(), groups = emptyList(), bulletin = null, chatLines = emptyList(), replyTo = null, locations = emptyList(), placeNames = emptyMap(), locationMessage = null, pairingCode = fams.getOrNull(index)?.pairingCode) }
         persist(); syncLocationRuntime(); if (id?.enrolled == true) loadHouse() else if (fams.getOrNull(index)?.pairingCode != null) startPolling()
     }
@@ -1163,5 +1407,5 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun resetAll() { stopPolling(); stopJoinerPresence(); stopParentPresence(); unregisterWhileListener(); try { LocationService.sync(getApplication()) } catch (e: Exception) { }; knownPending.clear(); knownPendingCodes.clear(); sightings = emptyList(); store.clear(); try { getApplication<Application>().stopService(android.content.Intent(getApplication(), LocationService::class.java)) } catch (e: Exception) { }; groupSessions = null; _state.update { UiState(nodeUrl = it.nodeUrl) } }
+    fun resetAll() { stopPolling(); stopCallPolling(); callMachine = null; closeCallEngine(); stopJoinerPresence(); stopParentPresence(); unregisterWhileListener(); try { LocationService.sync(getApplication()) } catch (e: Exception) { }; knownPending.clear(); knownPendingCodes.clear(); sightings = emptyList(); store.clear(); try { getApplication<Application>().stopService(android.content.Intent(getApplication(), LocationService::class.java)) } catch (e: Exception) { }; groupSessions = null; _state.update { UiState(nodeUrl = it.nodeUrl) } }
 }
