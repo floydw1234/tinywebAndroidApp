@@ -85,6 +85,7 @@ fun TinyWebApp(vm: AppViewModel = viewModel()) {
             Screen.SCAN_JOINER -> ScannerScreen(vm, joiner = true)
             Screen.FAMILY_MAP -> FamilyMapScreen(vm, s)
             Screen.WATCH_PLAYER -> WatchPlayerScreen(vm, s)
+            Screen.TV_PLAYER -> TvPlayerScreen(vm, s)
         }
     }
 }
@@ -271,9 +272,10 @@ private fun WatchTileRows(vm: AppViewModel, s: UiState, items: List<win.tinyweb.
 private fun WatchShelf(vm: AppViewModel, s: UiState) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Watch", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            Text("Your shelf", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
             Button(onClick = { vm.loadWatch() }, enabled = !s.busy) { Text("Refresh") }
         }
+        Text("Solo watching stays private and separate from the TV.", style = MaterialTheme.typography.bodySmall)
         s.watchWarning?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         val continueWatching = remember(s.watchItems, s.watchProgress) { win.tinyweb.wire.WatchMath.continueWatching(s.watchItems, s.watchProgress) }
         if (continueWatching.isNotEmpty()) {
@@ -407,6 +409,198 @@ private fun WatchPlayerScreen(vm: AppViewModel, s: UiState) {
 }
 
 @Composable
+private fun TvCard(vm: AppViewModel, s: UiState) {
+    val tv = s.tvState
+    val names = remember(s.members) { s.members.associate { it.pubkeyHex.lowercase() to it.username } }
+    fun nameOf(hex: String) = names[hex.lowercase()] ?: hex.take(8)
+    var chatText by remember { mutableStateOf("") }
+    var passOpen by remember { mutableStateOf(false) }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("TV", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+        s.tvRefusal?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (tv == null || !tv.isOn) {
+                    Text("📺 The TV is off", fontWeight = FontWeight.SemiBold)
+                    Text("Pick something from the shelf below to turn it on — you will hold the remote.")
+                    if (s.watchItems.isEmpty()) Text("Nothing on the shelf yet — add a video below first.")
+                    s.watchItems.forEach { item ->
+                        OutlinedButton(onClick = { vm.turnOnTv(item) }, modifier = Modifier.fillMaxWidth()) {
+                            Text("Turn on with ${item.title}")
+                        }
+                    }
+                } else {
+                    val item = s.watchItems.firstOrNull { it.itemIdHex.equals(tv.itemIdHex, ignoreCase = true) }
+                    Text("📺 ${item?.title ?: "Something"}", fontWeight = FontWeight.SemiBold)
+                    val nowSec = System.currentTimeMillis() / 1000
+                    val live = win.tinyweb.wire.TvMath.livePositionSeconds(tv, nowSec)
+                    Text(
+                        if (tv.status == "playing") "Playing at ${live / 60}:${(live % 60).toString().padStart(2, '0')}"
+                        else "Paused at ${live / 60}:${(live % 60).toString().padStart(2, '0')}",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Text("Remote: ${nameOf(tv.remoteMemberHex)}", style = MaterialTheme.typography.bodySmall)
+                    val couchNames = s.couchSeats.map { nameOf(it.memberHex) }
+                    Text(
+                        if (couchNames.isEmpty()) "Nobody is on the couch yet." else "On the couch: ${couchNames.joinToString(", ")}",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    val meHex = s.identity?.memberHex() ?: ""
+                    val meDevice = s.identity?.deviceHex() ?: ""
+                    val holder = win.tinyweb.wire.TvMath.isRemoteHolder(tv, meHex, meDevice)
+                    val canCtl = win.tinyweb.wire.TvMath.canControl(tv, meHex, meDevice)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = { vm.openTvPlayer() }) { Text("Join the TV") }
+                        if (s.tvSeated) OutlinedButton(onClick = { vm.leaveCouch() }) { Text("Leave couch") }
+                        else OutlinedButton(onClick = { vm.sitOnCouch() }) { Text("Sit on couch") }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = { vm.tvPlayPause(live) }, enabled = canCtl) { Text(if (tv.status == "playing") "Pause" else "Play") }
+                        OutlinedButton(onClick = { vm.tvSeekTo(live + 30) }, enabled = canCtl) { Text("+30s") }
+                        OutlinedButton(onClick = { vm.turnOffTv() }, enabled = canCtl) { Text("Turn off") }
+                    }
+                    if (!holder) {
+                        Text("Only ${nameOf(tv.remoteMemberHex)} holds the remote. A parent can still control the TV — the family box will refuse anyone else, in plain words above.", style = MaterialTheme.typography.bodySmall)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(onClick = { vm.askForRemote() }) { Text("Ask for remote") }
+                            // Parent attempt: goes through the publish path; a non-parent 403 is surfaced, never silent.
+                            OutlinedButton(onClick = { vm.tvPlayPause(live) }) { Text("Parent: ${if (tv.status == "playing") "pause" else "play"}") }
+                        }
+                    }
+                    if (holder || canCtl) {
+                        OutlinedButton(onClick = { passOpen = !passOpen }) { Text("Pass remote") }
+                        if (passOpen) {
+                            s.members.filter { !it.pubkeyHex.equals(tv.remoteMemberHex, ignoreCase = true) }.forEach { m ->
+                                OutlinedButton(onClick = { vm.passRemoteTo(m); passOpen = false }, modifier = Modifier.fillMaxWidth()) {
+                                    Text("Give remote to ${m.username}")
+                                }
+                            }
+                        }
+                    }
+                    // Couch chat strip for the current session; gone when the TV goes off.
+                    Text("Couch chat", fontWeight = FontWeight.SemiBold)
+                    if (s.couchChat.isEmpty()) Text("No lines yet — say hello.", style = MaterialTheme.typography.bodySmall)
+                    s.couchChat.forEach { line ->
+                        Text(
+                            if (line.kind == "remote_request") "🙋 ${nameOf(line.memberHex)} asks for the remote"
+                            else "${nameOf(line.memberHex)}: ${line.text}",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            chatText, { if (it.length <= 500) chatText = it },
+                            label = { Text("Say something (${chatText.length}/500)") },
+                            modifier = Modifier.weight(1f), singleLine = true,
+                        )
+                        Button(onClick = { vm.sendCouchChat(chatText); chatText = "" }, enabled = chatText.isNotBlank()) { Text("Send") }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TvPlayerScreen(vm: AppViewModel, s: UiState) {
+    val item = s.tvPlayerItem
+    val tv = s.tvState
+    if (item == null || tv == null || !tv.isOn) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            OutlinedButton(onClick = { vm.closeTvPlayer() }) { Text("Living Room") }
+            Text("The TV is off.")
+        }
+        return
+    }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val player = remember(item.itemIdHex) { androidx.media3.exoplayer.ExoPlayer.Builder(context).build() }
+    var joined by remember(item.itemIdHex) { mutableStateOf(false) }
+    // Load the stream-token URL; joining syncs to the live position once ready.
+    androidx.compose.runtime.LaunchedEffect(player, s.tvPlayerUrl) {
+        val url = s.tvPlayerUrl ?: return@LaunchedEffect
+        joined = false
+        player.setMediaItem(androidx.media3.common.MediaItem.fromUri(url))
+        player.prepare()
+    }
+    androidx.compose.runtime.DisposableEffect(player) {
+        val listener = object : androidx.media3.common.Player.Listener {
+            override fun onPlaybackStateChanged(state: Int) {
+                if (state == androidx.media3.common.Player.STATE_READY && !joined) {
+                    joined = true
+                    val live = win.tinyweb.wire.TvMath.livePositionSeconds(s.tvState ?: tv, System.currentTimeMillis() / 1000)
+                    player.seekTo(live * 1000)
+                    player.playWhenReady = (s.tvState ?: tv).status == "playing"
+                }
+            }
+        }
+        player.addListener(listener)
+        onDispose { player.removeListener(listener); player.release() }
+    }
+    // Follow holder publishes: play/pause, item change (URL swap above) and drift correction past 2 s. The holder is the source and never follows itself.
+    val meHex = s.identity?.memberHex() ?: ""
+    val meDevice = s.identity?.deviceHex() ?: ""
+    val iHoldRemote = win.tinyweb.wire.TvMath.isRemoteHolder(tv, meHex, meDevice)
+    androidx.compose.runtime.LaunchedEffect(player, tv.updatedAt, tv.status, tv.itemIdHex) {
+        if (joined && !iHoldRemote) {
+            if (tv.status == "paused" && player.isPlaying) player.pause()
+            if (tv.status == "playing" && !player.isPlaying) player.play()
+        }
+    }
+    androidx.compose.runtime.LaunchedEffect(player) {
+        while (true) {
+            kotlinx.coroutines.delay(2000)
+            val cur = vm.state.value.tvState ?: continue
+            if (!joined || iHoldRemote) continue
+            if (cur.status == "playing") {
+                val live = win.tinyweb.wire.TvMath.livePositionSeconds(cur, System.currentTimeMillis() / 1000)
+                val local = player.currentPosition / 1000
+                if (win.tinyweb.wire.TvMath.shouldResync(local, live)) player.seekTo(live * 1000)
+            }
+        }
+    }
+    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { vm.closeTvPlayer() }) { Text("Living Room") }
+            Text(item.title, style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(top = 6.dp))
+        }
+        if (s.tvPlayerUrl == null) {
+            Text("Joining the TV…")
+        } else {
+            androidx.compose.ui.viewinterop.AndroidView(
+                factory = { ctx -> androidx.media3.ui.PlayerView(ctx).apply { this.player = player; useController = false } },
+                update = { view -> view.player = player },
+                modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f),
+            )
+        }
+        val liveNow = win.tinyweb.wire.TvMath.livePositionSeconds(tv, System.currentTimeMillis() / 1000)
+        Text(
+            if (iHoldRemote) "You hold the remote." else "Following the TV — drift past ${win.tinyweb.wire.TvMath.DRIFT_THRESHOLD_SECONDS}s is corrected.",
+            style = MaterialTheme.typography.bodySmall,
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(
+                onClick = { vm.tvPlayPause(player.currentPosition / 1000) },
+                enabled = win.tinyweb.wire.TvMath.canControl(tv, meHex, meDevice),
+            ) { Text(if (tv.status == "playing") "Pause" else "Play") }
+            OutlinedButton(
+                onClick = { vm.tvSeekTo((player.currentPosition / 1000 - 30).coerceAtLeast(0L)) },
+                enabled = win.tinyweb.wire.TvMath.canControl(tv, meHex, meDevice),
+            ) { Text("-30s") }
+            OutlinedButton(
+                onClick = { vm.tvSeekTo(player.currentPosition / 1000 + 30) },
+                enabled = win.tinyweb.wire.TvMath.canControl(tv, meHex, meDevice),
+            ) { Text("+30s") }
+            OutlinedButton(
+                onClick = { vm.turnOffTv() },
+                enabled = win.tinyweb.wire.TvMath.canControl(tv, meHex, meDevice),
+            ) { Text("Turn off") }
+        }
+        if (!iHoldRemote) OutlinedButton(onClick = { vm.askForRemote() }) { Text("Ask for remote") }
+        s.tvRefusal?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+    }
+}
+
+@Composable
 private fun LivingRoomScreen(vm: AppViewModel, s: UiState) {
     Column(Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -425,6 +619,7 @@ private fun LivingRoomScreen(vm: AppViewModel, s: UiState) {
             } }
         }
         if (s.groups.isEmpty()) Text("No group conversations yet.")
+        TvCard(vm, s)
         WatchShelf(vm, s)
     }
 }

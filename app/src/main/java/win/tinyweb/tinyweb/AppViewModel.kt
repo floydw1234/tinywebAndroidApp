@@ -38,7 +38,7 @@ data class ChatLine(
     val replyToId: String? = null, val replyPreview: String? = null,
 )
 
-enum class Screen { FIRST_RUN, PENDING, HOUSE, LIVING_ROOM, KITCHEN, BEDROOM, CHAT, SETTINGS, ADD_FAMILY, SCAN_ENTRY, SCAN_JOINER, FAMILY_MAP, WATCH_PLAYER }
+enum class Screen { FIRST_RUN, PENDING, HOUSE, LIVING_ROOM, KITCHEN, BEDROOM, CHAT, SETTINGS, ADD_FAMILY, SCAN_ENTRY, SCAN_JOINER, FAMILY_MAP, WATCH_PLAYER, TV_PLAYER }
 
 /** Honest add-video progress: converting %, then uploading %, then done. */
 data class WatchAddState(
@@ -85,6 +85,14 @@ data class UiState(
     val playerItem: win.tinyweb.wire.WatchItem? = null,
     val playerUrl: String? = null,
     val watchAdd: WatchAddState = WatchAddState(),
+    // K6 Watch Together: the one TV, couch seats, couch chat, TV player.
+    val tvState: win.tinyweb.wire.TvStateRow? = null,
+    val couchSeats: List<win.tinyweb.wire.CouchSeatRow> = emptyList(),
+    val couchChat: List<win.tinyweb.wire.CouchChatRow> = emptyList(),
+    val tvRefusal: String? = null,
+    val tvSeated: Boolean = false,
+    val tvPlayerItem: win.tinyweb.wire.WatchItem? = null,
+    val tvPlayerUrl: String? = null,
 ) {
     val identity: Identity? get() = families.getOrNull(activeFamily)?.identity
 }
@@ -549,7 +557,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         loadLocations()
     }
 
-    fun openLivingRoom() { _state.update { it.copy(screen = Screen.LIVING_ROOM) }; loadHouse(); loadWatch() }
+    fun openLivingRoom() { _state.update { it.copy(screen = Screen.LIVING_ROOM) }; loadHouse(); loadWatch(); loadTv(); startTvPolling() }
 
     // ---- K5: Watch library, player, add flow ----
 
@@ -625,10 +633,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (guard != null && !guard.allowSave(positionSeconds)) return
         val id = identity() ?: return
         val watched = win.tinyweb.wire.WatchMath.isWatched(positionSeconds, item.runtimeSeconds, durationMs / 1000)
-        val fam = family() ?: return
-        val stamper = win.tinyweb.wire.MonotonicStamper(fam.watchStamp)
-        val stamp = stamper.next(System.currentTimeMillis() / 1000)
-        updateActiveFamily { it.copy(watchStamp = stamp) }
+        val stamp = nextWatchStamp()
         // Keep the shelf honest right away; the server row confirms on next load.
         _state.update { s ->
             val key = item.itemIdHex.lowercase()
@@ -651,6 +656,258 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         resumeGuard = null; playerItemIdHex = null
         _state.update { it.copy(screen = Screen.LIVING_ROOM, playerItem = null, playerUrl = null) }
         loadWatch()
+    }
+
+    // ---- K6: Watch Together (the living-room TV) ----
+
+    /**
+     * THE shared monotonic stamper for every watch publish: TV state,
+     * couch seats, couch chat and solo progress all draw strictly
+     * increasing stamps from the per-family persisted counter, so a
+     * stale or same-clock publish is never produced locally.
+     */
+    fun nextWatchStamp(): Long {
+        val fam = family() ?: return System.currentTimeMillis() / 1000
+        val stamper = win.tinyweb.wire.MonotonicStamper(fam.watchStamp)
+        val stamp = stamper.next(System.currentTimeMillis() / 1000)
+        updateActiveFamily { it.copy(watchStamp = stamp) }
+        return stamp
+    }
+
+    private var tvPollJob: kotlinx.coroutines.Job? = null
+    private var lastSeatHeartbeatAt: Long = 0L
+
+    fun startTvPolling() {
+        if (tvPollJob?.isActive == true) return
+        tvPollJob = viewModelScope.launch {
+            while (true) {
+                try { withContext(Dispatchers.IO) { loadTvInternal() } } catch (e: Exception) { /* next tick retries */ }
+                kotlinx.coroutines.delay(3000)
+            }
+        }
+    }
+
+    fun stopTvPolling() { tvPollJob?.cancel(); tvPollJob = null }
+
+    fun loadTv() { viewModelScope.launch { try { withContext(Dispatchers.IO) { loadTvInternal() } } catch (e: Exception) { _state.update { it.copy(tvRefusal = "Could not load the TV: ${e.message ?: "the family box did not answer"}") } } } }
+
+    private suspend fun loadTvInternal() {
+        val id = identity() ?: return; if (!id.enrolled) return
+        val c = client()
+        val tv = c.watchTv(id)
+        val seats = if (tv.isOn) try { c.watchCouch(id) } catch (e: Exception) { emptyList() } else emptyList()
+        val chat = if (tv.isOn && tv.sessionIdHex.isNotEmpty()) try { c.watchChat(id, tv.sessionIdHex, 0L) } catch (e: Exception) { emptyList() } else emptyList()
+        val wasOn = _state.value.tvState?.isOn == true
+        _state.update {
+            it.copy(
+                tvState = tv, couchSeats = seats, couchChat = chat,
+                tvSeated = if (tv.isOn) seats.any { s -> s.memberHex.equals(id.memberHex(), ignoreCase = true) } else false,
+            )
+        }
+        if (!tv.isOn && wasOn) _state.update { it.copy(tvPlayerItem = null, tvPlayerUrl = null) }
+        // While the TV player is open, an item change means a new stream.
+        if (_state.value.screen == Screen.TV_PLAYER && tv.isOn) {
+            val current = _state.value.tvPlayerItem
+            if (current == null || !current.itemIdHex.equals(tv.itemIdHex, ignoreCase = true)) {
+                val item = _state.value.watchItems.firstOrNull { it.itemIdHex.equals(tv.itemIdHex, ignoreCase = true) }
+                if (item != null) {
+                    try {
+                        val (token, _) = c.streamToken(id, item.mediaBlobHex)
+                        _state.update { it.copy(tvPlayerItem = item, tvPlayerUrl = c.blobStreamUrl(item.mediaBlobHex, token)) }
+                    } catch (e: Exception) { /* next poll retries */ }
+                }
+            }
+        }
+        // Seat heartbeat (~30 s) while seated and the TV view/player is open.
+        val nowSec = System.currentTimeMillis() / 1000
+        if (tv.isOn && _state.value.tvSeated && nowSec - lastSeatHeartbeatAt >= 30) {
+            lastSeatHeartbeatAt = nowSec
+            try { publishSeatInternal(id, Hex.decode(tv.sessionIdHex), true) } catch (e: Exception) { }
+        }
+    }
+
+    /** Publish through submitContentRaw so a 403 refusal is surfaced in plain words, never silently dropped. */
+    private suspend fun publishTvEnvelope(id: Identity, envelope: win.tinyweb.wire.Envelope): Boolean {
+        val (code, body) = client().submitContentRaw(id, envelope)
+        if (code == 202 || code == 200) { _state.update { it.copy(tvRefusal = null) }; return true }
+        val reason = NodeClient.extractJsonString(body, "error") ?: "the family box refused that (HTTP $code)"
+        _state.update { it.copy(tvRefusal = plainTvRefusal(reason)) }
+        return false
+    }
+
+    private fun plainTvRefusal(serverError: String): String = when {
+        serverError.contains("remote holder", ignoreCase = true) ->
+            "Only the person holding the remote (or a parent) can control the TV right now. Ask for the remote below."
+        serverError.contains("stale", ignoreCase = true) ->
+            "That change arrived too late — the TV has already moved on. We have refreshed what is on; try again."
+        serverError.contains("not enrolled", ignoreCase = true) || serverError.contains("not registered", ignoreCase = true) ->
+            "That person's phone is not part of this family box, so the remote cannot go to them."
+        else -> "The family box refused that: $serverError"
+    }
+
+    fun turnOnTv(item: win.tinyweb.wire.WatchItem) {
+        val id = identity() ?: return
+        viewModelScope.launch {
+            val stamp = nextWatchStamp()
+            val state = win.tinyweb.wire.TvState(
+                itemId = Hex.decode(item.itemIdHex), status = "playing", positionSeconds = 0, stampedAt = stamp,
+                sessionId = win.tinyweb.wire.Crypto.randomBytes(16), updatedAt = stamp,
+            )
+            val ok = withContext(Dispatchers.IO) { publishTvEnvelope(id, win.tinyweb.wire.Tv.buildTvStateEnvelope(id, state)) }
+            if (ok) { sitOnCouch(); openTvPlayer() }
+            try { withContext(Dispatchers.IO) { loadTvInternal() } } catch (e: Exception) { }
+        }
+    }
+
+    /** Holder (or parent) play/pause toggle at the player's current position. */
+    fun tvPlayPause(currentPositionSeconds: Long) {
+        val id = identity() ?: return; val tv = _state.value.tvState ?: return; if (!tv.isOn) return
+        viewModelScope.launch {
+            val stamp = nextWatchStamp()
+            val nowSec = System.currentTimeMillis() / 1000
+            val live = win.tinyweb.wire.TvMath.livePositionSeconds(tv, nowSec)
+            val state = win.tinyweb.wire.TvState(
+                itemId = Hex.decode(tv.itemIdHex),
+                status = if (tv.status == "playing") "paused" else "playing",
+                positionSeconds = if (tv.status == "playing") currentPositionSeconds else live,
+                stampedAt = stamp, remoteMemberPubkey = Hex.decode(tv.remoteMemberHex), remoteDevicePubkey = Hex.decode(tv.remoteDeviceHex),
+                sessionId = Hex.decode(tv.sessionIdHex), updatedAt = stamp,
+            )
+            withContext(Dispatchers.IO) { publishTvEnvelope(id, win.tinyweb.wire.Tv.buildTvStateEnvelope(id, state)) }
+            try { withContext(Dispatchers.IO) { loadTvInternal() } } catch (e: Exception) { }
+        }
+    }
+
+    /** Holder (or parent) seek to an absolute live position. */
+    fun tvSeekTo(positionSeconds: Long) {
+        val id = identity() ?: return; val tv = _state.value.tvState ?: return; if (!tv.isOn) return
+        viewModelScope.launch {
+            val stamp = nextWatchStamp()
+            val state = win.tinyweb.wire.TvState(
+                itemId = Hex.decode(tv.itemIdHex), status = tv.status,
+                positionSeconds = positionSeconds.coerceAtLeast(0L), stampedAt = stamp,
+                remoteMemberPubkey = Hex.decode(tv.remoteMemberHex), remoteDevicePubkey = Hex.decode(tv.remoteDeviceHex),
+                sessionId = Hex.decode(tv.sessionIdHex), updatedAt = stamp,
+            )
+            withContext(Dispatchers.IO) { publishTvEnvelope(id, win.tinyweb.wire.Tv.buildTvStateEnvelope(id, state)) }
+            try { withContext(Dispatchers.IO) { loadTvInternal() } } catch (e: Exception) { }
+        }
+    }
+
+    fun turnOffTv() {
+        val id = identity() ?: return; val tv = _state.value.tvState ?: return; if (!tv.isOn) return
+        viewModelScope.launch {
+            // Leave the couch first so the seat does not linger into the next session.
+            try { withContext(Dispatchers.IO) { publishSeatInternal(id, Hex.decode(tv.sessionIdHex), false) } } catch (e: Exception) { }
+            val stamp = nextWatchStamp()
+            val state = win.tinyweb.wire.TvState(
+                status = "off", positionSeconds = 0, stampedAt = stamp,
+                remoteMemberPubkey = Hex.decode(tv.remoteMemberHex.ifEmpty { id.memberHex() }),
+                remoteDevicePubkey = Hex.decode(tv.remoteDeviceHex.ifEmpty { id.deviceHex() }),
+                sessionId = ByteArray(0), updatedAt = stamp,
+            )
+            val ok = withContext(Dispatchers.IO) { publishTvEnvelope(id, win.tinyweb.wire.Tv.buildTvStateEnvelope(id, state)) }
+            if (ok) _state.update { it.copy(tvSeated = false, couchSeats = emptyList(), couchChat = emptyList(), tvPlayerItem = null, tvPlayerUrl = null, screen = if (it.screen == Screen.TV_PLAYER) Screen.LIVING_ROOM else it.screen) }
+            try { withContext(Dispatchers.IO) { loadTvInternal() } } catch (e: Exception) { }
+        }
+    }
+
+    /** Pass the remote to another member (holder/parent only on the server); their device is resolved via the bulletin group. */
+    fun passRemoteTo(member: NodeUser) {
+        val id = identity() ?: return; val tv = _state.value.tvState ?: return; if (!tv.isOn) return
+        viewModelScope.launch {
+            val stamp = nextWatchStamp()
+            val nowSec = System.currentTimeMillis() / 1000
+            val live = win.tinyweb.wire.TvMath.livePositionSeconds(tv, nowSec)
+            val deviceHex = withContext(Dispatchers.IO) {
+                val bulletin = _state.value.bulletin ?: return@withContext null
+                try { client().groupShareRecipients(id, bulletin.groupIdHex).firstOrNull { it.first.equals(member.pubkeyHex, ignoreCase = true) }?.second } catch (e: Exception) { null }
+            }
+            if (deviceHex == null) {
+                _state.update { it.copy(tvRefusal = "We could not find ${member.username}'s phone in this family, so the remote cannot go to them yet.") }
+                return@launch
+            }
+            val state = win.tinyweb.wire.TvState(
+                itemId = Hex.decode(tv.itemIdHex), status = tv.status, positionSeconds = live, stampedAt = stamp,
+                remoteMemberPubkey = Hex.decode(member.pubkeyHex), remoteDevicePubkey = Hex.decode(deviceHex),
+                sessionId = Hex.decode(tv.sessionIdHex), updatedAt = stamp,
+            )
+            withContext(Dispatchers.IO) { publishTvEnvelope(id, win.tinyweb.wire.Tv.buildTvStateEnvelope(id, state)) }
+            try { withContext(Dispatchers.IO) { loadTvInternal() } } catch (e: Exception) { }
+        }
+    }
+
+    private suspend fun publishSeatInternal(id: Identity, sessionId: ByteArray, seated: Boolean): Boolean {
+        if (sessionId.size != 16) return false
+        val stamp = nextWatchStamp()
+        return publishTvEnvelope(id, win.tinyweb.wire.Tv.buildCouchSeatEnvelope(id, sessionId, seated, stamp))
+    }
+
+    fun sitOnCouch() {
+        val id = identity() ?: return; val tv = _state.value.tvState ?: return; if (!tv.isOn) return
+        lastSeatHeartbeatAt = System.currentTimeMillis() / 1000
+        viewModelScope.launch {
+            val ok = withContext(Dispatchers.IO) { publishSeatInternal(id, Hex.decode(tv.sessionIdHex), true) }
+            if (ok) _state.update { it.copy(tvSeated = true) }
+            try { withContext(Dispatchers.IO) { loadTvInternal() } } catch (e: Exception) { }
+        }
+    }
+
+    fun leaveCouch() {
+        val id = identity() ?: return; val tv = _state.value.tvState ?: return; if (!tv.isOn) return
+        viewModelScope.launch {
+            val ok = withContext(Dispatchers.IO) { publishSeatInternal(id, Hex.decode(tv.sessionIdHex), false) }
+            if (ok) _state.update { it.copy(tvSeated = false) }
+            try { withContext(Dispatchers.IO) { loadTvInternal() } } catch (e: Exception) { }
+        }
+    }
+
+    fun sendCouchChat(text: String) {
+        val trimmed = text.trim(); if (trimmed.isEmpty()) return
+        if (trimmed.length > win.tinyweb.wire.Tv.MAX_CHAT_CHARS) {
+            _state.update { it.copy(tvRefusal = "Couch chat lines are at most ${win.tinyweb.wire.Tv.MAX_CHAT_CHARS} characters — that one is ${trimmed.length}.") }
+            return
+        }
+        val id = identity() ?: return; val tv = _state.value.tvState ?: return; if (!tv.isOn) return
+        viewModelScope.launch {
+            val stamp = nextWatchStamp()
+            withContext(Dispatchers.IO) {
+                publishTvEnvelope(id, win.tinyweb.wire.Tv.buildCouchChatEnvelope(id, Hex.decode(tv.sessionIdHex), win.tinyweb.wire.Crypto.randomBytes(16), win.tinyweb.wire.Tv.KIND_TEXT, trimmed, stamp))
+            }
+            try { withContext(Dispatchers.IO) { loadTvInternal() } } catch (e: Exception) { }
+        }
+    }
+
+    /** Ask-for-remote is a couch chat line of kind remote_request. */
+    fun askForRemote() {
+        val id = identity() ?: return; val tv = _state.value.tvState ?: return; if (!tv.isOn) return
+        viewModelScope.launch {
+            val stamp = nextWatchStamp()
+            withContext(Dispatchers.IO) {
+                publishTvEnvelope(id, win.tinyweb.wire.Tv.buildCouchChatEnvelope(id, Hex.decode(tv.sessionIdHex), win.tinyweb.wire.Crypto.randomBytes(16), win.tinyweb.wire.Tv.KIND_REMOTE_REQUEST, "Can I have the remote?", stamp))
+            }
+            try { withContext(Dispatchers.IO) { loadTvInternal() } } catch (e: Exception) { }
+        }
+    }
+
+    fun openTvPlayer() {
+        val id = identity() ?: return; val tv = _state.value.tvState ?: return; if (!tv.isOn) return
+        val item = _state.value.watchItems.firstOrNull { it.itemIdHex.equals(tv.itemIdHex, ignoreCase = true) }
+        if (item == null) { _state.update { it.copy(tvRefusal = "That video is no longer on the shelf, so it cannot be joined here.") }; return }
+        _state.update { it.copy(screen = Screen.TV_PLAYER, tvPlayerItem = item, tvPlayerUrl = null) }
+        startTvPolling()
+        viewModelScope.launch {
+            try {
+                val (token, _) = withContext(Dispatchers.IO) { client().streamToken(id, item.mediaBlobHex) }
+                _state.update { it.copy(tvPlayerUrl = client().blobStreamUrl(item.mediaBlobHex, token)) }
+            } catch (e: Exception) {
+                _state.update { it.copy(tvRefusal = "Could not join the TV: ${e.message ?: "the family box did not answer"}", screen = Screen.LIVING_ROOM, tvPlayerItem = null) }
+            }
+        }
+    }
+
+    fun closeTvPlayer() {
+        _state.update { it.copy(screen = Screen.LIVING_ROOM, tvPlayerItem = null, tvPlayerUrl = null) }
     }
 
     fun clearWatchAdd() = _state.update { it.copy(watchAdd = WatchAddState()) }
@@ -746,7 +1003,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
     fun openKitchen() { _state.update { it.copy(screen = Screen.KITCHEN) }; loadEvents(); loadLocations() }
     fun openSettings() { _state.update { it.copy(screen = Screen.SETTINGS) }; loadHouse() }
-    fun goHouse() { _state.update { it.copy(screen = Screen.HOUSE, replyTo = null) }; loadHouse() }
+    fun goHouse() { stopTvPolling(); _state.update { it.copy(screen = Screen.HOUSE, replyTo = null) }; loadHouse() }
 
     private fun markEntered(key: String) {
         val fam = family() ?: return
@@ -885,7 +1142,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (index == _state.value.activeFamily) return
         groupSessions = null; configRefusalShown = false
         val fams = _state.value.families; val id = fams.getOrNull(index)?.identity
-        stopJoinerPresence(); stopPolling()
+        stopJoinerPresence(); stopPolling(); stopTvPolling()
         _state.update { it.copy(activeFamily = index, screen = if (id?.enrolled == true) Screen.HOUSE else Screen.PENDING, members = emptyList(), groups = emptyList(), bulletin = null, chatLines = emptyList(), replyTo = null, locations = emptyList(), placeNames = emptyMap(), locationMessage = null, pairingCode = fams.getOrNull(index)?.pairingCode) }
         persist(); syncLocationRuntime(); if (id?.enrolled == true) loadHouse() else if (fams.getOrNull(index)?.pairingCode != null) startPolling()
     }
