@@ -417,46 +417,7 @@ private fun WatchShelf(vm: AppViewModel, s: UiState) {
             Text(showTitle, fontWeight = FontWeight.SemiBold)
             WatchTileRows(vm, s, episodes)
         }
-        if (s.watchItems.isEmpty() && s.watchWarning == null) Text("Nothing on the shelf yet. Add a video below and it will appear here for everyone.")
-
-        // Add flow: pick a video; conversion/upload progress is honest.
-        var addTitle by remember { mutableStateOf("") }
-        var addKind by remember { mutableStateOf("movie") }
-        var addShow by remember { mutableStateOf("") }
-        var addSeason by remember { mutableStateOf("") }
-        var addEpisode by remember { mutableStateOf("") }
-        val picker = androidx.activity.compose.rememberLauncherForActivityResult(
-            androidx.activity.result.contract.ActivityResultContracts.GetContent()
-        ) { uri ->
-            if (uri != null) vm.addVideo(uri, addTitle, addKind, addShow, addSeason.toIntOrNull() ?: 0, addEpisode.toIntOrNull() ?: 0)
-        }
-        Text("Add a video", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-        Text("Videos already in MP4 (H.264 + AAC) go up as they are. Anything else playable is converted to MP4 on this phone first — only a file this phone cannot convert at all is refused.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        OutlinedTextField(addTitle, { addTitle = it }, label = { Text("Title (optional — the file name is used otherwise)") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row { RadioButton(selected = addKind == "movie", onClick = { addKind = "movie" }); Text("Movie", Modifier.padding(top = 12.dp)) }
-            Row { RadioButton(selected = addKind == "episode", onClick = { addKind = "episode" }); Text("Episode", Modifier.padding(top = 12.dp)) }
-        }
-        if (addKind == "episode") {
-            OutlinedTextField(addShow, { addShow = it }, label = { Text("Show title") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(addSeason, { addSeason = it.filter { c -> c.isDigit() } }, label = { Text("Season") }, modifier = Modifier.weight(1f), singleLine = true)
-                OutlinedTextField(addEpisode, { addEpisode = it.filter { c -> c.isDigit() } }, label = { Text("Episode") }, modifier = Modifier.weight(1f), singleLine = true)
-            }
-        }
-        val adding = s.watchAdd.phase == "converting" || s.watchAdd.phase == "uploading"
-        Button(
-            onClick = { picker.launch("video/*") },
-            enabled = !adding && (addKind == "movie" || addShow.isNotBlank()),
-            modifier = Modifier.fillMaxWidth(),
-        ) { Text(if (adding) "Adding…" else "Pick a video to add") }
-        if (s.watchAdd.phase != "idle") {
-            s.watchAdd.message?.let { Text(it, color = if (s.watchAdd.phase == "failed") MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary) }
-            if (adding) androidx.compose.material3.LinearProgressIndicator(progress = { s.watchAdd.percent / 100f }, modifier = Modifier.fillMaxWidth())
-            if (s.watchAdd.phase == "done" || s.watchAdd.phase == "failed") {
-                TextButton(onClick = { vm.clearWatchAdd() }, modifier = Modifier.fillMaxWidth()) { Text("OK") }
-            }
-        }
+        if (s.watchItems.isEmpty() && s.watchWarning == null) Text("Nothing on the shelf yet — the shelf is filled from the family web page.")
     }
 }
 
@@ -550,7 +511,7 @@ private fun TvCard(vm: AppViewModel, s: UiState) {
                 if (tv == null || !tv.isOn) {
                     Text("📺 The TV is off", fontWeight = FontWeight.SemiBold)
                     Text("Pick something from the shelf below to turn it on — you will hold the remote.")
-                    if (s.watchItems.isEmpty()) Text("Nothing on the shelf yet — add a video below first.")
+                    if (s.watchItems.isEmpty()) Text("Nothing on the shelf yet — the shelf is filled from the family web page.")
                     s.watchItems.forEach { item ->
                         TextButton(onClick = { vm.turnOnTv(item) }, modifier = Modifier.fillMaxWidth()) {
                             Text("Turn on with ${item.title}")

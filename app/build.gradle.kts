@@ -89,13 +89,11 @@ dependencies {
     implementation("com.google.zxing:core:3.5.3")
     // Family map: OpenStreetMap tiles via osmdroid — open source, no API key.
     implementation("org.osmdroid:osmdroid-android:6.1.20")
-    // Watch playback + conversion: AndroidX Media3 (Google-maintained
-    // successor to ExoPlayer). ExoPlayer streams the stream-token URL
-    // as-is with HTTP range support; Transformer converts picked videos
-    // to MP4 H.264+AAC on device when they are not already in that form.
+    // Watch playback: AndroidX Media3 (Google-maintained successor to
+    // ExoPlayer). ExoPlayer streams the stream-token URL as-is with
+    // HTTP range support.
     implementation("androidx.media3:media3-exoplayer:1.4.1")
     implementation("androidx.media3:media3-ui:1.4.1")
-    implementation("androidx.media3:media3-transformer:1.4.1")
     // Voice/video calls: Stream's Android WebRTC (io.getstream) — the
     // actively maintained fork of Google's WebRTC for Android, shipping
     // the standard org.webrtc API from Maven Central. Google's own
