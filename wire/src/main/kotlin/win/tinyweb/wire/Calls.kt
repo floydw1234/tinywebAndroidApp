@@ -187,6 +187,33 @@ object CallFingerprint {
     /** A call is a video call when its SDP offers a video media section. */
     fun sdpHasVideo(sdp: String): Boolean =
         sdp.split('\n').any { it.trim().startsWith("m=video") }
+
+    /** True when the SDP offers an audio media section at all. */
+    fun sdpHasAudio(sdp: String): Boolean =
+        sdp.split('\n').any { it.trim().startsWith("m=audio") }
+
+    /**
+     * The direction attribute of the audio media section only
+     * ("sendrecv"/"sendonly"/"recvonly"/"inactive"), or "" when the
+     * audio section names none (WebRTC then negotiates its default).
+     * Session-level and other sections' directions never leak in.
+     */
+    fun sdpAudioDirection(sdp: String): String {
+        var inAudio = false
+        for (rawLine in sdp.split('\n')) {
+            val line = rawLine.trim()
+            if (line.startsWith("m=")) {
+                if (inAudio) return ""
+                inAudio = line.startsWith("m=audio")
+                continue
+            }
+            if (inAudio && line.startsWith("a=")) {
+                val dir = line.substring(2)
+                if (dir == "sendrecv" || dir == "sendonly" || dir == "recvonly" || dir == "inactive") return dir
+            }
+        }
+        return ""
+    }
 }
 
 /** One ICE candidate as carried in a `candidate` signal payload (JSON). */

@@ -29,6 +29,7 @@ import org.webrtc.VideoSource
 import org.webrtc.VideoTrack
 import org.webrtc.audio.JavaAudioDeviceModule
 import win.tinyweb.wire.CALL_LOG_TAG
+import win.tinyweb.wire.CallFingerprint
 import win.tinyweb.wire.CallIce
 
 /**
@@ -91,6 +92,10 @@ class WebRtcCallEngine(
     var isVideo: Boolean = false
         private set
 
+    /** True when this engine answers an incoming call (vs offering one); logged so the two directions are distinguishable. */
+    private var answeringCall: Boolean = false
+    private fun directionLabel(): String = if (answeringCall) "incoming(answer)" else "outgoing(offer)"
+
     companion object {
         private const val STREAM_ID = "tinyweb-call"
         @Volatile private var factoryInitialized = false
@@ -122,9 +127,11 @@ class WebRtcCallEngine(
     }
 
     /** Open local media and the peer connection. Video capture only starts for a video call. */
-    fun start(video: Boolean) {
+    fun start(video: Boolean, answering: Boolean = false) {
         check(!closed) { "engine already closed" }
         isVideo = video
+        answeringCall = answering
+        Log.i(CALL_LOG_TAG, "audio: call audio setup starting direction=${directionLabel()} video=$video")
         ensureFactoryInitialized(context)
         // Audio session first: mode + focus must be in place before the
         // audio device module starts recording/playout, or WebRTC audio
@@ -160,7 +167,7 @@ class WebRtcCallEngine(
         peer = pc
         pc.addTrack(aTrack, listOf(STREAM_ID))
         videoTrack?.let { pc.addTrack(it, listOf(STREAM_ID)) }
-        Log.i(CALL_LOG_TAG, "audio: peer connection built, local audio track added (video=$video, speakerOn=$speakerOn)")
+        Log.i(CALL_LOG_TAG, "audio: peer connection built direction=${directionLabel()}, local audio track added enabled=${aTrack.enabled()} (video=$video, speakerOn=$speakerOn)")
     }
 
     /**
@@ -183,6 +190,10 @@ class WebRtcCallEngine(
     }
 
     private fun requestAudioFocus(am: AudioManager) {
+        if (audioFocusHeld && audioFocusRequest != null) {
+            Log.i(CALL_LOG_TAG, "audio: focus already held direction=${directionLabel()}, keeping existing request")
+            return
+        }
         try {
             val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
                 .setAudioAttributes(
@@ -269,6 +280,7 @@ class WebRtcCallEngine(
         val pc = peer ?: return
         pc.createOffer(object : SimpleSdpObserver() {
             override fun onCreateSuccess(desc: SessionDescription) {
+                Log.i(CALL_LOG_TAG, "audio: local offer created direction=${directionLabel()} hasAudio=${CallFingerprint.sdpHasAudio(desc.description)} audioDirection=${CallFingerprint.sdpAudioDirection(desc.description).ifEmpty { "unspecified" }} hasVideo=${CallFingerprint.sdpHasVideo(desc.description)}")
                 pc.setLocalDescription(object : SimpleSdpObserver() {
                     override fun onSetSuccess() { if (!closed) listener.onLocalDescription(desc.description, true) }
                     override fun onSetFailure(error: String?) { if (!closed) listener.onMediaFailure("Could not set up the call: ${error ?: "unknown error"}") }
@@ -281,11 +293,34 @@ class WebRtcCallEngine(
     /** Set the remote offer, then produce an answer through [Listener.onLocalDescription]. */
     fun setRemoteOfferAndAnswer(remoteSdp: String) {
         val pc = peer ?: return
+        Log.i(CALL_LOG_TAG, "audio: answering direction=${directionLabel()} remote offer hasAudio=${CallFingerprint.sdpHasAudio(remoteSdp)} audioDirection=${CallFingerprint.sdpAudioDirection(remoteSdp).ifEmpty { "unspecified" }} hasVideo=${CallFingerprint.sdpHasVideo(remoteSdp)} localAudioEnabled=${audioTrack?.enabled()}")
         val offer = SessionDescription(SessionDescription.Type.OFFER, remoteSdp)
         pc.setRemoteDescription(object : SimpleSdpObserver() {
             override fun onSetSuccess() {
+                // Answer path (K27): the in-call audio session was set up
+                // in start() BEFORE this offer was applied; re-assert it
+                // now (mode, focus, speaker for a video call) and force
+                // every transceiver to send+receive, so an answered call
+                // can never negotiate a recv-only/silent audio section
+                // while the offering side (which creates its own offer
+                // from these transceivers) rings through with sound.
+                beginCallAudio(speaker = CallAudioPolicy.speakerOnByDefault(isVideo))
+                try {
+                    pc.transceivers.forEach { transceiver ->
+                        try {
+                            transceiver.direction = org.webrtc.RtpTransceiver.RtpTransceiverDirection.SEND_RECV
+                            Log.i(CALL_LOG_TAG, "audio: answer transceiver media=${transceiver.mediaType} direction set SEND_RECV (now ${transceiver.direction}) senderTrack=${transceiver.sender.track()?.id()} senderTrackEnabled=${transceiver.sender.track()?.enabled()}")
+                        } catch (e: Exception) {
+                            Log.e(CALL_LOG_TAG, "audio: answer setting transceiver direction SEND_RECV failed: ${e.message}", e)
+                        }
+                    }
+                } catch (e: Exception) {
+                    Log.e(CALL_LOG_TAG, "audio: answer listing transceivers failed: ${e.message}", e)
+                }
+                Log.i(CALL_LOG_TAG, "audio: answer local audio track enabled=${audioTrack?.enabled()} mode/focus/speaker re-asserted speakerOn=$speakerOn focusHeld=$audioFocusHeld")
                 pc.createAnswer(object : SimpleSdpObserver() {
                     override fun onCreateSuccess(desc: SessionDescription) {
+                        Log.i(CALL_LOG_TAG, "audio: local answer created direction=${directionLabel()} hasAudio=${CallFingerprint.sdpHasAudio(desc.description)} audioDirection=${CallFingerprint.sdpAudioDirection(desc.description).ifEmpty { "unspecified" }} hasVideo=${CallFingerprint.sdpHasVideo(desc.description)}")
                         pc.setLocalDescription(object : SimpleSdpObserver() {
                             override fun onSetSuccess() { if (!closed) listener.onLocalDescription(desc.description, false) }
                             override fun onSetFailure(error: String?) { if (!closed) listener.onMediaFailure("Could not set up the answer: ${error ?: "unknown error"}") }
@@ -300,6 +335,7 @@ class WebRtcCallEngine(
 
     fun setRemoteAnswer(remoteSdp: String) {
         val pc = peer ?: return
+        Log.i(CALL_LOG_TAG, "audio: remote answer received direction=${directionLabel()} hasAudio=${CallFingerprint.sdpHasAudio(remoteSdp)} audioDirection=${CallFingerprint.sdpAudioDirection(remoteSdp).ifEmpty { "unspecified" }} hasVideo=${CallFingerprint.sdpHasVideo(remoteSdp)}")
         pc.setRemoteDescription(SimpleSdpObserver(), SessionDescription(SessionDescription.Type.ANSWER, remoteSdp))
     }
 
@@ -350,7 +386,7 @@ class WebRtcCallEngine(
                 try {
                     track.setEnabled(CallAudioPolicy.REMOTE_AUDIO_ENABLED)
                     track.setVolume(CallAudioPolicy.REMOTE_AUDIO_VOLUME)
-                    Log.i(CALL_LOG_TAG, "audio: remote audio track attached id=${track.id()} kind=${track.kind()} enabled=${track.enabled()} state=${track.state()} volume=${CallAudioPolicy.REMOTE_AUDIO_VOLUME} speakerOn=$speakerOn")
+                    Log.i(CALL_LOG_TAG, "audio: remote audio track attached direction=${directionLabel()} id=${track.id()} kind=${track.kind()} enabled=${track.enabled()} state=${track.state()} volume=${CallAudioPolicy.REMOTE_AUDIO_VOLUME} speakerOn=$speakerOn modeFocusHeld=$audioFocusHeld")
                 } catch (e: Exception) {
                     Log.e(CALL_LOG_TAG, "audio: enabling remote audio track failed: ${e.message}", e)
                 }

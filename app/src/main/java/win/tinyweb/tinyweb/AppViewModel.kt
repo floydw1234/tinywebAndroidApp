@@ -1286,7 +1286,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     if (fp.isEmpty()) { _state.update { it.copy(callError = "This phone could not set up a safe call connection.") }; return@newCallEngine }
                     machine.startOutgoing(Calls.newCallId(), Hex.decode(member.pubkeyHex), Hex.decode(deviceHex), video, sdp, fp, System.currentTimeMillis() / 1000)
                 }
-                withContext(Dispatchers.Main) { engine.start(video) }
+                android.util.Log.i(CALL_LOG_TAG, "audio: starting outgoing call video=$video (engine will set MODE_IN_COMMUNICATION, hold focus, route speaker=${video})")
+                withContext(Dispatchers.Main) { engine.start(video, answering = false) }
                 _state.update { it.copy(callSpeakerOn = video) }
                 engine.createOffer()
             } catch (e: Exception) {
@@ -1311,7 +1312,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     machine.acceptIncoming(sdp, fp, System.currentTimeMillis() / 1000)
                     flushPendingCandidates()
                 }
-                withContext(Dispatchers.Main) { engine.start(snapshot.isVideo) }
+                android.util.Log.i(CALL_LOG_TAG, "audio: answering incoming call video=${snapshot.isVideo} (engine will set MODE_IN_COMMUNICATION, hold focus, route speaker=${snapshot.isVideo}, enable local audio track)")
+                withContext(Dispatchers.Main) { engine.start(snapshot.isVideo, answering = true) }
                 _state.update { it.copy(callSpeakerOn = snapshot.isVideo) }
                 engine.setRemoteOfferAndAnswer(snapshot.remoteSdp)
             } catch (e: Exception) {

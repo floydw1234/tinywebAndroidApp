@@ -66,6 +66,19 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // K27: the full-screen incoming-call intent must be able to show
+        // over the lock screen and wake the display (manifest declares
+        // the same; this covers the runtime path on API 27+).
+        if (android.os.Build.VERSION.SDK_INT >= 27) {
+            setShowWhenLocked(true)
+            setTurnScreenOn(true)
+        } else {
+            @Suppress("DEPRECATION")
+            window.addFlags(
+                android.view.WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
+                    android.view.WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON,
+            )
+        }
         setContent {
             TinyWebTheme {
                 // Root inset: no screen (first-run, waiting, house, players,

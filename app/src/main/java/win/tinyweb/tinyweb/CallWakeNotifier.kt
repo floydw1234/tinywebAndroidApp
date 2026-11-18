@@ -26,6 +26,7 @@ object CallWakeNotifier {
             nm.createNotificationChannel(
                 NotificationChannel(CHANNEL_ID, "Calls", NotificationManager.IMPORTANCE_HIGH).apply {
                     description = "Incoming family calls"
+                    lockscreenVisibility = Notification.VISIBILITY_PUBLIC
                 },
             )
         }
@@ -40,30 +41,49 @@ object CallWakeNotifier {
             putExtra(EXTRA_WAKE_CALL_ID, callIdHex)
         }
 
-    fun showIncomingCall(context: Context, callIdHex: String) {
+    /** Post the incoming-call notification; false (and a log line) when it could not be posted. */
+    @Suppress("DEPRECATION") // PRIORITY_MAX only for pre-channel (pre-O) heads-up priority.
+    fun showIncomingCall(context: Context, callIdHex: String): Boolean {
         ensureChannel(context)
         val intent = openCallIntent(context, callIdHex)
         val pending = PendingIntent.getActivity(
             context, notificationId(callIdHex), intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
+        // Generic content only (no caller name), so it may show on the lock screen.
         val notification = Notification.Builder(context, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.sym_call_incoming)
             .setContentTitle("Incoming call")
             .setContentText("A family member is calling.")
             .setCategory(Notification.CATEGORY_CALL)
-            .setVisibility(Notification.VISIBILITY_PRIVATE)
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .setPriority(Notification.PRIORITY_MAX)
             .setAutoCancel(true)
             .setContentIntent(pending)
             .setFullScreenIntent(pending, true)
             .build()
-        val nm = context.getSystemService(NotificationManager::class.java) ?: return
-        if (Build.VERSION.SDK_INT >= 34 && !nm.canUseFullScreenIntent()) {
+        val nm = context.getSystemService(NotificationManager::class.java)
+        if (nm == null) {
+            android.util.Log.w(PUSH_LOG_TAG, "push: notification manager unavailable; incoming-call notification NOT posted")
+            return false
+        }
+        val fullScreenGranted = Build.VERSION.SDK_INT < 34 || nm.canUseFullScreenIntent()
+        if (!fullScreenGranted) {
             // The OS has not granted full-screen calls to this app; the
             // high-importance notification still rings as a heads-up.
             android.util.Log.i(PUSH_LOG_TAG, "push: full-screen intent not granted by the OS; posting a heads-up call notification")
         }
-        nm.notify(notificationId(callIdHex), notification)
+        return try {
+            nm.notify(notificationId(callIdHex), notification)
+            android.util.Log.i(
+                PUSH_LOG_TAG,
+                "push: incoming-call notification posted id=${notificationId(callIdHex)} call=${callIdHex.take(8)} fullScreenGranted=$fullScreenGranted",
+            )
+            true
+        } catch (e: Exception) {
+            android.util.Log.w(PUSH_LOG_TAG, "push: incoming-call notification NOT posted: ${e.message}")
+            false
+        }
     }
 
     fun cancel(context: Context, callIdHex: String) {
