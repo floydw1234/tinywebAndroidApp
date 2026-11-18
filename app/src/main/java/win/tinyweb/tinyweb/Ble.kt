@@ -230,7 +230,7 @@ class PresenceAdvertiser(private val context: Context) {
                         val parsed = Presence.parseIdentity(value)
                         Log.i(BLE_LOG_TAG, "GATT server serving identity read: device=${device.address} tokenHex=${parsed?.token?.let { Hex.encode(it) } ?: "<unparsed>"} name=${parsed?.displayName} sliceBytes=${slice.size} offset=$offset")
                     } else {
-                        Log.i(BLE_LOG_TAG, "GATT server serving response read: device=${device.address} signaturePrefix=${hexPrefix(machine.signature)} sliceBytes=${slice.size} offset=$offset")
+                        Log.i(BLE_LOG_TAG, "GATT server serving response read: device=${device.address} signaturePrefix=${hexPrefix(machine.signature)} signatureHex=${machine.signature?.let { Hex.encode(it) } ?: "<null>"} sliceBytes=${slice.size} offset=$offset")
                     }
                     sendResponseLogged(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, slice, "read ${shortUuid(characteristic.uuid)}")
                 }
@@ -300,7 +300,7 @@ class PresenceAdvertiser(private val context: Context) {
                         }
                         writeBuffers.remove(key)
                     }
-                    Log.i(BLE_LOG_TAG, "GATT server challenge write assembled: device=${device.address} assembledBytes=${assembled.size} assembledPrefix=${hexPrefix(assembled)} preparedWrite=$preparedWrite")
+                    Log.i(BLE_LOG_TAG, "GATT server challenge write assembled: device=${device.address} assembledBytes=${assembled.size} assembledPrefix=${hexPrefix(assembled)} assembledHex=${Hex.encode(assembled)} preparedWrite=$preparedWrite")
                     if (preparedWrite) {
                         Log.i(BLE_LOG_TAG, "GATT server challenge write is a prepared write, buffering and replying success for now: device=${device.address} requestId=$requestId offset=$offset")
                         sendResponseLogged(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, value, "challenge prepared write ${shortUuid(characteristic.uuid)}")

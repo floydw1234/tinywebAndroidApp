@@ -11,6 +11,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import win.tinyweb.wire.Chat
 import win.tinyweb.wire.Crypto
+import win.tinyweb.wire.Digests
 import win.tinyweb.wire.GroupSessions
 import win.tinyweb.wire.Hex
 import win.tinyweb.wire.Identity
@@ -330,9 +331,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         bleAdvertiser.onError = { msg -> android.util.Log.e(BLE_LOG_TAG, "join flow: joiner presence error: $msg"); _state.update { it.copy(bleJoinerMessage = msg) } }
         val nodeClient = client()
         bleAdvertiser.start(id.displayName, identityToken) { nonce, parentPubkey ->
-            android.util.Log.i(BLE_LOG_TAG, "join flow: joiner signing presence challenge noncePrefix=${Hex.encode(nonce.copyOf(minOf(8, nonce.size)))}... nonceBytes=${nonce.size} parentPubkeyPrefix=${Hex.encode(parentPubkey.copyOf(minOf(8, parentPubkey.size)))}...")
+            android.util.Log.i(BLE_LOG_TAG, "join flow: joiner signing presence challenge nonceHex=${Hex.encode(nonce)} nonceBytes=${nonce.size} parentPubkeyHex=${Hex.encode(parentPubkey)} pairingCodeHashHex=${Hex.encode(Digests.pairingCodeHash(code))}")
             val sigHex = nodeClient.presenceSign(id, Hex.encode(nonce), code, Hex.encode(parentPubkey))
-            android.util.Log.i(BLE_LOG_TAG, "join flow: joiner presence signature created signaturePrefix=${sigHex.take(16)}... signatureBytes=${sigHex.length / 2}")
+            android.util.Log.i(BLE_LOG_TAG, "join flow: joiner presence signature created signatureHex=$sigHex signatureBytes=${sigHex.length / 2}")
             Hex.decode(sigHex)
         }
         android.util.Log.i(BLE_LOG_TAG, "join flow: joiner presence start call returned (advertising/GATT callbacks will log what happens next)")
