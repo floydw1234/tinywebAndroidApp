@@ -389,4 +389,125 @@ data class DirectMessagePayload(val text: String) {
 object ContentTypes {
     const val GROUP_KEY_SHARE = 25
     const val CONVERSATION_METADATA = 35
+    const val CALENDAR_EVENT = 162
+    const val MESSAGE_REACTION = 163
+}
+
+/** MessageReaction (content.proto fields 1-8), signed-not-encrypted record. */
+data class MessageReaction(
+    val targetId: String,
+    val context: String,
+    val emoji: String,
+    val removed: Boolean = false,
+    val updatedAt: Long = 0L,
+    val actorMemberPubkey: ByteArray = ByteArray(0),
+    val actorDevicePubkey: ByteArray = ByteArray(0),
+    val signature: ByteArray = ByteArray(0),
+) {
+    fun serialize(): ByteArray = ProtoWriter.concat(
+        ProtoWriter.stringField(1, targetId),
+        ProtoWriter.stringField(2, context),
+        ProtoWriter.stringField(3, emoji),
+        ProtoWriter.boolField(4, removed),
+        ProtoWriter.varintField(5, updatedAt),
+        ProtoWriter.bytesField(6, actorMemberPubkey),
+        ProtoWriter.bytesField(7, actorDevicePubkey),
+        ProtoWriter.bytesField(8, signature),
+    )
+
+    companion object {
+        fun parse(bytes: ByteArray): MessageReaction {
+            var target = ""; var ctx = ""; var emoji = ""
+            var removed = false; var updated = 0L
+            var am = ByteArray(0); var ad = ByteArray(0); var sig = ByteArray(0)
+            val r = ProtoReader(bytes)
+            while (true) {
+                val (f, wt) = r.nextTag() ?: break
+                when (f) {
+                    1 -> target = String(r.readBytes(), Charsets.UTF_8)
+                    2 -> ctx = String(r.readBytes(), Charsets.UTF_8)
+                    3 -> emoji = String(r.readBytes(), Charsets.UTF_8)
+                    4 -> removed = r.readVarintValue() != 0L
+                    5 -> updated = r.readVarintValue()
+                    6 -> am = r.readBytes()
+                    7 -> ad = r.readBytes()
+                    8 -> sig = r.readBytes()
+                    else -> r.skip(wt)
+                }
+            }
+            return MessageReaction(target, ctx, emoji, removed, updated, am, ad, sig)
+        }
+    }
+}
+
+/** CalendarEvent (content.proto fields 1-16), signed-not-encrypted record. */
+data class CalendarEvent(
+    val eventId: ByteArray,
+    val title: String,
+    val notes: String = "",
+    val location: String = "",
+    val startUnix: Long = 0L,
+    val endUnix: Long = 0L,
+    val timezone: String = "",
+    val allDay: Boolean = false,
+    val rrule: String = "",
+    val createdBy: ByteArray = ByteArray(0),
+    val actorMemberPubkey: ByteArray = ByteArray(0),
+    val actorDevicePubkey: ByteArray = ByteArray(0),
+    val createdAt: Long = 0L,
+    val updatedAt: Long = 0L,
+    val deleted: Boolean = false,
+    val signature: ByteArray = ByteArray(0),
+) {
+    fun serialize(): ByteArray = ProtoWriter.concat(
+        ProtoWriter.bytesField(1, eventId),
+        ProtoWriter.stringField(2, title),
+        ProtoWriter.stringField(3, notes),
+        ProtoWriter.stringField(4, location),
+        ProtoWriter.varintField(5, startUnix),
+        ProtoWriter.varintField(6, endUnix),
+        ProtoWriter.stringField(7, timezone),
+        ProtoWriter.boolField(8, allDay),
+        ProtoWriter.stringField(9, rrule),
+        ProtoWriter.bytesField(10, createdBy),
+        ProtoWriter.bytesField(11, actorMemberPubkey),
+        ProtoWriter.bytesField(12, actorDevicePubkey),
+        ProtoWriter.varintField(13, createdAt),
+        ProtoWriter.varintField(14, updatedAt),
+        ProtoWriter.boolField(15, deleted),
+        ProtoWriter.bytesField(16, signature),
+    )
+
+    companion object {
+        fun parse(bytes: ByteArray): CalendarEvent {
+            var id = ByteArray(0); var title = ""; var notes = ""; var loc = ""
+            var start = 0L; var end = 0L; var tz = ""; var allDay = false; var rrule = ""
+            var cb = ByteArray(0); var am = ByteArray(0); var ad = ByteArray(0)
+            var created = 0L; var updated = 0L; var deleted = false; var sig = ByteArray(0)
+            val r = ProtoReader(bytes)
+            while (true) {
+                val (f, wt) = r.nextTag() ?: break
+                when (f) {
+                    1 -> id = r.readBytes()
+                    2 -> title = String(r.readBytes(), Charsets.UTF_8)
+                    3 -> notes = String(r.readBytes(), Charsets.UTF_8)
+                    4 -> loc = String(r.readBytes(), Charsets.UTF_8)
+                    5 -> start = r.readVarintValue()
+                    6 -> end = r.readVarintValue()
+                    7 -> tz = String(r.readBytes(), Charsets.UTF_8)
+                    8 -> allDay = r.readVarintValue() != 0L
+                    9 -> rrule = String(r.readBytes(), Charsets.UTF_8)
+                    10 -> cb = r.readBytes()
+                    11 -> am = r.readBytes()
+                    12 -> ad = r.readBytes()
+                    13 -> created = r.readVarintValue()
+                    14 -> updated = r.readVarintValue()
+                    15 -> deleted = r.readVarintValue() != 0L
+                    16 -> sig = r.readBytes()
+                    else -> r.skip(wt)
+                }
+            }
+            return CalendarEvent(id, title, notes, loc, start, end, tz, allDay, rrule, cb, am, ad, created, updated, deleted, sig)
+        }
+    }
 }

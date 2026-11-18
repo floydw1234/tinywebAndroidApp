@@ -143,4 +143,28 @@ object Digests {
     }
 
     fun sha256(data: ByteArray): ByteArray = Crypto.sha256(data)
+
+    private fun lp(s: String): ByteArray {
+        val b = s.toByteArray(Charsets.UTF_8)
+        return u32le(b.size) + b
+    }
+
+    /** TWREACT: SHA256("TWREACT\0" || lp(target) || lp(context) || lp(emoji) || removed byte || updated_at u64le || actorMember || actorDevice). */
+    fun reactionDigest(r: MessageReaction): ByteArray = Crypto.sha256(
+        "TWREACT\u0000".toByteArray(Charsets.UTF_8),
+        lp(r.targetId), lp(r.context), lp(r.emoji),
+        byteArrayOf(if (r.removed) 1 else 0),
+        u64le(r.updatedAt), r.actorMemberPubkey, r.actorDevicePubkey,
+    )
+
+    /** TWEVENT: SHA256("TWEVENT\0" || eventId || lp(title) || lp(notes) || lp(location) || start i64le || end i64le || lp(tz) || allDay byte || lp(rrule) || createdBy || actorMember || actorDevice || created u64le || updated u64le || deleted byte). */
+    fun calendarEventDigest(e: CalendarEvent): ByteArray = Crypto.sha256(
+        "TWEVENT\u0000".toByteArray(Charsets.UTF_8),
+        e.eventId, lp(e.title), lp(e.notes), lp(e.location),
+        u64le(e.startUnix), u64le(e.endUnix), lp(e.timezone),
+        byteArrayOf(if (e.allDay) 1 else 0), lp(e.rrule),
+        e.createdBy, e.actorMemberPubkey, e.actorDevicePubkey,
+        u64le(e.createdAt), u64le(e.updatedAt),
+        byteArrayOf(if (e.deleted) 1 else 0),
+    )
 }

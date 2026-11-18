@@ -401,6 +401,57 @@ class NodeClient(var baseUrl: String) {
         return TinyMessage.parseList(bytes)
     }
 
+    // ---- Reactions / events / household config (K2) ----
+
+    data class ReactionRow(val targetId: String, val context: String, val emoji: String, val removed: Boolean, val actorHex: String, val updatedAt: Long)
+    data class EventRow(val eventIdHex: String, val title: String, val startUnix: Long, val endUnix: Long, val createdByHex: String, val deleted: Boolean)
+
+    fun reactions(identity: Identity, context: String, targetId: String? = null): List<ReactionRow> {
+        var q = "context=${URLEncoder.encode(context, "UTF-8")}"
+        if (targetId != null) q += "&target_id=${URLEncoder.encode(targetId, "UTF-8")}"
+        val (code, bytes) = openConnection("GET", "/reactions", q, identity, null, null)
+        check(code == 200) { "reactions failed: ${errorMessage(bytes, code)}" }
+        val text = String(bytes, Charsets.UTF_8)
+        return extractJsonObjects(text, "reactions").map { obj ->
+            ReactionRow(
+                extractJsonString(obj, "target_id") ?: "", extractJsonString(obj, "context") ?: "",
+                extractJsonString(obj, "emoji") ?: "", extractJsonBool(obj, "removed") ?: false,
+                extractJsonString(obj, "actor_member_pubkey") ?: "", extractJsonLong(obj, "updated_at") ?: 0L,
+            )
+        }
+    }
+
+    fun events(identity: Identity): List<EventRow> {
+        val (code, bytes) = openConnection("GET", "/events", "from=0&to=4102444800", identity, null, null)
+        check(code == 200) { "events failed: ${errorMessage(bytes, code)}" }
+        val text = String(bytes, Charsets.UTF_8)
+        return extractJsonObjects(text, "events").map { obj ->
+            EventRow(
+                extractJsonString(obj, "event_id") ?: "", extractJsonString(obj, "title") ?: "",
+                extractJsonLong(obj, "start_unix") ?: 0L, extractJsonLong(obj, "end_unix") ?: 0L,
+                extractJsonString(obj, "created_by") ?: "", extractJsonBool(obj, "deleted") ?: false,
+            )
+        }.filter { !it.deleted }
+    }
+
+    /** Returns enabled apps, or null on failure (caller shows all + warning, per contract). */
+    fun householdConfig(identity: Identity): List<String>? {
+        val (code, bytes) = openConnection("GET", "/household/config", "", identity, null, null)
+        if (code != 200) return null
+        return extractJsonStringArray(String(bytes, Charsets.UTF_8), "enabled_apps")
+            .ifEmpty { // extractJsonStringArray only matches hex-ish; fall back to generic strings
+                Regex("\"([a-z_]+)\"").findAll(String(bytes, Charsets.UTF_8).substringAfter("[").substringBefore("]")).map { it.groupValues[1] }.toList()
+            }
+    }
+
+    /** Returns (httpCode, bodyOrError). Non-2xx is a refusal to surface, not an exception. */
+    fun setHouseholdConfig(identity: Identity, apps: List<String>): Pair<Int, String> {
+        val inner = apps.joinToString(",") { "\"${jsonEscape(it)}\"" }
+        val body = "{\"enabled_apps\":[$inner]}"
+        val (code, bytes) = openConnection("POST", "/household/config", "", identity, body.toByteArray(Charsets.UTF_8), "application/json")
+        return code to String(bytes, Charsets.UTF_8)
+    }
+
     fun recentMessages(identity: Identity, userHex: String, limit: Int = 50): List<TinyMessage> {
         val q = "user=$userHex&limit=$limit"
         val (code, bytes) = openConnection("GET", "/messages/recent", q, identity, null, null)
