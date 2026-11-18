@@ -105,6 +105,17 @@ class NodeClient(var baseUrl: String) {
             return num.toLongOrNull()
         }
 
+        fun extractJsonDouble(json: String, key: String): Double? {
+            val needle = "\"$key\""
+            val idx = json.indexOf(needle)
+            if (idx < 0) return null
+            val colon = json.indexOf(':', idx + needle.length)
+            if (colon < 0) return null
+            val rest = json.substring(colon + 1).trimStart()
+            val num = rest.takeWhile { it.isDigit() || it == '-' || it == '+' || it == '.' || it == 'e' || it == 'E' }
+            return num.toDoubleOrNull()
+        }
+
         fun extractJsonBool(json: String, key: String): Boolean? {
             val needle = "\"$key\""
             val idx = json.indexOf(needle)
@@ -405,6 +416,39 @@ class NodeClient(var baseUrl: String) {
         )
         check(code == 202 || code == 200) { "content submit failed: ${errorMessage(bytes, code)}" }
         return String(bytes, Charsets.UTF_8)
+    }
+
+    /** Raw POST /content/submit returning (httpCode, body) without throwing (stale/conflict checks). */
+    fun submitContentRaw(identity: Identity, envelope: Envelope): Pair<Int, String> {
+        val (code, bytes) = openConnection(
+            "POST", "/content/submit", "", identity,
+            envelope.serialize(), "application/octet-stream",
+        )
+        return code to String(bytes, Charsets.UTF_8)
+    }
+
+    // ---- Locations (K4) ----
+
+    data class LocationRow(
+        val memberHex: String, val latitude: Double, val longitude: Double,
+        val accuracy: Double, val updatedAt: Long,
+    )
+
+    /** GET /locations: only members currently sharing; absent means not sharing. */
+    fun locations(identity: Identity): List<LocationRow> {
+        val (code, bytes) = openConnection("GET", "/locations", "", identity, null, null)
+        check(code == 200) { "locations failed: ${errorMessage(bytes, code)}" }
+        val text = String(bytes, Charsets.UTF_8)
+        return extractJsonObjects(text, "locations").mapNotNull { obj ->
+            val pk = extractJsonString(obj, "member_pubkey") ?: return@mapNotNull null
+            LocationRow(
+                pk,
+                extractJsonDouble(obj, "latitude") ?: return@mapNotNull null,
+                extractJsonDouble(obj, "longitude") ?: return@mapNotNull null,
+                extractJsonDouble(obj, "accuracy") ?: 0.0,
+                extractJsonLong(obj, "updated_at") ?: 0L,
+            )
+        }
     }
 
     fun contentRecent(identity: Identity, forHex: String, contentType: Int, limit: Int = 100): List<FetchedEnvelope> {

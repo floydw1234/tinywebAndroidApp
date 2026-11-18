@@ -157,6 +157,20 @@ object Digests {
         u64le(r.updatedAt), r.actorMemberPubkey, r.actorDevicePubkey,
     )
 
+    fun f64leBytes(v: Double): ByteArray =
+        ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).putDouble(v).array()
+
+    /** TWLOC: SHA256("TWLOC\0" || lat f64le || lon f64le || acc f64le || updated_at u64le || member || device || sharing_off byte). No length prefixes. */
+    fun locationDigest(loc: MemberLocation): ByteArray {
+        require(loc.actorMemberPubkey.size == 32 && loc.actorDevicePubkey.size == 32)
+        return Crypto.sha256(
+            "TWLOC\u0000".toByteArray(Charsets.UTF_8),
+            f64leBytes(loc.latitude), f64leBytes(loc.longitude), f64leBytes(loc.accuracy),
+            u64le(loc.updatedAt), loc.actorMemberPubkey, loc.actorDevicePubkey,
+            byteArrayOf(if (loc.sharingOff) 1 else 0),
+        )
+    }
+
     /** TWEVENT: SHA256("TWEVENT\0" || eventId || lp(title) || lp(notes) || lp(location) || start i64le || end i64le || lp(tz) || allDay byte || lp(rrule) || createdBy || actorMember || actorDevice || created u64le || updated u64le || deleted byte). */
     fun calendarEventDigest(e: CalendarEvent): ByteArray = Crypto.sha256(
         "TWEVENT\u0000".toByteArray(Charsets.UTF_8),

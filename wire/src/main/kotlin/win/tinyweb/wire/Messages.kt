@@ -391,6 +391,7 @@ object ContentTypes {
     const val CONVERSATION_METADATA = 35
     const val CALENDAR_EVENT = 162
     const val MESSAGE_REACTION = 163
+    const val MEMBER_LOCATION = 164
 }
 
 /** MessageReaction (content.proto fields 1-8), signed-not-encrypted record. */
@@ -508,6 +509,52 @@ data class CalendarEvent(
                 }
             }
             return CalendarEvent(id, title, notes, loc, start, end, tz, allDay, rrule, cb, am, ad, created, updated, deleted, sig)
+        }
+    }
+}
+
+/** MemberLocation (content.proto fields 1-8), signed-not-encrypted record. */
+data class MemberLocation(
+    val latitude: Double = 0.0,
+    val longitude: Double = 0.0,
+    val accuracy: Double = 0.0,
+    val updatedAt: Long = 0L,
+    val actorMemberPubkey: ByteArray = ByteArray(0),
+    val actorDevicePubkey: ByteArray = ByteArray(0),
+    val signature: ByteArray = ByteArray(0),
+    val sharingOff: Boolean = false,
+) {
+    fun serialize(): ByteArray = ProtoWriter.concat(
+        ProtoWriter.doubleField(1, latitude),
+        ProtoWriter.doubleField(2, longitude),
+        ProtoWriter.doubleField(3, accuracy),
+        ProtoWriter.varintField(4, updatedAt),
+        ProtoWriter.bytesField(5, actorMemberPubkey),
+        ProtoWriter.bytesField(6, actorDevicePubkey),
+        ProtoWriter.bytesField(7, signature),
+        ProtoWriter.boolField(8, sharingOff),
+    )
+
+    companion object {
+        fun parse(bytes: ByteArray): MemberLocation {
+            var lat = 0.0; var lon = 0.0; var acc = 0.0; var updated = 0L
+            var am = ByteArray(0); var ad = ByteArray(0); var sig = ByteArray(0); var off = false
+            val r = ProtoReader(bytes)
+            while (true) {
+                val (f, wt) = r.nextTag() ?: break
+                when (f) {
+                    1 -> lat = java.lang.Double.longBitsToDouble(r.readFixed64())
+                    2 -> lon = java.lang.Double.longBitsToDouble(r.readFixed64())
+                    3 -> acc = java.lang.Double.longBitsToDouble(r.readFixed64())
+                    4 -> updated = r.readVarintValue()
+                    5 -> am = r.readBytes()
+                    6 -> ad = r.readBytes()
+                    7 -> sig = r.readBytes()
+                    8 -> off = r.readVarintValue() != 0L
+                    else -> r.skip(wt)
+                }
+            }
+            return MemberLocation(lat, lon, acc, updated, am, ad, sig, off)
         }
     }
 }
