@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -38,6 +39,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -82,6 +84,7 @@ fun TinyWebApp(vm: AppViewModel = viewModel()) {
             Screen.SCAN_ENTRY -> ScannerScreen(vm, joiner = false)
             Screen.SCAN_JOINER -> ScannerScreen(vm, joiner = true)
             Screen.FAMILY_MAP -> FamilyMapScreen(vm, s)
+            Screen.WATCH_PLAYER -> WatchPlayerScreen(vm, s)
         }
     }
 }
@@ -219,8 +222,193 @@ private fun HouseScreen(vm: AppViewModel, s: UiState) {
 }
 
 @Composable
+private fun WatchTile(vm: AppViewModel, s: UiState, item: win.tinyweb.wire.WatchItem, progress: win.tinyweb.wire.WatchProgressRow?, modifier: Modifier = Modifier) {
+    // Sized to its grid cell (16:9), never to the poster's intrinsic size.
+    Card(onClick = { vm.openPlayer(item) }, modifier = modifier.aspectRatio(16f / 9f)) {
+        Box(Modifier.fillMaxSize()) {
+            val poster = item.posterBlobHex.lowercase().takeIf { it.isNotEmpty() }?.let { s.posters[it] }
+            if (poster != null) {
+                androidx.compose.foundation.Image(
+                    bitmap = remember(poster) { poster.asImageBitmap() },
+                    contentDescription = item.title,
+                    contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else {
+                Column(Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.Center) {
+                    Text(item.title, fontWeight = FontWeight.SemiBold, maxLines = 2)
+                    Text(
+                        if (item.kind == "episode") "${item.showTitle} · S${item.season} E${item.episode}" else "Movie",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            }
+            if (progress != null && progress.positionSeconds > 0) {
+                val frac = win.tinyweb.wire.WatchMath.progressFraction(progress.positionSeconds, item.runtimeSeconds, 0L)
+                androidx.compose.material3.LinearProgressIndicator(
+                    progress = { frac },
+                    modifier = Modifier.fillMaxWidth().align(androidx.compose.ui.Alignment.BottomCenter),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun WatchTileRows(vm: AppViewModel, s: UiState, items: List<win.tinyweb.wire.WatchItem>) {
+    // Two flexible columns; each tile fills its cell at 16:9.
+    items.chunked(2).forEach { rowItems ->
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            rowItems.forEach { item ->
+                WatchTile(vm, s, item, s.watchProgress[item.itemIdHex.lowercase()], Modifier.weight(1f))
+            }
+            if (rowItems.size == 1) Spacer(Modifier.weight(1f))
+        }
+    }
+}
+
+@Composable
+private fun WatchShelf(vm: AppViewModel, s: UiState) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Watch", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            Button(onClick = { vm.loadWatch() }, enabled = !s.busy) { Text("Refresh") }
+        }
+        s.watchWarning?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        val continueWatching = remember(s.watchItems, s.watchProgress) { win.tinyweb.wire.WatchMath.continueWatching(s.watchItems, s.watchProgress) }
+        if (continueWatching.isNotEmpty()) {
+            Text("Continue Watching", fontWeight = FontWeight.SemiBold)
+            WatchTileRows(vm, s, continueWatching)
+        }
+        val movies = remember(s.watchItems) { win.tinyweb.wire.WatchMath.movies(s.watchItems) }
+        if (movies.isNotEmpty()) {
+            Text("Movies", fontWeight = FontWeight.SemiBold)
+            WatchTileRows(vm, s, movies)
+        }
+        val shows = remember(s.watchItems) { win.tinyweb.wire.WatchMath.shows(s.watchItems) }
+        shows.forEach { (showTitle, episodes) ->
+            Text(showTitle, fontWeight = FontWeight.SemiBold)
+            WatchTileRows(vm, s, episodes)
+        }
+        if (s.watchItems.isEmpty() && s.watchWarning == null) Text("Nothing on the shelf yet. Add a video below and it will appear here for everyone.")
+
+        // Add flow: pick a video; conversion/upload progress is honest.
+        var addTitle by remember { mutableStateOf("") }
+        var addKind by remember { mutableStateOf("movie") }
+        var addShow by remember { mutableStateOf("") }
+        var addSeason by remember { mutableStateOf("") }
+        var addEpisode by remember { mutableStateOf("") }
+        val picker = androidx.activity.compose.rememberLauncherForActivityResult(
+            androidx.activity.result.contract.ActivityResultContracts.GetContent()
+        ) { uri ->
+            if (uri != null) vm.addVideo(uri, addTitle, addKind, addShow, addSeason.toIntOrNull() ?: 0, addEpisode.toIntOrNull() ?: 0)
+        }
+        Text("Add a video", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+        Text("Videos already in MP4 (H.264 + AAC) go up as they are. Anything else playable is converted to MP4 on this phone first — only a file this phone cannot convert at all is refused.", style = MaterialTheme.typography.bodySmall)
+        OutlinedTextField(addTitle, { addTitle = it }, label = { Text("Title (optional — the file name is used otherwise)") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row { RadioButton(selected = addKind == "movie", onClick = { addKind = "movie" }); Text("Movie", Modifier.padding(top = 12.dp)) }
+            Row { RadioButton(selected = addKind == "episode", onClick = { addKind = "episode" }); Text("Episode", Modifier.padding(top = 12.dp)) }
+        }
+        if (addKind == "episode") {
+            OutlinedTextField(addShow, { addShow = it }, label = { Text("Show title") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(addSeason, { addSeason = it.filter { c -> c.isDigit() } }, label = { Text("Season") }, modifier = Modifier.weight(1f), singleLine = true)
+                OutlinedTextField(addEpisode, { addEpisode = it.filter { c -> c.isDigit() } }, label = { Text("Episode") }, modifier = Modifier.weight(1f), singleLine = true)
+            }
+        }
+        val adding = s.watchAdd.phase == "converting" || s.watchAdd.phase == "uploading"
+        Button(
+            onClick = { picker.launch("video/*") },
+            enabled = !adding && (addKind == "movie" || addShow.isNotBlank()),
+            modifier = Modifier.fillMaxWidth(),
+        ) { Text(if (adding) "Adding…" else "Pick a video to add") }
+        if (s.watchAdd.phase != "idle") {
+            s.watchAdd.message?.let { Text(it, color = if (s.watchAdd.phase == "failed") MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary) }
+            if (adding) androidx.compose.material3.LinearProgressIndicator(progress = { s.watchAdd.percent / 100f }, modifier = Modifier.fillMaxWidth())
+            if (s.watchAdd.phase == "done" || s.watchAdd.phase == "failed") {
+                OutlinedButton(onClick = { vm.clearWatchAdd() }, modifier = Modifier.fillMaxWidth()) { Text("OK") }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WatchPlayerScreen(vm: AppViewModel, s: UiState) {
+    val item = s.playerItem
+    if (item == null) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            OutlinedButton(onClick = { vm.closePlayer() }) { Text("Living Room") }
+            Text("Nothing is playing.")
+        }
+        return
+    }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val player = remember(item.itemIdHex) { androidx.media3.exoplayer.ExoPlayer.Builder(context).build() }
+    var seeked by remember(item.itemIdHex) { mutableStateOf(false) }
+    // Seek to the saved position once the player is ready, exactly once.
+    androidx.compose.runtime.LaunchedEffect(player, s.playerUrl) {
+        val url = s.playerUrl ?: return@LaunchedEffect
+        player.setMediaItem(androidx.media3.common.MediaItem.fromUri(url))
+        player.prepare()
+        player.playWhenReady = true
+    }
+    androidx.compose.runtime.DisposableEffect(player) {
+        val listener = object : androidx.media3.common.Player.Listener {
+            override fun onPlaybackStateChanged(state: Int) {
+                if (state == androidx.media3.common.Player.STATE_READY && !seeked) {
+                    seeked = true
+                    val saved = vm.savedPositionSeconds(item)
+                    if (saved > 0) player.seekTo(saved * 1000)
+                    vm.onPlayerSeekApplied()
+                }
+            }
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                if (!isPlaying) vm.saveWatchProgress(player.currentPosition, player.duration)
+            }
+        }
+        player.addListener(listener)
+        onDispose {
+            // On close, save through the same one path, then release.
+            vm.saveWatchProgress(player.currentPosition, player.duration)
+            player.removeListener(listener)
+            player.release()
+        }
+    }
+    // Save about every 15 seconds while playing, through the same path.
+    androidx.compose.runtime.LaunchedEffect(player) {
+        while (true) {
+            kotlinx.coroutines.delay(15_000)
+            vm.saveWatchProgress(player.currentPosition, player.duration)
+        }
+    }
+    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = {
+                vm.saveWatchProgress(player.currentPosition, player.duration)
+                vm.closePlayer()
+            }) { Text("Done") }
+            Text(item.title, style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(top = 6.dp))
+        }
+        if (item.kind == "episode") Text("${item.showTitle} · Season ${item.season}, Episode ${item.episode}", style = MaterialTheme.typography.bodySmall)
+        if (s.playerUrl == null) {
+            Text("Starting playback…")
+        } else {
+            // Media3/ExoPlayer plays the stream-token URL as-is (range streaming).
+            androidx.compose.ui.viewinterop.AndroidView(
+                factory = { ctx -> androidx.media3.ui.PlayerView(ctx).apply { this.player = player } },
+                update = { view -> view.player = player },
+                modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f),
+            )
+        }
+        val saved = vm.savedPositionSeconds(item)
+        if (saved > 0) Text("Resumes at ${saved / 60}:${(saved % 60).toString().padStart(2, '0')} — progress saves as you watch.", style = MaterialTheme.typography.bodySmall)
+    }
+}
+
+@Composable
 private fun LivingRoomScreen(vm: AppViewModel, s: UiState) {
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    Column(Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(onClick = { vm.goHouse() }) { Text("House") }
             Text("Living Room", style = MaterialTheme.typography.titleLarge)
@@ -231,14 +419,13 @@ private fun LivingRoomScreen(vm: AppViewModel, s: UiState) {
             } }
         } ?: Text("No bulletin yet — it is created once a second member joins.")
         Text("Groups", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(s.groups.filter { it.groupIdHex != s.bulletin?.groupIdHex }, key = { it.groupIdHex }) { g ->
-                Card(onClick = { vm.openGroupChat(g) }, modifier = Modifier.fillMaxWidth()) { Column(Modifier.padding(14.dp)) {
-                    Text(g.name, fontWeight = FontWeight.SemiBold); Text("${g.membersHex.size} members")
-                } }
-            }
+        s.groups.filter { it.groupIdHex != s.bulletin?.groupIdHex }.forEach { g ->
+            Card(onClick = { vm.openGroupChat(g) }, modifier = Modifier.fillMaxWidth()) { Column(Modifier.padding(14.dp)) {
+                Text(g.name, fontWeight = FontWeight.SemiBold); Text("${g.membersHex.size} members")
+            } }
         }
         if (s.groups.isEmpty()) Text("No group conversations yet.")
+        WatchShelf(vm, s)
     }
 }
 
