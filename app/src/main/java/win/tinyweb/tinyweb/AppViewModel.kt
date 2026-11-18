@@ -58,6 +58,7 @@ data class WatchAddState(
 data class NearbyJoinerUi(
     val address: String, val code: String, val displayName: String,
     val bandLabel: String, val isWeak: Boolean, val rssi: Int,
+    val comparisonCode: String = "", val approvalError: String? = null,
 )
 
 data class UiState(
@@ -79,7 +80,7 @@ data class UiState(
     val scannedInviteId: String? = null,
     val bleJoinerMessage: String? = null, val bleParentMessage: String? = null,
     val nearbyJoiners: List<NearbyJoinerUi> = emptyList(),
-    val isPresenceApproving: Boolean = false, val joinApprovalStatus: String? = null,
+    val isPresenceApproving: Boolean = false, val approvingAddress: String? = null, val joinApprovalStatus: String? = null,
     val parentInviteId: String? = null, val expectedJoinerName: String? = null,
     // K4: current locations (only members currently sharing), place names, map focus.
     val locations: List<NodeClient.LocationRow> = emptyList(),
@@ -374,6 +375,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private fun refreshNearby() {
         // Sightings arrive already identity-matched over GATT: each carries
         // the enrollment code its token matched. No advertisement bytes here.
+        // A row's approval failure survives refreshes so it stays retryable.
+        val previousErrors = _state.value.nearbyJoiners.associate { it.address to it.approvalError }
         val matched = sightings.mapNotNull { s ->
             val code = s.code ?: return@mapNotNull null
             val info = knownPending[code] ?: return@mapNotNull null
@@ -381,6 +384,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 address = s.address, code = code,
                 displayName = s.name ?: info.displayName ?: "Someone nearby",
                 bandLabel = s.band.label, isWeak = s.band.isWeak, rssi = s.rssi,
+                comparisonCode = runCatching { Presence.comparisonCodeForCode(code) }.getOrDefault(""),
+                approvalError = previousErrors[s.address],
             )
         }.sortedByDescending { it.rssi }
         _state.update { it.copy(nearbyJoiners = matched) }
@@ -391,12 +396,26 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         refreshNearby()
     }
 
+    /**
+     * The one approval action: pressing a row's Allow button. Running the
+     * presence exchange and submitting the approval happens only from
+     * here. A failure is said in plain words on that row, and the button
+     * stays available to retry.
+     */
     fun approveNearby(address: String) {
         if (_state.value.isPresenceApproving) return
         val nearby = _state.value.nearbyJoiners.firstOrNull { it.address == address } ?: return
         val approver = identity()
-        if (approver == null) { _state.update { it.copy(error = "You need to finish joining before you can let someone else in.") }; return }
-        _state.update { it.copy(isPresenceApproving = true, error = null) }
+        if (approver == null) {
+            _state.update { it.copy(nearbyJoiners = it.nearbyJoiners.withApprovalError(address, "You need to finish joining before you can let someone else in.")) }
+            return
+        }
+        _state.update {
+            it.copy(
+                isPresenceApproving = true, approvingAddress = address, error = null,
+                nearbyJoiners = it.nearbyJoiners.clearingApprovalError(address),
+            )
+        }
         viewModelScope.launch {
             try {
                 withContext(Dispatchers.IO) { presenceApproveAttempt(approver, nearby) }
@@ -407,13 +426,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     try {
                         withContext(Dispatchers.IO) { presenceApproveAttempt(approver, nearby) }
                     } catch (e2: Exception) {
-                        _state.update { it.copy(error = PresenceFailure.message(e2.message ?: "") ?: e2.message) }
+                        val plain = PresenceFailure.message(e2.message ?: "") ?: e2.message ?: "That did not work. Try again."
+                        _state.update { it.copy(nearbyJoiners = it.nearbyJoiners.withApprovalError(address, plain)) }
                     }
                 } else {
-                    _state.update { it.copy(error = PresenceFailure.message(msg) ?: msg) }
+                    val plain = PresenceFailure.message(msg) ?: msg.ifBlank { "That did not work. Try again." }
+                    _state.update { it.copy(nearbyJoiners = it.nearbyJoiners.withApprovalError(address, plain)) }
                 }
             } finally {
-                _state.update { it.copy(isPresenceApproving = false) }
+                _state.update { it.copy(isPresenceApproving = false, approvingAddress = null) }
             }
         }
     }

@@ -29,6 +29,38 @@ class PresenceTest {
     }
 
     @Test
+    fun comparisonCodeMatchesKnownAnswerVector() {
+        // KAT pinned with the iPhone app: hex 0011...eeff -> "420702".
+        val bytes = Hex.decode("00112233445566778899aabbccddeeff")
+        assertEquals("420702", Presence.comparisonCode(bytes))
+        assertEquals("420702", Presence.comparisonCodeForCode("00112233445566778899aabbccddeeff"))
+        // Normalization: case/whitespace on the hex code changes nothing.
+        assertEquals("420702", Presence.comparisonCodeForCode("  00112233445566778899AABBCCDDEEFF "))
+    }
+
+    @Test
+    fun comparisonCodeIsAlwaysSixDigitsWithLeadingZeros() {
+        // Hand-computed with python3 hashlib (same derivation as the KAT):
+        // code 00...0018 -> "039911".
+        assertEquals("039911", Presence.comparisonCodeForCode("00000000000000000000000000000018"))
+        for (i in 0 until 64) {
+            val shown = Presence.comparisonCode(ByteArray(16) { (i * 37 + it).toByte() })
+            assertEquals(6, shown.length)
+            assertTrue(shown.all { it.isDigit() })
+        }
+    }
+
+    @Test
+    fun comparisonCodeRejectsNon16ByteCodes() {
+        try {
+            Presence.comparisonCode(ByteArray(15)); fail("15-byte code must fail")
+        } catch (e: IllegalArgumentException) { assertTrue(e.message!!.contains("16 bytes")) }
+        try {
+            Presence.comparisonCodeForCode("00112233"); fail("short hex code must fail")
+        } catch (e: IllegalArgumentException) { }
+    }
+
+    @Test
     fun serviceDataIsFirst8BytesOfEnrollmentHash() {
         assertEquals("ed11014c1d5b43f1", Hex.encode(Presence.serviceDataForCode(code)))
         assertEquals(8, Presence.serviceDataForCode(code).size)

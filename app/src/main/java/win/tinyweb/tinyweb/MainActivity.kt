@@ -43,6 +43,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.widthIn
@@ -299,8 +300,21 @@ private fun PendingScreen(vm: AppViewModel, s: UiState) {
         onDispose { vm.stopJoinerPresence() }
     }
     val dead = isDeadJoinStatus(s.enrollmentStatus)
+    val joinerCode = s.pairingCode ?: s.families.getOrNull(s.activeFamily)?.pairingCode
+    val comparisonCode = remember(joinerCode) {
+        joinerCode?.let { runCatching { win.tinyweb.wire.Presence.comparisonCodeForCode(it) }.getOrNull() }
+    }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text("Waiting to join", style = MaterialTheme.typography.titleLarge)
+        if (!dead && comparisonCode != null) {
+            Text("Show this code to the person letting you in")
+            Text(
+                comparisonCode,
+                style = MaterialTheme.typography.displayMedium,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 4.sp,
+            )
+        }
         if (dead) {
             Text("This join request is no longer open. Start over to get a fresh one.")
         } else {
@@ -902,19 +916,33 @@ private fun InviteSomeoneSection(vm: AppViewModel, s: UiState) {
         val invitePayload = remember(s.parentInviteId, s.nodeUrl, s.activeFamily) { vm.parentInvitePayload() }
         Text("Ask the person joining to scan this code with TinyWeb on their phone, then enter their name. The code only says which family is yours — you still let them in yourself when they appear below.")
         if (invitePayload != null) QrCodeImage(invitePayload, modifier = Modifier.fillMaxWidth())
-        Text("When someone nearby wants to join, tap their name here to let them in. Their phone needs to stay on its waiting screen.")
+        Text("Compare the code on their screen with the code next to their name below before you press Allow. Their phone needs to stay on its waiting screen.")
         s.bleParentMessage?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-        s.expectedJoinerName?.let { Text("$it is asking to join. When they appear nearby below, tap their name to let them in.") }
+        s.expectedJoinerName?.let { Text("$it is asking to join. They will appear below when nearby.") }
         if (s.nearbyJoiners.isEmpty()) {
             Text("Looking for people nearby…", color = MaterialTheme.colorScheme.onSurfaceVariant)
         } else {
             s.nearbyJoiners.forEach { nearby ->
-                TextButton(onClick = { vm.approveNearby(nearby.address) }, enabled = !s.isPresenceApproving, modifier = Modifier.fillMaxWidth()) {
-                    Text(buildString {
-                        append(nearby.displayName)
-                        if (nearby.bandLabel.isNotEmpty()) append(" — ${nearby.bandLabel}")
-                        append(if (s.isPresenceApproving) " — letting them in…" else " — Let them in")
-                    }, color = if (nearby.isWeak) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary)
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            buildString {
+                                append(nearby.displayName)
+                                if (nearby.bandLabel.isNotEmpty()) append(" — ${nearby.bandLabel}")
+                            },
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (nearby.isWeak) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+                        )
+                        if (nearby.comparisonCode.isNotEmpty()) {
+                            Text(nearby.comparisonCode, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, letterSpacing = 4.sp)
+                        }
+                        nearby.approvalError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                        Button(
+                            onClick = { vm.approveNearby(nearby.address) },
+                            enabled = !s.isPresenceApproving,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) { Text(allowButtonLabel(nearby.displayName)) }
+                    }
                 }
             }
         }
