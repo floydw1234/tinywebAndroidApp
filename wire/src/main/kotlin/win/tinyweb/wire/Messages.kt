@@ -395,6 +395,9 @@ object ContentTypes {
     const val BLOB_ANNOUNCEMENT = 165
     const val WATCH_LIBRARY_ITEM = 166
     const val WATCH_PROGRESS = 167
+    const val TV_STATE = 169
+    const val COUCH_SEAT = 170
+    const val COUCH_CHAT = 171
 }
 
 /** MessageReaction (content.proto fields 1-8), signed-not-encrypted record. */

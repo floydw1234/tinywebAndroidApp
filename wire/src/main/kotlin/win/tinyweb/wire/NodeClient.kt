@@ -75,7 +75,14 @@ class NodeClient(var baseUrl: String) {
     companion object {
         fun extractJsonString(json: String, key: String): String? {
             val needle = "\"$key\""
-            val idx = json.indexOf(needle)
+            // Skip occurrences that are a VALUE, not a key (e.g. "kind":"text"
+            // must not satisfy a lookup for "text"): require a colon after.
+            var idx = json.indexOf(needle)
+            while (idx >= 0) {
+                val after = json.substring(idx + needle.length).trimStart()
+                if (after.startsWith(":")) break
+                idx = json.indexOf(needle, idx + needle.length)
+            }
             if (idx < 0) return null
             val colon = json.indexOf(':', idx + needle.length)
             if (colon < 0) return null
@@ -559,6 +566,56 @@ class NodeClient(var baseUrl: String) {
         val code = conn.responseCode
         val bytes = try { (if (code in 200..299) conn.inputStream else conn.errorStream)?.readBytes() ?: ByteArray(0) } catch (e: Exception) { ByteArray(0) }
         return RangedResult(code, bytes, conn.getHeaderField("Content-Range"), conn.getHeaderField("Content-Type"))
+    }
+
+    // ---- Watch Together (K6): TV state, couch seats, couch chat ----
+
+    /** GET /watch/tv: the held TV state, or the documented off shape. */
+    fun watchTv(identity: Identity): TvStateRow {
+        val (code, bytes) = openConnection("GET", "/watch/tv", "", identity, null, null)
+        check(code == 200) { "watch tv failed: ${errorMessage(bytes, code)}" }
+        val text = String(bytes, Charsets.UTF_8)
+        return TvStateRow(
+            itemIdHex = extractJsonString(text, "item_id") ?: "",
+            status = extractJsonString(text, "status") ?: "off",
+            positionSeconds = extractJsonLong(text, "position_seconds") ?: 0,
+            stampedAt = extractJsonLong(text, "stamped_at") ?: 0,
+            remoteMemberHex = extractJsonString(text, "remote_member_pubkey") ?: "",
+            remoteDeviceHex = extractJsonString(text, "remote_device_pubkey") ?: "",
+            sessionIdHex = extractJsonString(text, "session_id") ?: "",
+            updatedAt = extractJsonLong(text, "updated_at") ?: 0,
+            actorMemberHex = extractJsonString(text, "actor_member_pubkey") ?: "",
+            actorDeviceHex = extractJsonString(text, "actor_device_pubkey") ?: "",
+        )
+    }
+
+    /** GET /watch/couch: current-session seats fresh within 120 seconds. */
+    fun watchCouch(identity: Identity): List<CouchSeatRow> {
+        val (code, bytes) = openConnection("GET", "/watch/couch", "", identity, null, null)
+        check(code == 200) { "watch couch failed: ${errorMessage(bytes, code)}" }
+        val text = String(bytes, Charsets.UTF_8)
+        return extractJsonObjects(text, "seats").mapNotNull { obj ->
+            val pk = extractJsonString(obj, "member_pubkey") ?: return@mapNotNull null
+            CouchSeatRow(pk, extractJsonLong(obj, "updated_at") ?: 0)
+        }
+    }
+
+    /** GET /watch/chat?session=<hex>&since=<unix>: lines for the session, ordered. */
+    fun watchChat(identity: Identity, sessionIdHex: String, since: Long = 0L): List<CouchChatRow> {
+        val q = "session=${URLEncoder.encode(sessionIdHex, "UTF-8")}&since=$since"
+        val (code, bytes) = openConnection("GET", "/watch/chat", q, identity, null, null)
+        check(code == 200) { "watch chat failed: ${errorMessage(bytes, code)}" }
+        val text = String(bytes, Charsets.UTF_8)
+        return extractJsonObjects(text, "lines").mapNotNull { obj ->
+            val id = extractJsonString(obj, "message_id") ?: return@mapNotNull null
+            CouchChatRow(
+                messageIdHex = id,
+                memberHex = extractJsonString(obj, "member_pubkey") ?: "",
+                kind = extractJsonString(obj, "kind") ?: "text",
+                text = extractJsonString(obj, "text") ?: "",
+                createdAt = extractJsonLong(obj, "created_at") ?: 0,
+            )
+        }
     }
 
     fun contentRecent(identity: Identity, forHex: String, contentType: Int, limit: Int = 100): List<FetchedEnvelope> {

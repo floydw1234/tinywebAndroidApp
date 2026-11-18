@@ -214,6 +214,28 @@ object Digests {
         p.actorMemberPubkey, p.actorDevicePubkey,
     )
 
+    /** TWTV: SHA256("TWTV\0" || item raw || lp(status) || position u64le || stamped u64le || remoteMember || remoteDevice || session raw || updated u64le || actorMember || actorDevice). Signature excluded. */
+    fun tvStateDigest(s: TvState): ByteArray = Crypto.sha256(
+        "TWTV\u0000".toByteArray(Charsets.UTF_8),
+        s.itemId, lp(s.status), u64le(s.positionSeconds), u64le(s.stampedAt),
+        s.remoteMemberPubkey, s.remoteDevicePubkey, s.sessionId, u64le(s.updatedAt),
+        s.actorMemberPubkey, s.actorDevicePubkey,
+    )
+
+    /** TWSEAT: SHA256("TWSEAT\0" || session raw || seated byte || updated u64le || actorMember || actorDevice). Signature excluded. */
+    fun couchSeatDigest(s: CouchSeat): ByteArray = Crypto.sha256(
+        "TWSEAT\u0000".toByteArray(Charsets.UTF_8),
+        s.sessionId, byteArrayOf(if (s.seated) 1 else 0), u64le(s.updatedAt),
+        s.actorMemberPubkey, s.actorDevicePubkey,
+    )
+
+    /** TWCHAT: SHA256("TWCHAT\0" || session raw || message raw || lp(kind) || lp(text) || created u64le || actorMember || actorDevice). Signature excluded. */
+    fun couchChatDigest(c: CouchChat): ByteArray = Crypto.sha256(
+        "TWCHAT\u0000".toByteArray(Charsets.UTF_8),
+        c.sessionId, c.messageId, lp(c.kind), lp(c.text), u64le(c.createdAt),
+        c.actorMemberPubkey, c.actorDevicePubkey,
+    )
+
     /** TWEVENT: SHA256("TWEVENT\0" || eventId || lp(title) || lp(notes) || lp(location) || start i64le || end i64le || lp(tz) || allDay byte || lp(rrule) || createdBy || actorMember || actorDevice || created u64le || updated u64le || deleted byte). */
     fun calendarEventDigest(e: CalendarEvent): ByteArray = Crypto.sha256(
         "TWEVENT\u0000".toByteArray(Charsets.UTF_8),
