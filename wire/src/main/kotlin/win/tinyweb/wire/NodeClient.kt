@@ -25,7 +25,26 @@ data class PendingInfo(
     val expiresAt: Long?,
     val code: String? = null,
     val inviteId: String? = null,
-)
+    val codeHash: String? = null,
+) {
+    /** True when this pending is identified by its code hash alone (no raw code). */
+    val isHashIdentified: Boolean
+        get() = code.isNullOrBlank() && !codeHash.isNullOrBlank()
+
+    /** Map key for this pending: the raw code when it has one, else its code hash. */
+    fun pendingKey(): String? =
+        code?.takeIf { it.isNotBlank() } ?: codeHash?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
+
+    /** Watched enrollment for BLE matching, usable with a raw code or a code hash. Null when it carries neither. */
+    fun watchedEnrollment(): WatchedEnrollment? {
+        if (code.isNullOrBlank() && codeHash.isNullOrBlank()) return null
+        return WatchedEnrollment(
+            code = code?.takeIf { it.isNotBlank() },
+            inviteId = inviteId,
+            codeHash = codeHash?.trim()?.lowercase()?.takeIf { it.isNotBlank() },
+        )
+    }
+}
 
 data class FetchedEnvelope(val contentType: Int, val timestamp: Long, val envelope: Envelope)
 
@@ -214,12 +233,47 @@ class NodeClient(var baseUrl: String, val apiKey: String = "") {
             expiresAt = extractJsonLong(json, "expires_at"),
             code = extractJsonString(json, "code"),
             inviteId = extractJsonString(json, "invite_id"),
+            codeHash = extractJsonString(json, "code_hash")?.trim()?.lowercase()?.takeIf { it.isNotEmpty() },
         )
 
         /** All entries of a /enroll/pending list response ("pending", falling back to "entries"). */
         fun parsePendingList(json: String): List<PendingInfo> {
             val objects = extractJsonObjects(json, "pending").ifEmpty { extractJsonObjects(json, "entries") }
             return objects.map { parsePendingInfo(it) }
+        }
+
+        /** True when a pending is identified by [codeHash] alone (no raw [code]). */
+        fun isHashIdentified(code: String?, codeHash: String?): Boolean =
+            code.isNullOrBlank() && !codeHash.isNullOrBlank()
+
+        /** POST /enroll/presence-challenge body: code_hash for hash-identified pendings, code otherwise. */
+        fun presenceChallengeBody(code: String?, codeHash: String?): String =
+            if (isHashIdentified(code, codeHash)) {
+                "{\"code_hash\":\"${jsonEscapeValue(codeHash!!.trim().lowercase())}\"}"
+            } else {
+                "{\"code\":\"${jsonEscapeValue(code ?: "")}\"}"
+            }
+
+        /** POST /enroll/approve body: code_hash for hash-identified pendings, code otherwise. */
+        fun enrollApproveBody(
+            code: String?, codeHash: String?,
+            timestamp: Long, signatureHex: String,
+            approverMemberHex: String, approverDeviceHex: String,
+            presenceNonceHex: String, presenceSignatureHex: String,
+        ): String = buildString {
+            append("{")
+            if (isHashIdentified(code, codeHash)) {
+                append("\"code_hash\":\"${jsonEscapeValue(codeHash!!.trim().lowercase())}\",")
+            } else {
+                append("\"code\":\"${jsonEscapeValue(code ?: "")}\",")
+            }
+            append("\"timestamp\":$timestamp,")
+            append("\"signature\":\"$signatureHex\",")
+            append("\"approver_member_pubkey\":\"$approverMemberHex\",")
+            append("\"approver_device_pubkey\":\"$approverDeviceHex\",")
+            append("\"presence_nonce\":\"$presenceNonceHex\",")
+            append("\"presence_signature\":\"$presenceSignatureHex\"")
+            append("}")
         }
 
         fun extractJsonStringArray(json: String, key: String): List<String> {
@@ -308,8 +362,12 @@ class NodeClient(var baseUrl: String, val apiKey: String = "") {
         return parsePendingList(String(bytes, Charsets.UTF_8))
     }
 
-    fun presenceChallenge(approver: Identity, code: String): Pair<String, Long> {
-        val body = "{\"code\":\"${jsonEscape(code)}\"}"
+    fun presenceChallenge(approver: Identity, code: String): Pair<String, Long> =
+        presenceChallenge(approver, code, null)
+
+    /** Presence challenge for a pending identified by raw code or, when hash-identified, by code_hash. */
+    fun presenceChallenge(approver: Identity, code: String?, codeHash: String?): Pair<String, Long> {
+        val body = presenceChallengeBody(code, codeHash)
         val (http, bytes) = openConnection(
             "POST", "/enroll/presence-challenge", "", approver,
             body.toByteArray(Charsets.UTF_8), "application/json",
@@ -329,6 +387,21 @@ class NodeClient(var baseUrl: String, val apiKey: String = "") {
         certHashHex: String,
         presenceNonceHex: String,
         presenceSignatureHex: String,
+    ): String = enrollApprove(
+        approver, pairingCode, null,
+        joinerMemberHex, joinerDeviceHex, certHashHex, presenceNonceHex, presenceSignatureHex,
+    )
+
+    /** Approve a pending identified by raw code or, when hash-identified, by code_hash. */
+    fun enrollApprove(
+        approver: Identity,
+        pairingCode: String?,
+        codeHash: String?,
+        joinerMemberHex: String,
+        joinerDeviceHex: String,
+        certHashHex: String,
+        presenceNonceHex: String,
+        presenceSignatureHex: String,
     ): String {
         val now = System.currentTimeMillis() / 1000
         val digest = Digests.enrollApproveDigest(
@@ -337,17 +410,10 @@ class NodeClient(var baseUrl: String, val apiKey: String = "") {
         )
         // Approval signature is by the approver DEVICE key.
         val signature = Crypto.ed25519Sign(digest, approver.deviceSecret)
-        val body = buildString {
-            append("{")
-            append("\"code\":\"${jsonEscape(pairingCode)}\",")
-            append("\"timestamp\":$now,")
-            append("\"signature\":\"${Hex.encode(signature)}\",")
-            append("\"approver_member_pubkey\":\"${approver.memberHex()}\",")
-            append("\"approver_device_pubkey\":\"${approver.deviceHex()}\",")
-            append("\"presence_nonce\":\"$presenceNonceHex\",")
-            append("\"presence_signature\":\"$presenceSignatureHex\"")
-            append("}")
-        }
+        val body = enrollApproveBody(
+            pairingCode, codeHash, now, Hex.encode(signature),
+            approver.memberHex(), approver.deviceHex(), presenceNonceHex, presenceSignatureHex,
+        )
         val (http, bytes) = openConnection(
             "POST", "/enroll/approve", "", null,
             body.toByteArray(Charsets.UTF_8), "application/json",

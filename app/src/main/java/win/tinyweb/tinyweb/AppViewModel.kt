@@ -56,10 +56,17 @@ data class WatchAddState(
 )
 
 data class NearbyJoinerUi(
-    val address: String, val code: String, val displayName: String,
+    val address: String, val code: String? = null, val displayName: String,
     val bandLabel: String, val isWeak: Boolean, val rssi: Int,
     val approvalError: String? = null,
-)
+    val codeHash: String? = null,
+) {
+    /** True when this pending is identified by its code hash alone (no raw code). */
+    val isHashIdentified: Boolean get() = code.isNullOrBlank() && !codeHash.isNullOrBlank()
+
+    /** Map key for this pending: the raw code when it has one, else its code hash. */
+    fun pendingKey(): String? = code?.takeIf { it.isNotBlank() } ?: codeHash?.takeIf { it.isNotBlank() }
+}
 
 data class UiState(
     val families: List<Family> = emptyList(), val activeFamily: Int = 0,
@@ -124,7 +131,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val bleAdvertiser by lazy { PresenceAdvertiser(getApplication()) }
     private val bleScanner by lazy { PresenceScanner(getApplication()) }
     private var sightings: List<BleSighting> = emptyList()
-    private val knownPending = LinkedHashMap<String, win.tinyweb.wire.PendingInfo>() // pairing code -> info
+    private val knownPending = LinkedHashMap<String, win.tinyweb.wire.PendingInfo>() // pending key (pairing code or code_hash) -> info
 
     init {
         val fams = store.loadAll(); val active = store.activeIndex().coerceIn(0, maxOf(0, fams.size - 1))
@@ -405,12 +412,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val matched = entries.filter { it.status == "pending" && it.inviteId?.equals(invite, ignoreCase = true) == true }
         android.util.Log.i(BLE_LOG_TAG, "join flow: parent pending poll matched count=${matched.size} for this invite inviteIdPrefix=${invite.take(8)} names=${matched.map { it.displayName }} (these are now watched for BLE matching)")
         for (entry in matched) {
-            val code = entry.code
-            if (code == null) { android.util.Log.e(BLE_LOG_TAG, "join flow: parent pending entry has no code, skipping it name=${entry.displayName} inviteIdPrefix=${entry.inviteId?.take(8)}"); continue }
-            rememberPending(code, entry)
+            val key = entry.pendingKey()
+            if (key == null) { android.util.Log.e(BLE_LOG_TAG, "join flow: parent pending entry has no code or code_hash, skipping it name=${entry.displayName} inviteIdPrefix=${entry.inviteId?.take(8)}"); continue }
+            rememberPending(key, entry)
         }
         bleScanner.setWatchedEnrollments(
-            matched.mapNotNull { entry -> entry.code?.let { win.tinyweb.wire.WatchedEnrollment(it, entry.inviteId) } },
+            matched.mapNotNull { entry -> entry.watchedEnrollment() },
             invite,
         )
         matched.firstOrNull()?.displayName?.let { name ->
@@ -441,10 +448,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         // A row's approval failure survives refreshes so it stays retryable.
         val previousErrors = _state.value.nearbyJoiners.associate { it.address to it.approvalError }
         val matched = sightings.mapNotNull { s ->
-            val code = s.code ?: return@mapNotNull null
-            val info = knownPending[code] ?: return@mapNotNull null
+            val key = s.pendingKey() ?: return@mapNotNull null
+            val info = knownPending[key] ?: return@mapNotNull null
             NearbyJoinerUi(
-                address = s.address, code = code,
+                address = s.address, code = s.code, codeHash = s.codeHash,
                 displayName = s.name ?: info.displayName ?: "Someone nearby",
                 bandLabel = s.band.label, isWeak = s.band.isWeak, rssi = s.rssi,
                 approvalError = previousErrors[s.address],
@@ -454,9 +461,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(nearbyJoiners = matched) }
     }
 
-    private fun rememberPending(code: String, info: win.tinyweb.wire.PendingInfo) {
+    private fun rememberPending(key: String, info: win.tinyweb.wire.PendingInfo) {
         android.util.Log.i(BLE_LOG_TAG, "join flow: remembering pending joiner name=${info.displayName} status=${info.status} inviteIdPrefix=${info.inviteId?.take(8)} expiresAt=${info.expiresAt} (code kept off the log)")
-        knownPending[code] = info
+        knownPending[key] = info
         refreshNearby()
     }
 
@@ -518,12 +525,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private suspend fun presenceApproveAttempt(approver: Identity, nearby: NearbyJoinerUi) {
         val c = client()
         android.util.Log.i(BLE_LOG_TAG, "join flow: approve attempt fetching pending info from the family box address=${nearby.address} name=${nearby.displayName}")
-        val info = withContext(Dispatchers.IO) { c.enrollPending(approver, nearby.code) }
+        val info = if (nearby.isHashIdentified) {
+            knownPending[nearby.pendingKey()] ?: error("This join request is no longer open. Ask them to try again.")
+        } else {
+            withContext(Dispatchers.IO) { c.enrollPending(approver, nearby.code!!) }
+        }
         android.util.Log.i(BLE_LOG_TAG, "join flow: approve pending info result address=${nearby.address} status=${info.status} name=${info.displayName} inviteIdPrefix=${info.inviteId?.take(8)} expiresAt=${info.expiresAt} hasCertHash=${info.certHashHex != null} (member/device pubkeys kept off the log)")
         check(info.status == "pending") { "This join request is no longer open. Ask them to try again." }
         val certHash = info.certHashHex ?: error("The family box sent an incomplete join request. Ask them to try again.")
         android.util.Log.i(BLE_LOG_TAG, "join flow: presence challenge fetch started address=${nearby.address}, asking the family box for a fresh challenge nonce now")
-        val (nonceHex, challengeExpiresAt) = withContext(Dispatchers.IO) { c.presenceChallenge(approver, nearby.code) }
+        val (nonceHex, challengeExpiresAt) = withContext(Dispatchers.IO) { c.presenceChallenge(approver, nearby.code, nearby.codeHash) }
         android.util.Log.i(BLE_LOG_TAG, "join flow: presence challenge fetch succeeded address=${nearby.address} noncePrefix=${nonceHex.take(16)}... nonceBytes=${nonceHex.length / 2} expiresAt=$challengeExpiresAt")
         val nonce = Hex.decode(nonceHex)
         require(nonce.size == Presence.NONCE_SIZE) { "The family box sent a short presence challenge. Try again." }
@@ -531,20 +542,21 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val challengeValue = Presence.challengeWriteValue(nonce, approver.devicePubkey)
             ?: error("This phone could not start the in-person check. Try again.")
         android.util.Log.i(BLE_LOG_TAG, "join flow: running BLE presence exchange address=${nearby.address} challengeBytes=${challengeValue.size} challengePrefix=${Hex.encode(challengeValue.copyOf(minOf(8, challengeValue.size)))}...")
-        val exchange = bleScanner.runExchange(nearby.address, challengeValue, Presence.serviceDataForCode(nearby.code))
+        val expectedToken = win.tinyweb.wire.WatchedEnrollment(nearby.code, codeHash = nearby.codeHash).expectedIdentityToken()
+        val exchange = bleScanner.runExchange(nearby.address, challengeValue, expectedToken)
         android.util.Log.i(BLE_LOG_TAG, "join flow: BLE presence exchange succeeded address=${nearby.address} joinerName=${exchange.joinerName} signaturePrefix=${Hex.encode(exchange.signature.copyOf(minOf(8, exchange.signature.size)))}... signatureBytes=${exchange.signature.size}")
         if (exchange.joinerName != null) {
             sightings = sightings.map { if (it.address == nearby.address) it.copy(name = exchange.joinerName) else it }
         }
         android.util.Log.i(BLE_LOG_TAG, "join flow: approve submission started address=${nearby.address} name=${info.displayName ?: nearby.displayName} noncePrefix=${nonceHex.take(16)}... signaturePrefix=${Hex.encode(exchange.signature.copyOf(minOf(8, exchange.signature.size)))}..., sending approve to the family box now")
         val approveResult = withContext(Dispatchers.IO) {
-            c.enrollApprove(approver, nearby.code, info.memberHex ?: "", info.deviceHex ?: "", certHash, nonceHex, Hex.encode(exchange.signature))
+            c.enrollApprove(approver, nearby.code, nearby.codeHash, info.memberHex ?: "", info.deviceHex ?: "", certHash, nonceHex, Hex.encode(exchange.signature))
         }
         android.util.Log.i(BLE_LOG_TAG, "join flow: approve submission succeeded address=${nearby.address} name=${info.displayName ?: nearby.displayName} result=$approveResult")
         android.util.Log.i(BLE_LOG_TAG, "join flow: approve done, removing this joiner from the watched pending list address=${nearby.address} remainingKnownPending=${knownPending.size - 1}")
-        knownPending.remove(nearby.code)
+        knownPending.remove(nearby.pendingKey())
         bleScanner.setWatchedEnrollments(
-            knownPending.map { (code, info) -> win.tinyweb.wire.WatchedEnrollment(code, info.inviteId) },
+            knownPending.values.mapNotNull { info -> info.watchedEnrollment() },
             _state.value.parentInviteId,
         )
         refreshNearby()

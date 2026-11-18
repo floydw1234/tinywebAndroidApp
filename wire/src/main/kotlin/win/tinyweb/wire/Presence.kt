@@ -32,6 +32,21 @@ object Presence {
 
     fun serviceDataForCode(pairingCode: String): ByteArray = serviceData(enrollmentId(pairingCode))
 
+    /**
+     * Identity token for a hash-identified pending: the pending's
+     * code_hash is the enrollment id itself, so the token is
+     * [serviceData] of those bytes. This equals [serviceDataForCode]
+     * for the raw code that hashes to [codeHashHex].
+     */
+    fun serviceDataForCodeHash(codeHashHex: String): ByteArray {
+        val hash = Hex.decode(codeHashHex.trim().lowercase())
+        require(hash.size == 32) { "code_hash must be 32 bytes (64 hex chars)" }
+        return serviceData(hash)
+    }
+
+    /** Token for [watched], from its code_hash when hash-identified, else its raw code. Null when it carries neither. */
+    fun expectedIdentityToken(watched: WatchedEnrollment): ByteArray? = watched.expectedIdentityToken()
+
     /** Parsed IDENTITY characteristic value: the token and the display name after it. */
     data class IdentityValue(val token: ByteArray, val displayName: String) {
         override fun equals(other: Any?): Boolean =
@@ -86,7 +101,7 @@ object Presence {
         val parsed = parseIdentity(identityValue) ?: return null
         return watched.firstOrNull { entry ->
             (inviteId == null || entry.inviteId?.equals(inviteId, ignoreCase = true) == true) &&
-                serviceDataForCode(entry.code).contentEquals(parsed.token)
+                entry.expectedIdentityToken()?.contentEquals(parsed.token) == true
         }
     }
 
@@ -380,8 +395,45 @@ class JoinerPresenceMachine {
     fun onFail() { state = JoinerPresenceState.FAILED }
 }
 
-/** A pending enrollment the parent is watching for, with the invite it carries when it has one. */
-data class WatchedEnrollment(val code: String, val inviteId: String? = null)
+/**
+ * A pending enrollment the parent is watching for, with the invite it
+ * carries when it has one. Identified by its raw pairing [code] or,
+ * when the pending list carried no raw code, by its [codeHash] (the
+ * hex of the pairing code hash, 64 lowercase hex chars).
+ */
+data class WatchedEnrollment(
+    val code: String? = null,
+    val inviteId: String? = null,
+    val codeHash: String? = null,
+) {
+    /** True when this pending is identified by its code hash alone (no raw code). */
+    val isHashIdentified: Boolean
+        get() = code.isNullOrBlank() && !codeHash.isNullOrBlank()
+
+    /** Map key for this pending: the raw code when it has one, else its code hash. */
+    fun pendingKey(): String? =
+        code?.takeIf { it.isNotBlank() } ?: codeHash?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
+
+    /**
+     * Expected Bluetooth identity token: from the code hash (via
+     * [Presence.serviceDataForCodeHash]) when hash-identified, else
+     * from the raw code. Null when neither is carried.
+     */
+    fun expectedIdentityToken(): ByteArray? = when {
+        isHashIdentified -> try {
+            Presence.serviceDataForCodeHash(codeHash!!)
+        } catch (e: Exception) {
+            null
+        }
+        !code.isNullOrBlank() -> Presence.serviceDataForCode(code)
+        !codeHash.isNullOrBlank() -> try {
+            Presence.serviceDataForCodeHash(codeHash)
+        } catch (e: Exception) {
+            null
+        }
+        else -> null
+    }
+}
 
 /** Parent GATT exchange steps, in order. */
 enum class ParentExchangeStep { IDLE, CONNECTING, DISCOVERING, READING_IDENTITY, WRITING_CHALLENGE, READING_RESPONSE, DONE, FAILED }

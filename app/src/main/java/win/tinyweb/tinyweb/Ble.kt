@@ -126,11 +126,15 @@ data class BleSighting(
     val rssi: Int,
     var name: String? = null,
     var code: String? = null,
+    var codeHash: String? = null,
 ) {
     val band: RssiBand get() = RssiBand.of(rssi)
 
+    /** Map key for the matched pending: the raw code when it has one, else its code hash. */
+    fun pendingKey(): String? = code?.takeIf { it.isNotBlank() } ?: codeHash?.takeIf { it.isNotBlank() }
+
     override fun equals(other: Any?): Boolean =
-        other is BleSighting && address == other.address && rssi == other.rssi && name == other.name && code == other.code
+        other is BleSighting && address == other.address && rssi == other.rssi && name == other.name && code == other.code && codeHash == other.codeHash
 
     override fun hashCode(): Int = address.hashCode()
 }
@@ -571,7 +575,7 @@ class PresenceScanner(private val context: Context) {
             val known = identified[address]
             if (known != null) {
                 Log.i(BLE_LOG_TAG, "parent scan result is already identified: address=$address rssi=${result.rssi} name=${known.name} code=${known.code}, updating signal strength")
-                identified[address] = BleSighting(address, result.rssi, known.name, known.code)
+                identified[address] = BleSighting(address, result.rssi, known.name, known.code, known.codeHash)
                 emitSightings()
             } else {
                 Log.i(BLE_LOG_TAG, "parent scan result is new: queueing GATT identification for address=$address rssi=${result.rssi}")
@@ -755,10 +759,10 @@ class PresenceScanner(private val context: Context) {
                     finishIdentify(address, reason = "identity mismatch tokenHex=$tokenHex"); return
                 }
                 val name = parsed?.displayName?.trim()?.takeIf { it.isNotEmpty() }
-                Log.i(BLE_LOG_TAG, "parent identify match outcome: MATCH address=$address tokenHex=$tokenHex code=${match.code} name=$name")
-                identified[address] = BleSighting(address, discoveredRssi[address] ?: 0, name, match.code)
+                Log.i(BLE_LOG_TAG, "parent identify match outcome: MATCH address=$address tokenHex=$tokenHex code=${match.code} codeHash=${match.codeHash} name=$name")
+                identified[address] = BleSighting(address, discoveredRssi[address] ?: 0, name, match.code, match.codeHash)
                 emitSightings()
-                finishIdentify(address, reason = "identity matched code=${match.code}")
+                finishIdentify(address, reason = "identity matched code=${match.code} codeHash=${match.codeHash}")
             }
         }
 
@@ -922,7 +926,7 @@ class PresenceScanner(private val context: Context) {
                                 Log.i(BLE_LOG_TAG, "parent exchange match outcome: MATCH address=$address tokenHex=$tokenHex name=${machine.joinerName}")
                                 val known = identified[address]
                                 if (known != null) {
-                                    identified[address] = BleSighting(address, known.rssi, machine.joinerName ?: known.name, known.code)
+                                    identified[address] = BleSighting(address, known.rssi, machine.joinerName ?: known.name, known.code, known.codeHash)
                                     emitSightings()
                                 }
                                 writeChallenge()

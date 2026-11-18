@@ -117,6 +117,33 @@ class PresenceTest {
         assertEquals(code, Presence.matchIdentity(identity, watched, inviteId)?.code)
     }
 
+    // SHA256("0123456789abcdef0123456789abcdef"), the fixed code_hash vector.
+    private val codeHashHex = "3eb1bd439947eb762998e566ccc2e099c791118b2f40579cc4f7da2b5061b7f9"
+
+    @Test
+    fun tokenFromCodeHashEqualsTokenFromRawCodeFixedVector() {
+        // Token derived from the code hash equals the token derived from the same raw code.
+        assertEquals("ed11014c1d5b43f1", Hex.encode(Presence.serviceDataForCodeHash(codeHashHex)))
+        assertArrayEquals(Presence.serviceDataForCode(code), Presence.serviceDataForCodeHash(codeHashHex))
+        assertArrayEquals(Presence.serviceDataForCode(code), WatchedEnrollment(code = null, codeHash = codeHashHex).expectedIdentityToken())
+        assertArrayEquals(Presence.serviceDataForCode(code), Presence.expectedIdentityToken(WatchedEnrollment(code = null, codeHash = codeHashHex))!!)
+    }
+
+    @Test
+    fun hashIdentifiedWatchedEnrollmentMatchesIdentityBuiltFromRawCode() {
+        val inviteId = "0123456789abcdef0123456789abcdef"
+        val watched = listOf(WatchedEnrollment(code = null, inviteId = inviteId, codeHash = codeHashHex))
+        assertTrue(watched[0].isHashIdentified)
+        assertEquals(codeHashHex, watched[0].pendingKey())
+        // The joiner builds its identity from the raw code; the parent watching by hash must match it.
+        val identity = Presence.identityValueForCode(code, "Kid")
+        val match = Presence.matchIdentity(identity, watched, inviteId)
+        assertEquals(codeHashHex, match?.codeHash)
+        assertNull(match?.code)
+        // Invite filter still applies to hash-identified pendings.
+        assertNull(Presence.matchIdentity(identity, watched, "ffffffffffffffffffffffffffffffff"))
+    }
+
     @Test
     fun challengeWriteRoundTripsAndRejectsBadLengths() {
         val nonce = Hex.decode(nonceHex); val parent = Hex.decode(parentHex)
