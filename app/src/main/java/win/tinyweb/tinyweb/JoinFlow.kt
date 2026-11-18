@@ -26,6 +26,7 @@ fun UiState.afterAbandonJoin(): UiState {
         bleJoinerMessage = null,
         entryRoute = null,
         scannedJoinInvite = null,
+        scannedInviteId = null,
         scanMessage = null,
     )
     return if (enrolledIndex >= 0) {

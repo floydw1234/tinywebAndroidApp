@@ -23,6 +23,8 @@ data class PendingInfo(
     val deviceHex: String?,
     val certHashHex: String?,
     val expiresAt: Long?,
+    val code: String? = null,
+    val inviteId: String? = null,
 )
 
 data class FetchedEnvelope(val contentType: Int, val timestamp: Long, val envelope: Envelope)
@@ -182,6 +184,44 @@ class NodeClient(var baseUrl: String, val apiKey: String = "") {
             return out
         }
 
+        fun jsonEscapeValue(s: String): String = s
+            .replace("\\", "\\\\").replace("\"", "\\\"")
+            .replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")
+
+        /** POST /enroll/begin body. invite_id rides only when the joiner scanned an invite. */
+        fun enrollBeginBody(
+            memberHex: String, deviceHex: String, displayName: String, certHex: String,
+            inviteCode: String?, inviteId: String?,
+        ): String = buildString {
+            append("{")
+            append("\"member_pubkey\":\"$memberHex\",")
+            append("\"device_pubkey\":\"$deviceHex\",")
+            append("\"display_name\":\"${jsonEscapeValue(displayName)}\",")
+            append("\"device_cert\":\"$certHex\"")
+            if (!inviteCode.isNullOrBlank()) append(",\"invite_code\":\"${jsonEscapeValue(inviteCode.trim())}\"")
+            if (!inviteId.isNullOrBlank()) append(",\"invite_id\":\"${jsonEscapeValue(inviteId.trim())}\"")
+            append("}")
+        }
+
+        /** One /enroll/pending entry (single lookup or one row of the list). */
+        fun parsePendingInfo(json: String): PendingInfo = PendingInfo(
+            status = extractJsonString(json, "status") ?: "unknown",
+            displayName = extractJsonString(json, "display_name"),
+            deviceLabel = extractJsonString(json, "device_label"),
+            memberHex = extractJsonString(json, "member_pubkey"),
+            deviceHex = extractJsonString(json, "device_pubkey"),
+            certHashHex = extractJsonString(json, "cert_hash"),
+            expiresAt = extractJsonLong(json, "expires_at"),
+            code = extractJsonString(json, "code"),
+            inviteId = extractJsonString(json, "invite_id"),
+        )
+
+        /** All entries of a /enroll/pending list response ("pending", falling back to "entries"). */
+        fun parsePendingList(json: String): List<PendingInfo> {
+            val objects = extractJsonObjects(json, "pending").ifEmpty { extractJsonObjects(json, "entries") }
+            return objects.map { parsePendingInfo(it) }
+        }
+
         fun extractJsonStringArray(json: String, key: String): List<String> {
             val needle = "\"$key\""
             val idx = json.indexOf(needle)
@@ -224,17 +264,12 @@ class NodeClient(var baseUrl: String, val apiKey: String = "") {
         return String(bytes, Charsets.UTF_8)
     }
 
-    fun enrollBegin(identity: Identity, inviteCode: String? = null): BeginResult {
+    fun enrollBegin(identity: Identity, inviteCode: String? = null, inviteId: String? = null): BeginResult {
         val cert = identity.deviceCertificate(System.currentTimeMillis() / 1000)
-        val body = buildString {
-            append("{")
-            append("\"member_pubkey\":\"${identity.memberHex()}\",")
-            append("\"device_pubkey\":\"${identity.deviceHex()}\",")
-            append("\"display_name\":\"${jsonEscape(identity.displayName)}\",")
-            append("\"device_cert\":\"${Hex.encode(cert.serialize())}\"")
-            if (!inviteCode.isNullOrBlank()) append(",\"invite_code\":\"${jsonEscape(inviteCode.trim())}\"")
-            append("}")
-        }
+        val body = enrollBeginBody(
+            identity.memberHex(), identity.deviceHex(), identity.displayName,
+            Hex.encode(cert.serialize()), inviteCode, inviteId,
+        )
         val (code, bytes) = openConnection(
             "POST", "/enroll/begin", "", null,
             body.toByteArray(Charsets.UTF_8), "application/json",
@@ -263,16 +298,14 @@ class NodeClient(var baseUrl: String, val apiKey: String = "") {
         val q = "code=${URLEncoder.encode(code, "UTF-8")}"
         val (http, bytes) = openConnection("GET", "/enroll/pending", q, approver, null, null)
         check(http == 200) { "enroll pending failed: ${errorMessage(bytes, http)}" }
-        val text = String(bytes, Charsets.UTF_8)
-        return PendingInfo(
-            status = extractJsonString(text, "status") ?: "unknown",
-            displayName = extractJsonString(text, "display_name"),
-            deviceLabel = extractJsonString(text, "device_label"),
-            memberHex = extractJsonString(text, "member_pubkey"),
-            deviceHex = extractJsonString(text, "device_pubkey"),
-            certHashHex = extractJsonString(text, "cert_hash"),
-            expiresAt = extractJsonLong(text, "expires_at"),
-        )
+        return parsePendingInfo(String(bytes, Charsets.UTF_8))
+    }
+
+    /** GET /enroll/pending with no code: every pending enrollment, invite_id included when present. */
+    fun enrollPendingList(approver: Identity): List<PendingInfo> {
+        val (http, bytes) = openConnection("GET", "/enroll/pending", "", approver, null, null)
+        check(http == 200) { "enroll pending list failed: ${errorMessage(bytes, http)}" }
+        return parsePendingList(String(bytes, Charsets.UTF_8))
     }
 
     fun presenceChallenge(approver: Identity, code: String): Pair<String, Long> {

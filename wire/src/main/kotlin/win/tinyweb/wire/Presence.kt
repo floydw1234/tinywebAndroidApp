@@ -113,6 +113,7 @@ enum class PresenceBluetoothState {
 sealed class EntryRoute {
     data class Setup(val nodeUrl: String) : EntryRoute()
     data class Join(val nodeUrl: String, val inviteCode: String) : EntryRoute()
+    data class Invite(val nodeUrl: String, val inviteId: String) : EntryRoute()
 }
 
 enum class EntryCodeError(val plainMessage: String) {
@@ -120,16 +121,22 @@ enum class EntryCodeError(val plainMessage: String) {
     NOT_OUR_CODE("That code is not for this app. Try scanning the code again."),
     MISSING_NODE("That code does not say where your family box is. Ask for a fresh code and try again."),
     BAD_NODE("That code does not say where your family box is. Ask for a fresh code and try again."),
-    MISSING_INVITE_CODE("That code is missing its join code. Ask for a fresh code and try again.");
+    MISSING_INVITE_CODE("That code is missing its join code. Ask for a fresh code and try again."),
+    MISSING_INVITE_ID("That code is missing its invite. Ask the person letting you in for a fresh code and try again."),
+    BAD_INVITE_ID("That code is missing its invite. Ask the person letting you in for a fresh code and try again.");
 }
 
 class EntryCodeException(val error: EntryCodeError) : Exception(error.plainMessage)
 
 /**
  * Builds and reads `tinyweb://v1/...` entry strings.
- * Setup: tinyweb://v1/setup?node=<base-url>
- * Join:  tinyweb://v1/join?node=<base-url>&code=<invite-code>
+ * Setup:  tinyweb://v1/setup?node=<base-url>
+ * Join:   tinyweb://v1/join?node=<base-url>&code=<invite-code>
+ * Invite: tinyweb://v1/invite?node=<base-url>&inv=<invite-id-hex>
  * The node value is a full base URL, so it always rides URL-encoded.
+ * An invite id is 16 random bytes as 32 lowercase hex chars; it only
+ * identifies which pending enrollment belongs to which person — the
+ * Bluetooth presence proof and the parent's tap still do the letting in.
  */
 object EntryCode {
     fun setupString(nodeBase: String): String =
@@ -137,6 +144,19 @@ object EntryCode {
 
     fun joinString(nodeBase: String, inviteCode: String): String =
         "tinyweb://v1/join?node=${encode(nodeBase)}&code=${encode(inviteCode)}"
+
+    fun inviteString(nodeBase: String, inviteId: String): String =
+        "tinyweb://v1/invite?node=${encode(nodeBase)}&inv=${encode(inviteId)}"
+
+    /** Fresh invite id: 16 random bytes, hex (32 lowercase chars). */
+    fun newInviteId(): String {
+        val bytes = ByteArray(16)
+        java.security.SecureRandom().nextBytes(bytes)
+        return Hex.encode(bytes)
+    }
+
+    fun isValidInviteId(value: String): Boolean =
+        value.length == 32 && value.all { it in '0'..'9' || it in 'a'..'f' }
 
     private fun encode(value: String): String =
         URLEncoder.encode(value, "UTF-8").replace("+", "%20")
@@ -159,7 +179,8 @@ object EntryCode {
         val path = if (qIdx < 0) pathAndQuery else pathAndQuery.substring(0, qIdx)
         val isSetup = path == "/setup"
         val isJoin = path == "/join"
-        if (!isSetup && !isJoin) throw EntryCodeException(EntryCodeError.NOT_OUR_CODE)
+        val isInvite = path == "/invite"
+        if (!isSetup && !isJoin && !isInvite) throw EntryCodeException(EntryCodeError.NOT_OUR_CODE)
         val query = if (qIdx < 0) "" else pathAndQuery.substring(qIdx + 1)
         val items = mutableMapOf<String, String>()
         if (query.isNotEmpty()) {
@@ -175,6 +196,12 @@ object EntryCode {
             ?: throw EntryCodeException(EntryCodeError.MISSING_NODE)
         if (!isValidNodeUrl(nodeText)) throw EntryCodeException(EntryCodeError.BAD_NODE)
         if (isSetup) return EntryRoute.Setup(nodeText)
+        if (isInvite) {
+            val inv = items["inv"]?.takeIf { it.isNotEmpty() }
+                ?: throw EntryCodeException(EntryCodeError.MISSING_INVITE_ID)
+            if (!isValidInviteId(inv)) throw EntryCodeException(EntryCodeError.BAD_INVITE_ID)
+            return EntryRoute.Invite(nodeText, inv)
+        }
         val code = items["code"]?.takeIf { it.isNotEmpty() }
             ?: throw EntryCodeException(EntryCodeError.MISSING_INVITE_CODE)
         return EntryRoute.Join(nodeText, code)

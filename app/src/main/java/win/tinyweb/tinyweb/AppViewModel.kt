@@ -22,7 +22,6 @@ import win.tinyweb.wire.Records
 import win.tinyweb.wire.EntryCode
 import win.tinyweb.wire.EntryCodeException
 import win.tinyweb.wire.EntryRoute
-import win.tinyweb.wire.JoinPayload
 import win.tinyweb.wire.Presence
 import win.tinyweb.wire.PresenceBluetoothState
 import win.tinyweb.wire.PresenceFailure
@@ -44,7 +43,7 @@ data class ChatLine(
     val replyToId: String? = null, val replyPreview: String? = null,
 )
 
-enum class Screen { FIRST_RUN, PENDING, HOUSE, LIVING_ROOM, KITCHEN, BEDROOM, CHAT, SETTINGS, ADD_FAMILY, SCAN_ENTRY, SCAN_JOINER, FAMILY_MAP, WATCH_PLAYER, TV_PLAYER }
+enum class Screen { FIRST_RUN, PENDING, HOUSE, LIVING_ROOM, KITCHEN, BEDROOM, CHAT, SETTINGS, ADD_FAMILY, SCAN_ENTRY, FAMILY_MAP, WATCH_PLAYER, TV_PLAYER }
 
 /** A missed call left at the top of that person's bedroom (in memory; nothing about calls is stored). */
 data class MissedCallNote(val memberHex: String, val atSeconds: Long, val isVideo: Boolean)
@@ -77,10 +76,11 @@ data class UiState(
     // K3: first-run entry + Bluetooth presence.
     val entryRoute: EntryRoute? = null, val scanMessage: String? = null,
     val setupFresh: Boolean? = null, val scannedJoinInvite: String? = null,
+    val scannedInviteId: String? = null,
     val bleJoinerMessage: String? = null, val bleParentMessage: String? = null,
     val nearbyJoiners: List<NearbyJoinerUi> = emptyList(),
     val isPresenceApproving: Boolean = false, val joinApprovalStatus: String? = null,
-    val scannedJoinerName: String? = null,
+    val parentInviteId: String? = null, val expectedJoinerName: String? = null,
     // K4: current locations (only members currently sharing), place names, map focus.
     val locations: List<NodeClient.LocationRow> = emptyList(),
     val placeNames: Map<String, String> = emptyMap(),
@@ -181,16 +181,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         groupSessions = GroupSessions(fam.identity); persist(); loadHouseInternal()
     }
 
-    fun beginJoin(name: String) = beginJoin(name, _state.value.scannedJoinInvite)
+    fun beginJoin(name: String) = beginJoin(name, _state.value.scannedJoinInvite, _state.value.scannedInviteId)
 
-    fun beginJoin(name: String, inviteCode: String?) = run {
+    fun beginJoin(name: String, inviteCode: String?, inviteId: String?) = run {
         val trimmed = name.trim(); require(trimmed.isNotEmpty()) { "Enter your name first." }
         val nodeUrl = _state.value.nodeUrl; val id = Identity.generate(trimmed); val c = NodeClient(nodeUrl, BuildConfig.TW_DEV_KEY)
-        val result = c.enrollBegin(id, inviteCode)
+        val result = c.enrollBegin(id, inviteCode, inviteId)
         val fam = Family(id.copy(enrolled = false, nodeBaseUrl = nodeUrl), null, pairingCode = result.code, pairingCertHex = result.certHex)
         fam.lastEntered["__init__"] = System.currentTimeMillis() / 1000
         val fams = _state.value.families + fam
-        _state.update { it.copy(families = fams, activeFamily = fams.lastIndex, screen = Screen.PENDING, pairingCode = result.code, enrollmentStatus = "pending", notice = "Keep this screen open. A parent nearby will let you in.", scannedJoinInvite = null, entryRoute = null) }
+        _state.update { it.copy(families = fams, activeFamily = fams.lastIndex, screen = Screen.PENDING, pairingCode = result.code, enrollmentStatus = "pending", notice = "Keep this screen open. A parent nearby will let you in.", scannedJoinInvite = null, scannedInviteId = null, entryRoute = null) }
         groupSessions = null; persist(); startPolling()
     }
 
@@ -248,11 +248,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     // ---- K3: scanned entry (setup / join), no typed codes ----
 
     fun openEntryScanner() = _state.update { it.copy(screen = Screen.SCAN_ENTRY, scanMessage = null) }
-    fun openJoinerScanner() = _state.update { it.copy(screen = Screen.SCAN_JOINER, scanMessage = null) }
     fun closeScanner() = _state.update {
         it.copy(screen = if (it.identity?.enrolled == true) Screen.SETTINGS else if (it.families.isEmpty() || it.identity == null) Screen.FIRST_RUN else if (it.identity?.enrolled == true) Screen.HOUSE else Screen.PENDING)
     }
-    fun clearEntryRoute() = _state.update { it.copy(entryRoute = null, scanMessage = null, setupFresh = null, scannedJoinInvite = null) }
+    fun clearEntryRoute() = _state.update { it.copy(entryRoute = null, scanMessage = null, setupFresh = null, scannedJoinInvite = null, scannedInviteId = null) }
 
     fun handleScannedEntryCode(raw: String) {
         val route = try { EntryCode.parse(raw) } catch (e: EntryCodeException) {
@@ -270,7 +269,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
             is EntryRoute.Join -> {
-                _state.update { it.copy(nodeUrl = route.nodeUrl, entryRoute = route, scannedJoinInvite = route.inviteCode, scanMessage = null, setupFresh = null, screen = Screen.FIRST_RUN, notice = "Nearly there — we just need your name.") }
+                _state.update { it.copy(nodeUrl = route.nodeUrl, entryRoute = route, scannedJoinInvite = route.inviteCode, scannedInviteId = null, scanMessage = null, setupFresh = null, screen = Screen.FIRST_RUN, notice = "Nearly there — we just need your name.") }
+            }
+            is EntryRoute.Invite -> {
+                _state.update { it.copy(nodeUrl = route.nodeUrl, entryRoute = route, scannedInviteId = route.inviteId, scannedJoinInvite = null, scanMessage = null, setupFresh = null, screen = Screen.FIRST_RUN, notice = "Nearly there — we just need your name.") }
             }
         }
     }
@@ -280,17 +282,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun submitScannedEntry(name: String) {
         when (val route = _state.value.entryRoute) {
             is EntryRoute.Setup -> setupFounder(name)
-            is EntryRoute.Join -> beginJoin(name, route.inviteCode)
+            is EntryRoute.Join -> beginJoin(name, route.inviteCode, null)
+            is EntryRoute.Invite -> beginJoin(name, null, route.inviteId)
             null -> beginJoin(name)
         }
     }
 
-    /** QR the joiner shows a parent: join payload JSON, exactly as iOS builds it. */
-    fun joinPayloadString(): String? {
-        val id = identity() ?: return null
-        val code = _state.value.pairingCode ?: family()?.pairingCode ?: return null
-        val certHex = family()?.pairingCertHex ?: return null
-        return JoinPayload(code, id.displayName, id.deviceLabel, id.memberHex(), id.deviceHex(), certHex).encodedString()
+    /** QR the parent shows a joining person: the invite payload for the invite now on screen. */
+    fun parentInvitePayload(): String? {
+        val invite = _state.value.parentInviteId ?: return null
+        val node = identity()?.nodeBaseUrl?.ifEmpty { _state.value.nodeUrl } ?: _state.value.nodeUrl
+        return EntryCode.inviteString(node, invite)
     }
 
     // ---- K3: joiner BLE advertising ----
@@ -313,6 +315,45 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun stopJoinerPresence() { try { bleAdvertiser.stop() } catch (e: Exception) { } }
 
     // ---- K3: parent BLE scanning + presence approval ----
+
+    private var invitePollJob: kotlinx.coroutines.Job? = null
+
+    /** "Let someone in" opened: mint a fresh invite and watch for its enrollment. Leaving discards it. */
+    fun openParentInvite() {
+        _state.update { it.copy(parentInviteId = EntryCode.newInviteId(), expectedJoinerName = null, joinApprovalStatus = null) }
+        startInvitePolling()
+    }
+
+    fun closeParentInvite() {
+        invitePollJob?.cancel(); invitePollJob = null
+        stopParentPresence()
+        _state.update { it.copy(parentInviteId = null, expectedJoinerName = null) }
+    }
+
+    private fun startInvitePolling() {
+        invitePollJob?.cancel()
+        invitePollJob = viewModelScope.launch {
+            while (true) {
+                try { refreshParentInvitePending() } catch (e: Exception) { /* next tick retries */ }
+                kotlinx.coroutines.delay(2000)
+            }
+        }
+    }
+
+    /** Key the pending list on the invite now shown: remember matches so BLE sightings can find them. */
+    private suspend fun refreshParentInvitePending() {
+        val invite = _state.value.parentInviteId ?: return
+        val approver = identity() ?: return
+        val entries = withContext(Dispatchers.IO) { client().enrollPendingList(approver) }
+        val matched = entries.filter { it.status == "pending" && it.inviteId?.equals(invite, ignoreCase = true) == true }
+        for (entry in matched) {
+            val code = entry.code ?: continue
+            rememberPending(code, entry)
+        }
+        matched.firstOrNull()?.displayName?.let { name ->
+            _state.update { it.copy(expectedJoinerName = name) }
+        }
+    }
 
     fun startParentPresence() {
         bleScanner.onState = { state, detail ->
@@ -344,36 +385,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         knownPending[code] = info
         knownPendingCodes[Hex.encode(Presence.serviceDataForCode(code))] = code
         refreshNearby()
-    }
-
-    fun handleScannedJoinerCode(raw: String) {
-        val code = try {
-            val trimmed = raw.trim()
-            if (trimmed.startsWith("{")) JoinPayload.decoded(trimmed).code else EntryCode.parse(trimmed).let { route ->
-                when (route) { is EntryRoute.Join -> route.inviteCode; is EntryRoute.Setup -> throw IllegalArgumentException("That is a setup code, not a join code. Ask them to show their waiting screen code.") }
-            }
-        } catch (e: Exception) {
-            val payloadCode = try { JoinPayload.decoded(raw.trim()).code } catch (e2: Exception) { null }
-            if (payloadCode == null) {
-                _state.update { it.copy(screen = Screen.SETTINGS, error = e.message ?: "That code could not be read. Ask them to show it again and hold it steady.") }
-                return
-            } else payloadCode
-        }
-        _state.update { it.copy(screen = Screen.SETTINGS) }
-        val approver = identity()
-        if (approver == null) { _state.update { it.copy(error = "You need to finish joining before you can let someone else in.") }; return }
-        run {
-            val info = client().enrollPending(approver, code)
-            when (info.status) {
-                "pending" -> {
-                    rememberPending(code, info)
-                    _state.update { it.copy(scannedJoinerName = info.displayName, notice = "${info.displayName ?: "They"} is asking to join. When they appear nearby below, tap their name to let them in.") }
-                }
-                "approved" -> _state.update { it.copy(error = "They have already joined — nothing left to approve.") }
-                "expired" -> _state.update { it.copy(error = "This join request has expired. Ask them to try again.") }
-                else -> _state.update { it.copy(error = "We could not find that join request. Ask them to try again.") }
-            }
-        }
     }
 
     fun approveNearby(address: String) {
@@ -422,7 +433,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
         knownPending.remove(nearby.code); knownPendingCodes.remove(Hex.encode(Presence.serviceDataForCode(nearby.code)))
         refreshNearby()
-        _state.update { it.copy(joinApprovalStatus = "${info.displayName ?: nearby.displayName} can now open the app on their phone.", scannedJoinerName = null) }
+        _state.update { it.copy(joinApprovalStatus = "${info.displayName ?: nearby.displayName} can now open the app on their phone.", expectedJoinerName = null) }
         loadHouseInternal()
     }
 

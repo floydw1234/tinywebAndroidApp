@@ -103,8 +103,7 @@ fun TinyWebApp(vm: AppViewModel = viewModel()) {
             Screen.BEDROOM -> BedroomScreen(vm, s)
             Screen.CHAT -> ChatScreen(vm, s)
             Screen.SETTINGS -> SettingsScreen(vm, s)
-            Screen.SCAN_ENTRY -> ScannerScreen(vm, joiner = false)
-            Screen.SCAN_JOINER -> ScannerScreen(vm, joiner = true)
+            Screen.SCAN_ENTRY -> ScannerScreen(vm)
             Screen.FAMILY_MAP -> FamilyMapScreen(vm, s)
             Screen.WATCH_PLAYER -> WatchPlayerScreen(vm, s)
             Screen.TV_PLAYER -> TvPlayerScreen(vm, s)
@@ -217,7 +216,7 @@ private fun CallOverlay(vm: AppViewModel, s: UiState) {
 }
 
 @Composable
-private fun ScannerScreen(vm: AppViewModel, joiner: Boolean) {
+private fun ScannerScreen(vm: AppViewModel) {
     val context = androidx.compose.ui.platform.LocalContext.current
     var cameraGranted by remember {
         mutableStateOf(androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.CAMERA) == android.content.pm.PackageManager.PERMISSION_GRANTED)
@@ -229,14 +228,14 @@ private fun ScannerScreen(vm: AppViewModel, joiner: Boolean) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             TextButton(onClick = { vm.closeScanner() }) { Text("Cancel") }
-            Text(if (joiner) "Scan their code" else "Scan a code", style = MaterialTheme.typography.titleLarge)
+            Text("Scan a code", style = MaterialTheme.typography.titleLarge)
         }
         if (denied) {
             Text("TinyWeb needs the camera to scan codes. Open Settings, tap Apps, TinyWeb, Permissions, allow Camera, then try again.", color = MaterialTheme.colorScheme.error)
         }
         if (cameraGranted) {
             QrScannerView(
-                onCode = { value -> if (joiner) vm.handleScannedJoinerCode(value) else vm.handleScannedEntryCode(value) },
+                onCode = { value -> vm.handleScannedEntryCode(value) },
                 modifier = Modifier.fillMaxWidth().height(420.dp),
             )
         } else {
@@ -255,7 +254,7 @@ private fun FirstRunScreen(vm: AppViewModel, s: UiState) {
         androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
     ) { granted -> if (granted) vm.openEntryScanner() else cameraDenied = true }
     val scannedSetup = s.entryRoute is win.tinyweb.wire.EntryRoute.Setup
-    val scannedJoin = s.entryRoute is win.tinyweb.wire.EntryRoute.Join
+    val scannedJoin = s.entryRoute is win.tinyweb.wire.EntryRoute.Join || s.entryRoute is win.tinyweb.wire.EntryRoute.Invite
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text(if (s.screen == Screen.ADD_FAMILY) "Add another family" else if (scannedSetup) "Set up your family" else "Join your family", style = MaterialTheme.typography.titleLarge)
         Text("Family box: ${s.nodeUrl}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -308,13 +307,9 @@ private fun PendingScreen(vm: AppViewModel, s: UiState) {
             Text("Waiting for a parent nearby to approve you — keep this screen open.")
         }
         s.bleJoinerMessage?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-        val payload = remember(s.pairingCode, s.families.size) { vm.joinPayloadString() }
-        if (!dead && payload != null) {
-            QrCodeImage(payload, modifier = Modifier.fillMaxWidth())
-            Text("Show this to a parent", fontWeight = FontWeight.SemiBold)
-            Text("A parent scans this with their app to let you in. Keep this open — we will check now and then for you.")
-        } else if (!dead) {
-            Text("Ask to join again to refresh your request, then show the new code to a parent.")
+        if (!dead) {
+            Text("Waiting to be let in. Keep this screen open — a parent nearby will let you in, in person.")
+            Text("This phone is letting them know you are here, so stay close. We will check now and then for you.")
         }
         s.enrollmentStatus?.let { Text("Status: $it") }
         if (dead) {
@@ -898,14 +893,18 @@ private fun InviteSomeoneSection(vm: AppViewModel, s: UiState) {
         androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions()
     ) { vm.startParentPresence() }
     androidx.compose.runtime.DisposableEffect(Unit) {
+        vm.openParentInvite()
         if (BlePermissions.granted(context)) vm.startParentPresence() else bleLauncher.launch(BlePermissions.required())
-        onDispose { vm.stopParentPresence() }
+        onDispose { vm.closeParentInvite() }
     }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("Invite someone", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+        val invitePayload = remember(s.parentInviteId, s.nodeUrl, s.activeFamily) { vm.parentInvitePayload() }
+        Text("Ask the person joining to scan this code with TinyWeb on their phone, then enter their name. The code only says which family is yours — you still let them in yourself when they appear below.")
+        if (invitePayload != null) QrCodeImage(invitePayload, modifier = Modifier.fillMaxWidth())
         Text("When someone nearby wants to join, tap their name here to let them in. Their phone needs to stay on its waiting screen.")
         s.bleParentMessage?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-        s.scannedJoinerName?.let { Text("$it is asking to join. When they appear nearby below, tap their name to let them in.") }
+        s.expectedJoinerName?.let { Text("$it is asking to join. When they appear nearby below, tap their name to let them in.") }
         if (s.nearbyJoiners.isEmpty()) {
             Text("Looking for people nearby…", color = MaterialTheme.colorScheme.onSurfaceVariant)
         } else {
@@ -919,8 +918,6 @@ private fun InviteSomeoneSection(vm: AppViewModel, s: UiState) {
                 }
             }
         }
-        Text("or scan their code")
-        TextButton(onClick = { vm.openJoinerScanner() }, enabled = !s.isPresenceApproving, modifier = Modifier.fillMaxWidth()) { Text("Scan their code") }
         s.joinApprovalStatus?.let { Text(it, color = MaterialTheme.colorScheme.primary) }
     }
 }
