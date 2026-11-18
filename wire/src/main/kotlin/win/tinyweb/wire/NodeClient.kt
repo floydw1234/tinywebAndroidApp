@@ -31,7 +31,11 @@ data class FetchedEnvelope(val contentType: Int, val timestamp: Long, val envelo
  * Node HTTP client. Pure JVM (HttpURLConnection) so JVM tests and the
  * live-check harness use exactly the code the app ships.
  */
-class NodeClient(var baseUrl: String) {
+class NodeClient(var baseUrl: String, val apiKey: String = "") {
+
+    private fun applyApiKey(conn: HttpURLConnection) {
+        if (apiKey.isNotBlank()) conn.setRequestProperty("x-api-key", apiKey)
+    }
 
     private fun openConnection(
         method: String, path: String, query: String,
@@ -43,6 +47,7 @@ class NodeClient(var baseUrl: String) {
         conn.connectTimeout = 10_000
         conn.readTimeout = 15_000
         conn.doInput = true
+        applyApiKey(conn)
         if (identity != null) {
             val now = System.currentTimeMillis() / 1000
             val headers = identity.signedHeaders(method, path, query, now)
@@ -539,6 +544,7 @@ class NodeClient(var baseUrl: String) {
         conn.readTimeout = 120_000
         conn.doInput = true
         conn.doOutput = true
+        applyApiKey(conn)
         val now = System.currentTimeMillis() / 1000
         for ((k, v) in identity.signedHeaders("PUT", "/blobs/$blobIdHex", "", now)) conn.setRequestProperty(k, v)
         conn.setRequestProperty("Content-Type", "application/octet-stream")
@@ -575,6 +581,7 @@ class NodeClient(var baseUrl: String) {
         conn.requestMethod = "GET"
         conn.connectTimeout = 10_000
         conn.readTimeout = 15_000
+        applyApiKey(conn)
         conn.setRequestProperty("Range", rangeHeader)
         val code = conn.responseCode
         val bytes = try { (if (code in 200..299) conn.inputStream else conn.errorStream)?.readBytes() ?: ByteArray(0) } catch (e: Exception) { ByteArray(0) }

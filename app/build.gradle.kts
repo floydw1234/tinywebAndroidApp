@@ -4,6 +4,35 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+// Dev-bench API key, build-time only (mirrors the iPhone dev build's
+// Local.xcconfig). Read from the webui checkout's gitignored .env.local;
+// absent file/variable yields an empty key (no header on the wire).
+val twDevKey: String = run {
+    val envFile = File(System.getProperty("user.home"), "TinyWebC-wt-webui/webui/.env.local")
+    if (!envFile.isFile) {
+        ""
+    } else {
+        envFile.readLines().firstNotNullOfOrNull { raw ->
+            val line = raw.trim()
+            if (line.isEmpty() || line.startsWith("#") || !line.contains('=')) {
+                null
+            } else {
+                val key = line.substringBefore('=').trim()
+                if (key != "TW_DEV_KEY") {
+                    null
+                } else {
+                    line.substringAfter('=').trim()
+                        .removeSurrounding("\"")
+                        .removeSurrounding("'")
+                }
+            }
+        } ?: ""
+    }
+}
+
+fun String.asJavaStringLiteral(): String =
+    "\"" + replace("\\", "\\\\").replace("\"", "\\\"") + "\""
+
 android {
     namespace = "win.tinyweb.tinyweb"
     compileSdk = 36
@@ -14,6 +43,7 @@ android {
         targetSdk = 36
         versionCode = 1
         versionName = "0.1.0"
+        buildConfigField("String", "TW_DEV_KEY", twDevKey.asJavaStringLiteral())
     }
 
     buildTypes {
@@ -30,6 +60,7 @@ android {
         jvmTarget = "17"
     }
     buildFeatures {
+        buildConfig = true
         compose = true
     }
 }

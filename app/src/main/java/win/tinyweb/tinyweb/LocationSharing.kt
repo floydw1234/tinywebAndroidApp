@@ -96,7 +96,7 @@ class LocationPublisher(context: Context) {
             else Locations.buildLocationEnvelope(fam.identity, sendLat, sendLon, sendAcc, ts)
         val url = fam.identity.nodeBaseUrl
         return try {
-            NodeClient(url).submitContent(fam.identity, env)
+            NodeClient(url, BuildConfig.TW_DEV_KEY).submitContent(fam.identity, env)
             fam.copy(locationStamp = ts, locLastLat = if (sharingOff) null else lat, locLastLon = if (sharingOff) null else lon, locLastPublishedAt = if (sharingOff) 0L else now)
         } catch (e: Exception) { null }
     }

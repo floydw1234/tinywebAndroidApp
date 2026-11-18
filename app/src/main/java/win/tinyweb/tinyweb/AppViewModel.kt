@@ -63,7 +63,7 @@ data class NearbyJoinerUi(
 
 data class UiState(
     val families: List<Family> = emptyList(), val activeFamily: Int = 0,
-    val screen: Screen = Screen.FIRST_RUN, val nodeUrl: String = "http://10.0.2.2:8000",
+    val screen: Screen = Screen.FIRST_RUN, val nodeUrl: String = "https://dev.tinyweb.win/api",
     val busy: Boolean = false, val error: String? = null, val notice: String? = null,
     val pairingCode: String? = null, val enrollmentStatus: String? = null,
     val members: List<NodeUser> = emptyList(), val groups: List<NodeGroup> = emptyList(),
@@ -135,7 +135,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun family(): Family? = _state.value.families.getOrNull(_state.value.activeFamily)
     private fun identity(): Identity? = family()?.identity
-    private fun client(): NodeClient = NodeClient(identity()?.nodeBaseUrl?.ifEmpty { _state.value.nodeUrl } ?: _state.value.nodeUrl)
+    private fun client(): NodeClient = NodeClient(identity()?.nodeBaseUrl?.ifEmpty { _state.value.nodeUrl } ?: _state.value.nodeUrl, BuildConfig.TW_DEV_KEY)
     private fun persist() {
         val s = _state.value
         // The location service/publisher may have advanced a family's stamp
@@ -169,7 +169,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setupFounder(name: String) = run {
         val trimmed = name.trim(); require(trimmed.isNotEmpty()) { "Enter your name first." }
-        val nodeUrl = _state.value.nodeUrl; val id = Identity.generate(trimmed); val c = NodeClient(nodeUrl)
+        val nodeUrl = _state.value.nodeUrl; val id = Identity.generate(trimmed); val c = NodeClient(nodeUrl, BuildConfig.TW_DEV_KEY)
         val (fresh, count) = c.setupStatus()
         check(fresh && count == 0) { "This box is already set up. Joining happens in person — ask a parent in the family to let you in." }
         val (recoveryPub, recoverySec) = Crypto.generateEd25519Keypair()
@@ -185,7 +185,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun beginJoin(name: String, inviteCode: String?) = run {
         val trimmed = name.trim(); require(trimmed.isNotEmpty()) { "Enter your name first." }
-        val nodeUrl = _state.value.nodeUrl; val id = Identity.generate(trimmed); val c = NodeClient(nodeUrl)
+        val nodeUrl = _state.value.nodeUrl; val id = Identity.generate(trimmed); val c = NodeClient(nodeUrl, BuildConfig.TW_DEV_KEY)
         val result = c.enrollBegin(id, inviteCode)
         val fam = Family(id.copy(enrolled = false, nodeBaseUrl = nodeUrl), null, pairingCode = result.code, pairingCertHex = result.certHex)
         fam.lastEntered["__init__"] = System.currentTimeMillis() / 1000
@@ -245,7 +245,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             is EntryRoute.Setup -> {
                 _state.update { it.copy(nodeUrl = route.nodeUrl, entryRoute = route, scanMessage = null, screen = Screen.FIRST_RUN) }
                 run {
-                    val (fresh, _) = NodeClient(route.nodeUrl).setupStatus()
+                    val (fresh, _) = NodeClient(route.nodeUrl, BuildConfig.TW_DEV_KEY).setupStatus()
                     _state.update {
                         it.copy(setupFresh = fresh, notice = if (fresh) "This box is ready to set up your family." else "This box is already set up. Joining happens in person — ask a parent in the family to let you in.", entryRoute = if (fresh) route else null)
                     }
