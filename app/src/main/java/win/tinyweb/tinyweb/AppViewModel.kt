@@ -182,15 +182,20 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun beginJoin(name: String, inviteCode: String?, inviteId: String?) = run {
+        android.util.Log.i(BLE_LOG_TAG, "join flow: enroll begin requested name=${name.trim()} inviteIdPrefix=${inviteId?.take(8)} hasInviteCode=${inviteCode != null} inviteCodePrefix=${inviteCode?.take(8)}")
         require(inviteCode != null || inviteId != null) { "Scan a code first." }
         val trimmed = name.trim(); require(trimmed.isNotEmpty()) { "Enter your name first." }
         val nodeUrl = _state.value.nodeUrl; val id = Identity.generate(trimmed); val c = NodeClient(nodeUrl, BuildConfig.TW_DEV_KEY)
+        android.util.Log.i(BLE_LOG_TAG, "join flow: calling enroll begin on the family box now inviteIdPrefix=${inviteId?.take(8)} hasInviteCode=${inviteCode != null} name=$trimmed")
         val result = c.enrollBegin(id, inviteCode, inviteId)
+        android.util.Log.i(BLE_LOG_TAG, "join flow: enroll begin succeeded inviteIdPrefix=${inviteId?.take(8)} status=${result.status} expiresAt=${result.expiresAt} (pairing code kept off the log)")
         val fam = Family(id.copy(enrolled = false, nodeBaseUrl = nodeUrl), null, pairingCode = result.code, pairingCertHex = result.certHex)
         fam.lastEntered["__init__"] = System.currentTimeMillis() / 1000
         val fams = _state.value.families + fam
         _state.update { it.copy(families = fams, activeFamily = fams.lastIndex, screen = Screen.PENDING, pairingCode = result.code, enrollmentStatus = "pending", notice = "Keep this screen open. A parent nearby will let you in.", scannedJoinInvite = null, scannedInviteId = null, entryRoute = null) }
-        groupSessions = null; persist(); startPolling()
+        groupSessions = null; persist()
+        android.util.Log.i(BLE_LOG_TAG, "join flow: enroll begin finished, showing pending waiting screen and starting pending poll (every 2 seconds)")
+        startPolling()
     }
 
     fun pollEnrollment() = run { pollEnrollmentInternal() }
@@ -198,9 +203,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private suspend fun pollEnrollmentInternal() {
         val code = _state.value.pairingCode ?: family()?.pairingCode ?: error("No pairing in progress.")
         val id = identity() ?: error("No identity.")
+        android.util.Log.i(BLE_LOG_TAG, "join flow: pending poll tick, asking the family box for this join's status now")
         val status = client().enrollStatus(code)
+        android.util.Log.i(BLE_LOG_TAG, "join flow: pending poll result status=${status.status} expiresAt=${status.expiresAt} (count=1 join checked)")
         _state.update { it.copy(enrollmentStatus = status.status) }
         if (status.status == "approved") {
+            android.util.Log.i(BLE_LOG_TAG, "join flow: pending poll says APPROVED, stopping poll and joiner advertising and opening the house")
             stopPolling(); stopJoinerPresence()
             val fam = family()
             val fams = _state.value.families.toMutableList()
@@ -208,23 +216,27 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             _state.update { it.copy(families = fams, screen = Screen.HOUSE, notice = "Approved — welcome to the family.", pairingCode = null) }
             groupSessions = GroupSessions(fams[_state.value.activeFamily].identity); persist(); loadHouseInternal()
         } else if (status.status == "expired" || status.status == "unknown") {
+            android.util.Log.i(BLE_LOG_TAG, "join flow: pending poll says ${status.status}, stopping poll and joiner advertising")
             stopPolling(); stopJoinerPresence()
             _state.update { it.copy(notice = if (status.status == "expired") "This join request has expired. Join again to get a fresh one." else "This join request is no longer open. Join again to try once more.") }
+        } else {
+            android.util.Log.i(BLE_LOG_TAG, "join flow: pending poll says ${status.status}, still waiting for a parent to approve")
         }
     }
 
     private fun startPolling() {
+        android.util.Log.i(BLE_LOG_TAG, "join flow: pending poll started (ticks every 2 seconds)")
         pollJob?.cancel()
         pollJob = viewModelScope.launch {
             while (true) {
                 kotlinx.coroutines.delay(2000)
-                try { withContext(Dispatchers.IO) { pollEnrollmentInternal() } } catch (e: Exception) { /* next tick retries; Check now surfaces errors */ }
+                try { withContext(Dispatchers.IO) { pollEnrollmentInternal() } } catch (e: Exception) { android.util.Log.e(BLE_LOG_TAG, "join flow: pending poll tick failed, will retry on the next tick: ${e.message}", e) /* next tick retries; Check now surfaces errors */ }
                 if (_state.value.identity?.enrolled == true) break
             }
         }
     }
 
-    private fun stopPolling() { pollJob?.cancel(); pollJob = null }
+    private fun stopPolling() { android.util.Log.i(BLE_LOG_TAG, "join flow: pending poll stopped"); pollJob?.cancel(); pollJob = null }
 
     /**
      * Escape from a pending join at any stage (live, expired or unknown):
@@ -235,6 +247,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      * family's data is wiped.
      */
     fun abandonJoin() {
+        android.util.Log.i(BLE_LOG_TAG, "join flow: abandon join requested, stopping pending poll and joiner advertising")
         stopPolling(); stopJoinerPresence()
         if (_state.value.identity?.enrolled == true) return
         val next = _state.value.afterAbandonJoin()
@@ -297,21 +310,28 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     // ---- K3: joiner BLE advertising ----
 
     fun startJoinerPresence() {
-        val id = identity() ?: return
-        val code = _state.value.pairingCode ?: family()?.pairingCode ?: return
+        val id = identity()
+        if (id == null) { android.util.Log.e(BLE_LOG_TAG, "join flow: joiner presence start skipped, no identity yet"); return }
+        val code = _state.value.pairingCode ?: family()?.pairingCode
+        if (code == null) { android.util.Log.e(BLE_LOG_TAG, "join flow: joiner presence start skipped, no pairing code (enroll begin has not happened)"); return }
         val identityToken = Presence.serviceDataForCode(code)
+        android.util.Log.i(BLE_LOG_TAG, "join flow: joiner presence start requested name=${id.displayName} identityTokenHex=${Hex.encode(identityToken)}")
         bleAdvertiser.onState = { state, detail ->
+            android.util.Log.i(BLE_LOG_TAG, "join flow: joiner presence Bluetooth state changed state=$state detail=$detail message=${state.joinerMessage(detail)}")
             _state.update { it.copy(bleJoinerMessage = state.joinerMessage(detail)) }
         }
-        bleAdvertiser.onError = { msg -> _state.update { it.copy(bleJoinerMessage = msg) } }
+        bleAdvertiser.onError = { msg -> android.util.Log.e(BLE_LOG_TAG, "join flow: joiner presence error: $msg"); _state.update { it.copy(bleJoinerMessage = msg) } }
         val nodeClient = client()
         bleAdvertiser.start(id.displayName, identityToken) { nonce, parentPubkey ->
+            android.util.Log.i(BLE_LOG_TAG, "join flow: joiner signing presence challenge noncePrefix=${Hex.encode(nonce.copyOf(minOf(8, nonce.size)))}... nonceBytes=${nonce.size} parentPubkeyPrefix=${Hex.encode(parentPubkey.copyOf(minOf(8, parentPubkey.size)))}...")
             val sigHex = nodeClient.presenceSign(id, Hex.encode(nonce), code, Hex.encode(parentPubkey))
+            android.util.Log.i(BLE_LOG_TAG, "join flow: joiner presence signature created signaturePrefix=${sigHex.take(16)}... signatureBytes=${sigHex.length / 2}")
             Hex.decode(sigHex)
         }
+        android.util.Log.i(BLE_LOG_TAG, "join flow: joiner presence start call returned (advertising/GATT callbacks will log what happens next)")
     }
 
-    fun stopJoinerPresence() { try { bleAdvertiser.stop() } catch (e: Exception) { } }
+    fun stopJoinerPresence() { android.util.Log.i(BLE_LOG_TAG, "join flow: joiner presence stop requested"); try { bleAdvertiser.stop(reason = "stopJoinerPresence() called from AppViewModel (join approved, expired, abandoned, or screen closed)") } catch (e: Exception) { android.util.Log.e(BLE_LOG_TAG, "join flow: joiner presence stop threw: ${e.message}", e) } }
 
     // ---- K3: parent BLE scanning + presence approval ----
 
@@ -341,6 +361,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             bleScanner.setWatchedEnrollments(emptyList(), resolved.id)
         }
         _state.update { it.copy(parentInviteId = resolved.id, parentInviteCreatedAt = resolved.createdAtMillis, joinApprovalStatus = null) }
+        android.util.Log.i(BLE_LOG_TAG, "join flow: parent invite opened inviteIdPrefix=${resolved.id.take(8)} mintedNew=${resolved.minted} createdAt=${resolved.createdAtMillis}")
         startInvitePolling()
     }
 
@@ -356,15 +377,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      * scanned the code can still appear when the parent comes back.
      */
     fun closeParentInvite() {
+        android.util.Log.i(BLE_LOG_TAG, "join flow: parent invite closed, stopping pending poll and parent scanning")
         invitePollJob?.cancel(); invitePollJob = null
         stopParentPresence()
     }
 
     private fun startInvitePolling() {
+        android.util.Log.i(BLE_LOG_TAG, "join flow: parent pending poll started (ticks every 2 seconds) inviteIdPrefix=${_state.value.parentInviteId?.take(8)}")
         invitePollJob?.cancel()
         invitePollJob = viewModelScope.launch {
             while (true) {
-                try { refreshParentInvitePending() } catch (e: Exception) { /* next tick retries */ }
+                try { refreshParentInvitePending() } catch (e: Exception) { android.util.Log.e(BLE_LOG_TAG, "join flow: parent pending poll tick failed, will retry on the next tick: ${e.message}", e) /* next tick retries */ }
                 kotlinx.coroutines.delay(2000)
             }
         }
@@ -372,12 +395,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Key the pending list on the invite now shown: these are the enrollments the BLE matcher watches for. */
     private suspend fun refreshParentInvitePending() {
-        val invite = _state.value.parentInviteId ?: return
-        val approver = identity() ?: return
+        val invite = _state.value.parentInviteId
+        if (invite == null) { android.util.Log.e(BLE_LOG_TAG, "join flow: parent pending poll skipped, no parent invite on screen"); return }
+        val approver = identity()
+        if (approver == null) { android.util.Log.e(BLE_LOG_TAG, "join flow: parent pending poll skipped, no approver identity inviteIdPrefix=${invite.take(8)}"); return }
+        android.util.Log.i(BLE_LOG_TAG, "join flow: parent pending poll tick, fetching pending list from the family box inviteIdPrefix=${invite.take(8)}")
         val entries = withContext(Dispatchers.IO) { client().enrollPendingList(approver) }
+        android.util.Log.i(BLE_LOG_TAG, "join flow: parent pending poll result count=${entries.size} total, statuses=${entries.map { it.status }} inviteIds=${entries.map { it.inviteId?.take(8) }} names=${entries.map { it.displayName }}")
         val matched = entries.filter { it.status == "pending" && it.inviteId?.equals(invite, ignoreCase = true) == true }
+        android.util.Log.i(BLE_LOG_TAG, "join flow: parent pending poll matched count=${matched.size} for this invite inviteIdPrefix=${invite.take(8)} names=${matched.map { it.displayName }} (these are now watched for BLE matching)")
         for (entry in matched) {
-            val code = entry.code ?: continue
+            val code = entry.code
+            if (code == null) { android.util.Log.e(BLE_LOG_TAG, "join flow: parent pending entry has no code, skipping it name=${entry.displayName} inviteIdPrefix=${entry.inviteId?.take(8)}"); continue }
             rememberPending(code, entry)
         }
         bleScanner.setWatchedEnrollments(
@@ -390,17 +419,21 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun startParentPresence() {
+        android.util.Log.i(BLE_LOG_TAG, "join flow: parent presence scan start requested inviteIdPrefix=${_state.value.parentInviteId?.take(8)} knownPendingCount=${knownPending.size}")
         bleScanner.onState = { state, detail ->
+            android.util.Log.i(BLE_LOG_TAG, "join flow: parent presence Bluetooth state changed state=$state detail=$detail message=${state.parentMessage(detail)}")
             _state.update { it.copy(bleParentMessage = state.parentMessage(detail)) }
         }
         bleScanner.onSightings = { list ->
+            android.util.Log.i(BLE_LOG_TAG, "join flow: parent sightings callback count=${list.size} sightings=${list.map { "${it.address} rssi=${it.rssi} name=${it.name} code=${it.code}" }}")
             sightings = list; refreshNearby()
         }
         bleScanner.startScanning()
         refreshNearby()
+        android.util.Log.i(BLE_LOG_TAG, "join flow: parent presence scan start call returned (scan callbacks will log results)")
     }
 
-    fun stopParentPresence() { try { bleScanner.stopScanning() } catch (e: Exception) { } }
+    fun stopParentPresence() { android.util.Log.i(BLE_LOG_TAG, "join flow: parent presence scan stop requested"); try { bleScanner.stopScanning(reason = "stopParentPresence() called from AppViewModel (parent screen closed)") } catch (e: Exception) { android.util.Log.e(BLE_LOG_TAG, "join flow: parent presence scan stop threw: ${e.message}", e) } }
 
     private fun refreshNearby() {
         // Sightings arrive already identity-matched over GATT: each carries
@@ -417,10 +450,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 approvalError = previousErrors[s.address],
             )
         }.sortedByDescending { it.rssi }
+        android.util.Log.i(BLE_LOG_TAG, "join flow: nearby joiners refreshed count=${matched.size} joiners=${matched.map { "${it.address} name=${it.displayName} rssi=${it.rssi} band=${it.bandLabel}" }} sightingsCount=${sightings.size} knownPendingCount=${knownPending.size}")
         _state.update { it.copy(nearbyJoiners = matched) }
     }
 
     private fun rememberPending(code: String, info: win.tinyweb.wire.PendingInfo) {
+        android.util.Log.i(BLE_LOG_TAG, "join flow: remembering pending joiner name=${info.displayName} status=${info.status} inviteIdPrefix=${info.inviteId?.take(8)} expiresAt=${info.expiresAt} (code kept off the log)")
         knownPending[code] = info
         refreshNearby()
     }
@@ -432,10 +467,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      * stays available to retry.
      */
     fun approveNearby(address: String) {
-        if (_state.value.isPresenceApproving) return
-        val nearby = _state.value.nearbyJoiners.firstOrNull { it.address == address } ?: return
+        android.util.Log.i(BLE_LOG_TAG, "join flow: approve requested (Allow tapped) address=$address isPresenceApproving=${_state.value.isPresenceApproving} nearbyCount=${_state.value.nearbyJoiners.size}")
+        if (_state.value.isPresenceApproving) { android.util.Log.i(BLE_LOG_TAG, "join flow: approve ignored, another approval is already running address=$address"); return }
+        val nearby = _state.value.nearbyJoiners.firstOrNull { it.address == address }
+        if (nearby == null) { android.util.Log.e(BLE_LOG_TAG, "join flow: approve failed, no nearby joiner row for address=$address (row already gone)"); return }
+        android.util.Log.i(BLE_LOG_TAG, "join flow: approving nearby joiner address=$address name=${nearby.displayName} rssi=${nearby.rssi} band=${nearby.bandLabel}")
         val approver = identity()
         if (approver == null) {
+            android.util.Log.e(BLE_LOG_TAG, "join flow: approve failed, this phone has no finished identity yet address=$address")
             _state.update { it.copy(nearbyJoiners = it.nearbyJoiners.withApprovalError(address, "You need to finish joining before you can let someone else in.")) }
             return
         }
@@ -447,22 +486,30 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
         viewModelScope.launch {
             try {
+                android.util.Log.i(BLE_LOG_TAG, "join flow: approve attempt 1 starting address=$address name=${nearby.displayName}")
                 withContext(Dispatchers.IO) { presenceApproveAttempt(approver, nearby) }
+                android.util.Log.i(BLE_LOG_TAG, "join flow: approve succeeded address=$address name=${nearby.displayName}")
             } catch (e: Exception) {
                 // Stale challenge: fetch a fresh one automatically, once.
                 val msg = e.message ?: ""
+                android.util.Log.e(BLE_LOG_TAG, "join flow: approve attempt 1 failed address=$address error=$msg", e)
                 if (PresenceFailure.isStaleChallenge(msg)) {
+                    android.util.Log.i(BLE_LOG_TAG, "join flow: approve failure was a stale challenge, fetching a fresh challenge and retrying once address=$address")
                     try {
                         withContext(Dispatchers.IO) { presenceApproveAttempt(approver, nearby) }
+                        android.util.Log.i(BLE_LOG_TAG, "join flow: approve retry (fresh challenge) succeeded address=$address name=${nearby.displayName}")
                     } catch (e2: Exception) {
                         val plain = PresenceFailure.message(e2.message ?: "") ?: e2.message ?: "That did not work. Try again."
+                        android.util.Log.e(BLE_LOG_TAG, "join flow: approve retry failed address=$address error=$plain rawError=${e2.message}", e2)
                         _state.update { it.copy(nearbyJoiners = it.nearbyJoiners.withApprovalError(address, plain)) }
                     }
                 } else {
                     val plain = PresenceFailure.message(msg) ?: msg.ifBlank { "That did not work. Try again." }
+                    android.util.Log.e(BLE_LOG_TAG, "join flow: approve failed (not retrying) address=$address error=$plain rawError=$msg")
                     _state.update { it.copy(nearbyJoiners = it.nearbyJoiners.withApprovalError(address, plain)) }
                 }
             } finally {
+                android.util.Log.i(BLE_LOG_TAG, "join flow: approve flow finished address=$address, clearing approving state")
                 _state.update { it.copy(isPresenceApproving = false, approvingAddress = null) }
             }
         }
@@ -470,21 +517,31 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private suspend fun presenceApproveAttempt(approver: Identity, nearby: NearbyJoinerUi) {
         val c = client()
+        android.util.Log.i(BLE_LOG_TAG, "join flow: approve attempt fetching pending info from the family box address=${nearby.address} name=${nearby.displayName}")
         val info = withContext(Dispatchers.IO) { c.enrollPending(approver, nearby.code) }
+        android.util.Log.i(BLE_LOG_TAG, "join flow: approve pending info result address=${nearby.address} status=${info.status} name=${info.displayName} inviteIdPrefix=${info.inviteId?.take(8)} expiresAt=${info.expiresAt} hasCertHash=${info.certHashHex != null} (member/device pubkeys kept off the log)")
         check(info.status == "pending") { "This join request is no longer open. Ask them to try again." }
         val certHash = info.certHashHex ?: error("The family box sent an incomplete join request. Ask them to try again.")
-        val (nonceHex, _) = withContext(Dispatchers.IO) { c.presenceChallenge(approver, nearby.code) }
+        android.util.Log.i(BLE_LOG_TAG, "join flow: presence challenge fetch started address=${nearby.address}, asking the family box for a fresh challenge nonce now")
+        val (nonceHex, challengeExpiresAt) = withContext(Dispatchers.IO) { c.presenceChallenge(approver, nearby.code) }
+        android.util.Log.i(BLE_LOG_TAG, "join flow: presence challenge fetch succeeded address=${nearby.address} noncePrefix=${nonceHex.take(16)}... nonceBytes=${nonceHex.length / 2} expiresAt=$challengeExpiresAt")
         val nonce = Hex.decode(nonceHex)
         require(nonce.size == Presence.NONCE_SIZE) { "The family box sent a short presence challenge. Try again." }
+        android.util.Log.i(BLE_LOG_TAG, "join flow: presence challenge checked address=${nearby.address} nonceBytes=${nonce.size} expectedNonceBytes=${Presence.NONCE_SIZE}")
         val challengeValue = Presence.challengeWriteValue(nonce, approver.devicePubkey)
             ?: error("This phone could not start the in-person check. Try again.")
+        android.util.Log.i(BLE_LOG_TAG, "join flow: running BLE presence exchange address=${nearby.address} challengeBytes=${challengeValue.size} challengePrefix=${Hex.encode(challengeValue.copyOf(minOf(8, challengeValue.size)))}...")
         val exchange = bleScanner.runExchange(nearby.address, challengeValue, Presence.serviceDataForCode(nearby.code))
+        android.util.Log.i(BLE_LOG_TAG, "join flow: BLE presence exchange succeeded address=${nearby.address} joinerName=${exchange.joinerName} signaturePrefix=${Hex.encode(exchange.signature.copyOf(minOf(8, exchange.signature.size)))}... signatureBytes=${exchange.signature.size}")
         if (exchange.joinerName != null) {
             sightings = sightings.map { if (it.address == nearby.address) it.copy(name = exchange.joinerName) else it }
         }
-        withContext(Dispatchers.IO) {
+        android.util.Log.i(BLE_LOG_TAG, "join flow: approve submission started address=${nearby.address} name=${info.displayName ?: nearby.displayName} noncePrefix=${nonceHex.take(16)}... signaturePrefix=${Hex.encode(exchange.signature.copyOf(minOf(8, exchange.signature.size)))}..., sending approve to the family box now")
+        val approveResult = withContext(Dispatchers.IO) {
             c.enrollApprove(approver, nearby.code, info.memberHex ?: "", info.deviceHex ?: "", certHash, nonceHex, Hex.encode(exchange.signature))
         }
+        android.util.Log.i(BLE_LOG_TAG, "join flow: approve submission succeeded address=${nearby.address} name=${info.displayName ?: nearby.displayName} result=$approveResult")
+        android.util.Log.i(BLE_LOG_TAG, "join flow: approve done, removing this joiner from the watched pending list address=${nearby.address} remainingKnownPending=${knownPending.size - 1}")
         knownPending.remove(nearby.code)
         bleScanner.setWatchedEnrollments(
             knownPending.map { (code, info) -> win.tinyweb.wire.WatchedEnrollment(code, info.inviteId) },

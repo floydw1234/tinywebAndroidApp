@@ -43,6 +43,80 @@ class BleAdvertisingTest {
     }
 
     @Test
+    fun shortUuidIsFirst8HexChars() {
+        assertEquals("8a7f544a", shortUuid(java.util.UUID.fromString("8A7F544A-0001-4000-8000-4A4F494E0001")))
+    }
+
+    @Test
+    fun hexPrefixNeverShowsFullSignature() {
+        assertEquals("<empty>", hexPrefix(null))
+        assertEquals("<empty>", hexPrefix(ByteArray(0)))
+        assertEquals("00ff", hexPrefix(byteArrayOf(0x00, 0xFF.toByte())))
+        // A 64-byte signature is shown as 8 bytes (16 hex chars) plus dots.
+        val sig = ByteArray(64) { it.toByte() }
+        val shown = hexPrefix(sig)
+        assertEquals(19, shown.length)
+        assertTrue(shown.endsWith("..."))
+    }
+
+    @Test
+    fun bleLoggingCoversEveryStepInPlainWords() {
+        // K19: nothing silent. Every step the task names must have a log line.
+        val source = bleSource()
+        for (needle in listOf(
+            "advertising settings used (legacy)",
+            "advertising settings used (extended fallback)",
+            "advertising start success (legacy)",
+            "advertising start failure (legacy",
+            "advertising stop requested",
+            "GATT server: service added",
+            "GATT server onConnectionStateChange",
+            "GATT server onCharacteristicReadRequest",
+            "GATT server onCharacteristicWriteRequest",
+            "GATT server sendResponse",
+            "responseSent=",
+            "parent scan result for our service",
+            "parent scan failure: onScanFailed errorCode=",
+            "parent connectGatt call (identify)",
+            "parent identify onConnectionStateChange",
+            "parent identify service discovery result",
+            "parent identify identity read value",
+            "parent identify match outcome: MATCH",
+            "parent identify match outcome: MISMATCH",
+            "parent exchange challenge write",
+            "parent exchange response read",
+            "parent exchange failure:",
+        )) assertTrue("missing BLE log: $needle", source.contains(needle))
+
+        val vm = appViewModelSource()
+        for (needle in listOf(
+            "join flow: enroll begin requested",
+            "inviteIdPrefix=",
+            "join flow: pending poll result",
+            "join flow: parent pending poll result count=",
+            "join flow: parent pending poll matched count=",
+            "join flow: presence challenge fetch started",
+            "join flow: presence challenge fetch succeeded",
+            "join flow: approve submission started",
+            "join flow: approve submission succeeded",
+            "join flow: approve attempt 1 failed",
+        )) assertTrue("missing join-flow log: $needle", vm.contains(needle))
+        // No secrets on the log: no private keys, no full signatures.
+        assertFalse(source.contains("deviceSecret"))
+        assertFalse(vm.contains("deviceSecret"))
+    }
+
+    private fun appViewModelSource(): String {
+        val candidates = listOf(
+            java.io.File("src/main/java/win/tinyweb/tinyweb/AppViewModel.kt"),
+            java.io.File("app/src/main/java/win/tinyweb/tinyweb/AppViewModel.kt"),
+        )
+        val file = candidates.firstOrNull { it.isFile }
+            ?: error("AppViewModel.kt not found from ${java.io.File("").absolutePath}")
+        return file.readText()
+    }
+
+    @Test
     fun parentMatcherHasNoServiceDataDependency() {
         // The connect-first matcher must never read token bytes out of an
         // advertisement: no getServiceData anywhere in the BLE layer, and
