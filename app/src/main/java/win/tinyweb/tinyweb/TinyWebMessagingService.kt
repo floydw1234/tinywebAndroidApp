@@ -49,14 +49,23 @@ class TinyWebMessagingService : FirebaseMessagingService() {
         for (family in families) {
             val identity = family.identity
             val nodeUrl = identity.nodeBaseUrl.ifBlank { "https://dev.tinyweb.win/api" }
+            // Full list for this device, WITHOUT the foreground poll
+            // cursor: polling may already have advanced past a waiting
+            // invite, so liveness is judged from this list itself.
             val rows = try {
                 NodeClient(nodeUrl, BuildConfig.TW_DEV_KEY)
-                    .callSignals(identity, since = now - Calls.RETENTION_SECONDS)
+                    .callSignals(identity, since = 0L)
             } catch (e: Exception) {
                 Log.w(PUSH_LOG_TAG, "push: call-wake could not ask the family box for waiting calls: ${e.message}")
                 continue
             }
-            when (val decision = CallWake.decide(rows, now, ActiveCallRegistry.activeCallIdHex)) {
+            val decision = CallWake.decide(rows, now, ActiveCallRegistry.activeCallIdHex)
+            Log.i(
+                PUSH_LOG_TAG,
+                "push: wake check saw ${rows.size} signal(s), ${rows.count { it.kind == Calls.KIND_INVITE }} invite(s); " +
+                    "decision: ${CallWake.decisionReason(rows, decision)}",
+            )
+            when (decision) {
                 is CallWake.Decision.Ring -> {
                     val callIdHex = decision.invite.callIdHex
                     Log.i(PUSH_LOG_TAG, "push: live call invite found, raising the incoming call")

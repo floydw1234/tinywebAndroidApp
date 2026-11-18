@@ -75,6 +75,40 @@ class PushWakeTest {
     }
 
     @Test
+    fun inviteTerminatedByLaterDeclineEndOrAcceptDoesNotRing() {
+        val inv = invite(createdAt = now - 5)
+        for (termKind in listOf("decline", "end", "accept")) {
+            val term = invite(kind = termKind, createdAt = now - 2)
+            assertEquals(
+                "terminator=$termKind",
+                CallWake.Decision.NoLiveInvite,
+                CallWake.decide(listOf(inv, term), now, activeCallIdHex = null),
+            )
+        }
+    }
+
+    @Test
+    fun terminatorForDifferentCallDoesNotSuppressLiveInvite() {
+        val inv = invite(callId = "aa".repeat(16), createdAt = now - 5)
+        val otherEnd = invite(callId = "dd".repeat(16), kind = "end", createdAt = now - 2)
+        assertEquals(CallWake.Decision.Ring(inv), CallWake.decide(listOf(inv, otherEnd), now, activeCallIdHex = null))
+    }
+
+    @Test
+    fun terminatorBeforeInviteDoesNotSuppressIt() {
+        // An old end for a reused/earlier attempt must not kill a newer invite.
+        val oldEnd = invite(kind = "end", createdAt = now - 20)
+        val inv = invite(createdAt = now - 5)
+        assertEquals(CallWake.Decision.Ring(inv), CallWake.decide(listOf(oldEnd, inv), now, activeCallIdHex = null))
+    }
+
+    @Test
+    fun prefixedFingerprintInviteRingsOnWake() {
+        val row = invite(fingerprint = "SHA-256 $fp")
+        assertEquals(CallWake.Decision.Ring(row), CallWake.decide(listOf(row), now, activeCallIdHex = null))
+    }
+
+    @Test
     fun newestLiveInviteWins() {
         val older = invite(callId = "aa".repeat(16), createdAt = now - 20)
         val newer = invite(callId = "dd".repeat(16), createdAt = now - 2)

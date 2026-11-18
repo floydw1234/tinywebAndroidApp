@@ -28,6 +28,7 @@ import win.tinyweb.wire.PresenceBluetoothState
 import win.tinyweb.wire.PresenceFailure
 import win.tinyweb.wire.ThreadIds
 import win.tinyweb.wire.TinyMessage
+import win.tinyweb.wire.CALL_LOG_TAG
 import win.tinyweb.wire.CallFingerprint
 import win.tinyweb.wire.CallPhase
 import win.tinyweb.wire.CallSignal
@@ -1202,7 +1203,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 if (snapshot.phase == CallPhase.IDLE) closeCallEngine()
             }
-        })
+        }, logger = { msg -> android.util.Log.i(CALL_LOG_TAG, msg) })
         callMachine = machine
         return machine
     }
@@ -1401,8 +1402,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
         viewModelScope.launch {
             try {
-                val now = System.currentTimeMillis() / 1000
-                val rows = withContext(Dispatchers.IO) { client().callSignals(id, now - Calls.RETENTION_SECONDS) }
+                // Full list without the poll cursor (see TinyWebMessagingService).
+                val rows = withContext(Dispatchers.IO) { client().callSignals(id, 0L) }
+                android.util.Log.i(
+                    PUSH_LOG_TAG,
+                    "push: wake open check saw ${rows.size} signal(s), ${rows.count { it.kind == Calls.KIND_INVITE }} invite(s) for call=${callIdHex.take(8)}",
+                )
                 val m = ensureCallMachine() ?: return@launch
                 if (m.snapshot.phase != CallPhase.IDLE) return@launch
                 for (row in rows.sortedBy { it.createdAt }) m.onSignalRow(row, System.currentTimeMillis() / 1000)

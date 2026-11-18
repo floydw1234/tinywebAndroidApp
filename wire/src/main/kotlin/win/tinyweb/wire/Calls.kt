@@ -104,9 +104,13 @@ object Calls {
         if (signal.kind == KIND_INVITE || signal.kind == KIND_ACCEPT || signal.kind == KIND_CANDIDATE) {
             require(signal.payload.isNotEmpty()) { "${signal.kind} signal must carry a non-empty payload" }
         }
+        // One wire format from now on: hex only, no "SHA-256" prefix
+        // (iPhone invites carried the prefix, Android hex only). The
+        // signature covers this normalized field value itself.
         val filled = signal.copy(
             fromMemberPubkey = actor.memberPubkey,
             fromDevicePubkey = actor.devicePubkey,
+            mediaFingerprint = CallFingerprint.hexOnly(signal.mediaFingerprint),
         )
         val sig = Crypto.ed25519Sign(Digests.callSignalDigest(filled), actor.deviceSecret)
         val record = filled.copy(signature = sig)
@@ -148,7 +152,25 @@ object CallFingerprint {
         return null
     }
 
-    private fun normalize(fp: String): String = fp.replace(" ", "").trim().uppercase()
+    /**
+     * The fingerprint VALUE only: the last whitespace-separated
+     * token, dropping any "SHA-256"/"sha-256" algorithm prefix.
+     * "SHA-256 AA:BB:..." and "AA:BB:..." both reduce to "AA:BB:...";
+     * an empty or prefix-only input reduces to "".
+     */
+    fun hexOnly(fp: String): String {
+        val trimmed = fp.trim()
+        if (trimmed.isEmpty()) return ""
+        val last = trimmed.split(Regex("\\s+")).last().trim()
+        // A lone algorithm token with no value after it is empty.
+        return if (last.equals("SHA-256", ignoreCase = true)) "" else last
+    }
+
+    private fun normalize(fp: String): String = hexOnly(fp).replace(" ", "").uppercase()
+
+    /** First 8 hex chars (colons dropped) for log lines; never a full fingerprint. */
+    fun logPrefix(fp: String): String =
+        hexOnly(fp).replace(":", "").uppercase().take(8).ifEmpty { "none" }
 
     /**
      * True only when the signed fingerprint and the SDP's own
@@ -157,6 +179,7 @@ object CallFingerprint {
      */
     fun matches(signedFingerprint: String, sdp: String): Boolean {
         if (signedFingerprint.isBlank()) return false
+        if (hexOnly(signedFingerprint).isEmpty()) return false
         val inSdp = extractFromSdp(sdp) ?: return false
         return normalize(signedFingerprint) == normalize(inSdp)
     }
@@ -243,10 +266,14 @@ data class CallSnapshot(
  * self-sent signals are ignored; a fingerprint mismatch
  * auto-declines an invite and ends the call on an accept.
  */
+/** Log tag for call state machine lines (the app routes [CallStateMachine] log lines here). */
+const val CALL_LOG_TAG: String = "TinyWebCalls"
+
 class CallStateMachine(
     private val myMemberPubkey: ByteArray,
     private val myDevicePubkey: ByteArray,
     private val listener: Listener,
+    private val logger: (String) -> Unit = { msg -> println("$CALL_LOG_TAG: $msg") },
 ) {
     interface Listener {
         fun sendSignal(kind: String, callId: ByteArray, toMember: ByteArray, toDevice: ByteArray, mediaFingerprint: String, payload: String)
@@ -293,7 +320,7 @@ class CallStateMachine(
         deadline = nowSeconds + RING_TIMEOUT_SECONDS
         snapshot = CallSnapshot(CallPhase.OUTGOING, Hex.encode(callId), Hex.encode(peerMember), Hex.encode(peerDevice), isVideo, "", nowSeconds)
         publish()
-        listener.sendSignal(Calls.KIND_INVITE, callId, peerMember, peerDevice, fingerprint, sdp)
+        listener.sendSignal(Calls.KIND_INVITE, callId, peerMember, peerDevice, CallFingerprint.hexOnly(fingerprint), sdp)
         return true
     }
 
@@ -303,7 +330,7 @@ class CallStateMachine(
         snapshot = snapshot.copy(phase = CallPhase.CONNECTING, phaseSince = nowSeconds)
         deadline = 0L
         publish()
-        listener.sendSignal(Calls.KIND_ACCEPT, callId, peerMember, peerDevice, fingerprint, sdp)
+        listener.sendSignal(Calls.KIND_ACCEPT, callId, peerMember, peerDevice, CallFingerprint.hexOnly(fingerprint), sdp)
         val queued = queuedCandidates.toList(); queuedCandidates.clear()
         queued.forEach { listener.onRemoteCandidate(it) }
         return true
@@ -404,6 +431,10 @@ class CallStateMachine(
                 if (snapshot.phase != CallPhase.OUTGOING || !matchesActive(callIdIn)) return
                 if (payload.isEmpty() || !CallFingerprint.matches(fingerprint, payload)) {
                     // Signed fingerprint does not match the SDP text: end it.
+                    logger(
+                        "ending call call=${Hex.encode(callIdIn).take(8)} fingerprint mismatch: " +
+                            "signed=${CallFingerprint.logPrefix(fingerprint)} sdp=${CallFingerprint.logPrefix(CallFingerprint.extractFromSdp(payload) ?: "")}",
+                    )
                     val id = callId; val pm = peerMember; val pd = peerDevice
                     goIdle("fingerprint-mismatch")
                     listener.sendSignal(Calls.KIND_END, id, pm, pd, "", "")
@@ -465,6 +496,10 @@ class CallStateMachine(
         // Fingerprint binding: signed value must match the SDP text,
         // otherwise auto-decline without ringing.
         if (payload.isEmpty() || !CallFingerprint.matches(fingerprint, payload)) {
+            logger(
+                "auto-declined invite call=${Hex.encode(callIdIn).take(8)} fingerprint mismatch: " +
+                    "signed=${CallFingerprint.logPrefix(fingerprint)} sdp=${CallFingerprint.logPrefix(CallFingerprint.extractFromSdp(payload) ?: "")}",
+            )
             listener.sendSignal(Calls.KIND_DECLINE, callIdIn.copyOf(), fromMember.copyOf(), fromDevice.copyOf(), "", "")
             return
         }

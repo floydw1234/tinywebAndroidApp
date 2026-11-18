@@ -43,12 +43,24 @@ object CallWake {
      * signed fingerprint matches its SDP — exactly the checks the call
      * state machine applies before it rings, so a wake can never show a
      * call the machine would refuse or a fake call of its own.
+     *
+     * Liveness is judged from the list itself (the caller fetches the
+     * full list for this device, without the foreground poll cursor):
+     * an invite with a later decline/end/accept for the same call_id
+     * is no longer waiting, even when it is still inside the ring
+     * window.
      */
     fun decide(
         signals: List<CallSignalRow>,
         nowSeconds: Long,
         activeCallIdHex: String?,
     ): Decision {
+        val terminators = signals.filter {
+            it.kind == Calls.KIND_DECLINE || it.kind == Calls.KIND_END || it.kind == Calls.KIND_ACCEPT
+        }
+        fun isTerminated(invite: CallSignalRow): Boolean = terminators.any { term ->
+            term.callIdHex.equals(invite.callIdHex, ignoreCase = true) && term.createdAt >= invite.createdAt
+        }
         val live = signals
             .filter { it.kind == Calls.KIND_INVITE }
             .filter { it.payload.isNotEmpty() && CallFingerprint.matches(it.mediaFingerprint, it.payload) }
@@ -56,6 +68,7 @@ object CallWake {
                 row.createdAt <= 0L ||
                     (nowSeconds - row.createdAt).coerceAtLeast(0L) <= CallStateMachine.RING_TIMEOUT_SECONDS
             }
+            .filter { !isTerminated(it) }
             .maxByOrNull { it.createdAt }
             ?: return Decision.NoLiveInvite
         val active = activeCallIdHex?.takeIf { it.isNotBlank() }
@@ -67,6 +80,16 @@ object CallWake {
             }
         }
         return Decision.Ring(live)
+    }
+
+    /** Short decision reason for TinyWebPush logs (no caller data, counts only). */
+    fun decisionReason(signals: List<CallSignalRow>, decision: Decision): String = when (decision) {
+        is Decision.Ring -> "live invite call=${decision.invite.callIdHex.take(8)}"
+        is Decision.AlreadyHandling -> "already handling call=${decision.callIdHex.take(8)}"
+        Decision.NoLiveInvite -> {
+            val invites = signals.count { it.kind == Calls.KIND_INVITE }
+            if (invites == 0) "no invites in list" else "no live invite ($invites invite(s), all stale/terminated/mismatched)"
+        }
     }
 }
 
