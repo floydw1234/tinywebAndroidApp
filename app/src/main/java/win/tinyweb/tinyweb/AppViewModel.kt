@@ -81,7 +81,7 @@ data class UiState(
     val bleJoinerMessage: String? = null, val bleParentMessage: String? = null,
     val nearbyJoiners: List<NearbyJoinerUi> = emptyList(),
     val isPresenceApproving: Boolean = false, val approvingAddress: String? = null, val joinApprovalStatus: String? = null,
-    val parentInviteId: String? = null, val expectedJoinerName: String? = null,
+    val parentInviteId: String? = null, val parentInviteCreatedAt: Long = 0L, val expectedJoinerName: String? = null,
     // K4: current locations (only members currently sharing), place names, map focus.
     val locations: List<NodeClient.LocationRow> = emptyList(),
     val placeNames: Map<String, String> = emptyMap(),
@@ -129,7 +129,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     init {
         val fams = store.loadAll(); val active = store.activeIndex().coerceIn(0, maxOf(0, fams.size - 1))
         val enrolled = fams.getOrNull(active)?.identity?.enrolled == true
-        _state.update { it.copy(families = fams, activeFamily = active, screen = if (enrolled) Screen.HOUSE else if (fams.isEmpty()) Screen.FIRST_RUN else Screen.PENDING, nodeUrl = fams.getOrNull(active)?.identity?.nodeBaseUrl?.ifEmpty { it.nodeUrl } ?: it.nodeUrl, pairingCode = fams.getOrNull(active)?.pairingCode, enrollmentStatus = if (enrolled) null else "pending") }
+        _state.update { it.copy(families = fams, activeFamily = active, screen = if (enrolled) Screen.HOUSE else if (fams.isEmpty()) Screen.FIRST_RUN else Screen.PENDING, nodeUrl = fams.getOrNull(active)?.identity?.nodeBaseUrl?.ifEmpty { it.nodeUrl } ?: it.nodeUrl, pairingCode = fams.getOrNull(active)?.pairingCode, enrollmentStatus = if (enrolled) null else "pending", parentInviteId = fams.getOrNull(active)?.parentInviteId, parentInviteCreatedAt = fams.getOrNull(active)?.parentInviteCreatedAt ?: 0L) }
         if (enrolled) { syncLocationRuntime(); loadHouse(); startCallPolling() } else if (fams.getOrNull(active)?.pairingCode != null) startPolling()
     }
 
@@ -317,16 +317,47 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private var invitePollJob: kotlinx.coroutines.Job? = null
 
-    /** "Let someone in" opened: mint a fresh invite and watch for its enrollment. Leaving discards it. */
+    /**
+     * "Let someone in" opened: reuse this family's current invite while it
+     * is still fresh, minting a new one only when there is none or it has
+     * aged past [PARENT_INVITE_LIFETIME_MS]. The invite is persisted per
+     * family, so leaving and returning — or relaunching — keeps the same
+     * invite while fresh. A successful approval does not consume it;
+     * aging out is the only rotation.
+     */
     fun openParentInvite() {
-        _state.update { it.copy(parentInviteId = EntryCode.newInviteId(), expectedJoinerName = null, joinApprovalStatus = null) }
+        val now = System.currentTimeMillis()
+        val fam = family()
+        val resolved = resolveParentInvite(fam?.parentInviteId, fam?.parentInviteCreatedAt ?: 0L, now) { EntryCode.newInviteId() }
+        if (fam != null && (resolved.minted || fam.parentInviteId != resolved.id || fam.parentInviteCreatedAt != resolved.createdAtMillis)) {
+            updateActiveFamily { it.copy(parentInviteId = resolved.id, parentInviteCreatedAt = resolved.createdAtMillis) }
+        }
+        if (resolved.minted) {
+            // Re-key the watched-pending set to the new invite: enrollments
+            // tagged with the old invite can no longer be let in from here.
+            val staleCodes = knownPending.filterValues { !it.inviteId.equals(resolved.id, ignoreCase = true) }.keys
+            staleCodes.forEach { knownPending.remove(it) }
+            _state.update { it.copy(nearbyJoiners = emptyList(), expectedJoinerName = null) }
+            bleScanner.setWatchedEnrollments(emptyList(), resolved.id)
+        }
+        _state.update { it.copy(parentInviteId = resolved.id, parentInviteCreatedAt = resolved.createdAtMillis, joinApprovalStatus = null) }
         startInvitePolling()
     }
 
+    /** Plain-words caption for the invite now on screen, from its creation time. */
+    fun parentInviteCaption(nowMillis: Long = System.currentTimeMillis()): String? {
+        if (_state.value.parentInviteId == null) return null
+        return parentInviteCaption(_state.value.parentInviteCreatedAt, nowMillis)
+    }
+
+    /**
+     * "Let someone in" closed: stop polling and scanning only. The invite
+     * and the watched-pending set keyed to it are kept, so a joiner who
+     * scanned the code can still appear when the parent comes back.
+     */
     fun closeParentInvite() {
         invitePollJob?.cancel(); invitePollJob = null
         stopParentPresence()
-        _state.update { it.copy(parentInviteId = null, expectedJoinerName = null) }
     }
 
     private fun startInvitePolling() {
@@ -1503,7 +1534,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         stopJoinerPresence(); stopPolling(); stopTvPolling(); cancelTvAutoOff(); stopCallPolling()
         callMachine?.endCall(); callMachine = null; callSince = 0L; closeCallEngine()
         _state.update { it.copy(call = CallSnapshot(), missedCalls = emptyMap(), callError = null) }
-        _state.update { it.copy(activeFamily = index, screen = if (id?.enrolled == true) Screen.HOUSE else Screen.PENDING, members = emptyList(), groups = emptyList(), bulletin = null, chatLines = emptyList(), replyTo = null, locations = emptyList(), placeNames = emptyMap(), locationMessage = null, pairingCode = fams.getOrNull(index)?.pairingCode) }
+        _state.update { it.copy(activeFamily = index, screen = if (id?.enrolled == true) Screen.HOUSE else Screen.PENDING, members = emptyList(), groups = emptyList(), bulletin = null, chatLines = emptyList(), replyTo = null, locations = emptyList(), placeNames = emptyMap(), locationMessage = null, pairingCode = fams.getOrNull(index)?.pairingCode, parentInviteId = fams.getOrNull(index)?.parentInviteId, parentInviteCreatedAt = fams.getOrNull(index)?.parentInviteCreatedAt ?: 0L, expectedJoinerName = null, nearbyJoiners = emptyList()) }
         persist(); syncLocationRuntime(); if (id?.enrolled == true) loadHouse() else if (fams.getOrNull(index)?.pairingCode != null) startPolling()
     }
 

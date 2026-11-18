@@ -1,5 +1,42 @@
 package win.tinyweb.tinyweb
 
+/** How long the parent's current invite stays usable, matching the node's pending-enrollment lifetime. */
+const val PARENT_INVITE_LIFETIME_MS: Long = 10 * 60 * 1000L
+
+/** True while an invite minted at [createdAtMillis] is still within its lifetime at [nowMillis]. */
+fun isParentInviteFresh(createdAtMillis: Long, nowMillis: Long): Boolean =
+    createdAtMillis > 0L && nowMillis - createdAtMillis < PARENT_INVITE_LIFETIME_MS
+
+/** The invite to show: the reused one, or a freshly minted one when there is none or it has aged out. */
+data class ResolvedParentInvite(val id: String, val createdAtMillis: Long, val minted: Boolean)
+
+/** Reuse [existingId] while fresh; mint a new one only when there is none or it has aged past the lifetime. */
+fun resolveParentInvite(
+    existingId: String?,
+    createdAtMillis: Long,
+    nowMillis: Long,
+    mint: () -> String,
+): ResolvedParentInvite =
+    if (!existingId.isNullOrBlank() && isParentInviteFresh(createdAtMillis, nowMillis)) {
+        ResolvedParentInvite(existingId, createdAtMillis, minted = false)
+    } else {
+        ResolvedParentInvite(mint(), nowMillis, minted = true)
+    }
+
+/** Whole minutes left on an invite minted at [createdAtMillis], rounded up so a fresh code reads 10. */
+fun parentInviteMinutesLeft(createdAtMillis: Long, nowMillis: Long): Long {
+    val remainingMs = PARENT_INVITE_LIFETIME_MS - (nowMillis - createdAtMillis)
+    if (remainingMs <= 0L) return 0L
+    return ((remainingMs + 59_999L) / 60_000L).coerceIn(1L, PARENT_INVITE_LIFETIME_MS / 60_000L)
+}
+
+/** Plain-words caption for the invite screen; the minutes figure comes from the creation time. */
+fun parentInviteCaption(createdAtMillis: Long, nowMillis: Long): String {
+    val minutes = parentInviteMinutesLeft(createdAtMillis, nowMillis)
+    return if (minutes == 1L) "This code works for about 1 more minute."
+    else "This code works for about $minutes more minutes."
+}
+
 /** True when the node says this join request can never be approved. */
 fun isDeadJoinStatus(status: String?): Boolean = status == "expired" || status == "unknown"
 

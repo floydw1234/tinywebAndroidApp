@@ -892,6 +892,7 @@ private fun InviteSomeoneSection(vm: AppViewModel, s: UiState) {
         val invitePayload = remember(s.parentInviteId, s.nodeUrl, s.activeFamily) { vm.parentInvitePayload() }
         Text("Ask the person joining to scan this code with TinyWeb on their phone, then enter their name. The code only says which family is yours — you still let them in yourself when they appear below.")
         if (invitePayload != null) QrCodeImage(invitePayload, modifier = Modifier.fillMaxWidth())
+        vm.parentInviteCaption()?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         Text("Their phone needs to stay on its waiting screen while you let them in.")
         s.bleParentMessage?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         s.expectedJoinerName?.let { Text("$it is asking to join. They will appear below when nearby.") }

@@ -33,6 +33,9 @@ data class Family(
     val locLastPublishedAt: Long = 0L,
     // K5 watch: last updated_at handed out by this family's progress stamper.
     val watchStamp: Long = 0L,
+    /** K18: this family's current parent invite (not a secret) and when it was minted. */
+    val parentInviteId: String? = null,
+    val parentInviteCreatedAt: Long = 0L,
 ) {
     val id: String get() = identity.memberHex()
 }
@@ -71,6 +74,8 @@ class FamilyStore(context: Context) {
                 locLastLon = p.getOrNull(17)?.toDoubleOrNull(),
                 locLastPublishedAt = p.getOrNull(18)?.toLongOrNull() ?: 0L,
                 watchStamp = p.getOrNull(19)?.toLongOrNull() ?: 0L,
+                parentInviteId = p.getOrNull(20)?.takeIf { it.isNotEmpty() },
+                parentInviteCreatedAt = p.getOrNull(21)?.toLongOrNull() ?: 0L,
             )
         }
     }
@@ -94,6 +99,8 @@ class FamilyStore(context: Context) {
                 f.locLastLon?.toString() ?: "",
                 f.locLastPublishedAt.toString(),
                 f.watchStamp.toString(),
+                f.parentInviteId ?: "",
+                f.parentInviteCreatedAt.toString(),
             ).joinToString(SEP)
         }
         val cipher = Cipher.getInstance(TRANSFORMATION); cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
