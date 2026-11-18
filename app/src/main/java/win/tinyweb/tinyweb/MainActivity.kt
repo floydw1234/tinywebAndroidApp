@@ -539,10 +539,17 @@ private fun TvCard(vm: AppViewModel, s: UiState) {
                     val item = s.watchItems.firstOrNull { it.itemIdHex.equals(tv.itemIdHex, ignoreCase = true) }
                     Text("📺 ${item?.title ?: "Something"}", fontWeight = FontWeight.SemiBold)
                     val nowSec = System.currentTimeMillis() / 1000
-                    val live = win.tinyweb.wire.TvMath.livePositionSeconds(tv, nowSec)
+                    val runtime = item?.runtimeSeconds ?: 0L
+                    val standingBy = win.tinyweb.wire.TvMath.isStandingBy(tv, runtime, nowSec)
+                    // Display clamps at the runtime: the timer stops at the end.
+                    val live = win.tinyweb.wire.TvMath.displayPositionSeconds(tv, runtime, nowSec)
+                    if (standingBy) Text("Standing by — ${item?.title ?: "That video"} finished", fontWeight = FontWeight.SemiBold)
                     Text(
-                        if (tv.status == "playing") "Playing at ${live / 60}:${(live % 60).toString().padStart(2, '0')}"
-                        else "Paused at ${live / 60}:${(live % 60).toString().padStart(2, '0')}",
+                        when {
+                            standingBy -> "Finished at ${live / 60}:${(live % 60).toString().padStart(2, '0')}"
+                            tv.status == "playing" -> "Playing at ${live / 60}:${(live % 60).toString().padStart(2, '0')}"
+                            else -> "Paused at ${live / 60}:${(live % 60).toString().padStart(2, '0')}"
+                        },
                         style = MaterialTheme.typography.bodySmall,
                     )
                     Text("Remote: ${nameOf(tv.remoteMemberHex)}", style = MaterialTheme.typography.bodySmall)
@@ -633,9 +640,19 @@ private fun TvPlayerScreen(vm: AppViewModel, s: UiState) {
             override fun onPlaybackStateChanged(state: Int) {
                 if (state == androidx.media3.common.Player.STATE_READY && !joined) {
                     joined = true
-                    val live = win.tinyweb.wire.TvMath.livePositionSeconds(s.tvState ?: tv, System.currentTimeMillis() / 1000)
+                    val cur = s.tvState ?: tv
+                    val live = win.tinyweb.wire.TvMath.displayPositionSeconds(cur, item.runtimeSeconds, System.currentTimeMillis() / 1000)
                     player.seekTo(live * 1000)
-                    player.playWhenReady = (s.tvState ?: tv).status == "playing"
+                    player.playWhenReady = cur.status == "playing" &&
+                        !win.tinyweb.wire.TvMath.isStandingBy(cur, item.runtimeSeconds, System.currentTimeMillis() / 1000)
+                }
+                if (state == androidx.media3.common.Player.STATE_ENDED) {
+                    // The player reached the end: stop here and refresh
+                    // the TV state at once so the derived standing-by
+                    // state (and the holder's auto-off timer) engages
+                    // promptly instead of waiting for the next poll.
+                    player.pause()
+                    vm.loadTv()
                 }
             }
         }
@@ -648,8 +665,10 @@ private fun TvPlayerScreen(vm: AppViewModel, s: UiState) {
     val iHoldRemote = win.tinyweb.wire.TvMath.isRemoteHolder(tv, meHex, meDevice)
     androidx.compose.runtime.LaunchedEffect(player, tv.updatedAt, tv.status, tv.itemIdHex) {
         if (joined && !iHoldRemote) {
-            if (tv.status == "paused" && player.isPlaying) player.pause()
-            if (tv.status == "playing" && !player.isPlaying) player.play()
+            val standingByNow = win.tinyweb.wire.TvMath.isStandingBy(tv, item.runtimeSeconds, System.currentTimeMillis() / 1000)
+            if (standingByNow && player.isPlaying) player.pause()
+            else if (tv.status == "paused" && player.isPlaying) player.pause()
+            else if (tv.status == "playing" && !standingByNow && !player.isPlaying) player.play()
         }
     }
     androidx.compose.runtime.LaunchedEffect(player) {
@@ -658,7 +677,13 @@ private fun TvPlayerScreen(vm: AppViewModel, s: UiState) {
             val cur = vm.state.value.tvState ?: continue
             if (!joined || iHoldRemote) continue
             if (cur.status == "playing") {
-                val live = win.tinyweb.wire.TvMath.livePositionSeconds(cur, System.currentTimeMillis() / 1000)
+                val nowSec = System.currentTimeMillis() / 1000
+                // Standing by: stay parked at the end, no resync past it.
+                if (win.tinyweb.wire.TvMath.isStandingBy(cur, item.runtimeSeconds, nowSec)) {
+                    if (player.isPlaying) player.pause()
+                    continue
+                }
+                val live = win.tinyweb.wire.TvMath.livePositionSeconds(cur, nowSec)
                 val local = player.currentPosition / 1000
                 if (win.tinyweb.wire.TvMath.shouldResync(local, live)) player.seekTo(live * 1000)
             }
@@ -678,9 +703,13 @@ private fun TvPlayerScreen(vm: AppViewModel, s: UiState) {
                 modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f),
             )
         }
-        val liveNow = win.tinyweb.wire.TvMath.livePositionSeconds(tv, System.currentTimeMillis() / 1000)
+        val nowSecPlayer = System.currentTimeMillis() / 1000
+        val standingByPlayer = win.tinyweb.wire.TvMath.isStandingBy(tv, item.runtimeSeconds, nowSecPlayer)
+        val liveNow = win.tinyweb.wire.TvMath.displayPositionSeconds(tv, item.runtimeSeconds, nowSecPlayer)
+        if (standingByPlayer) Text("Standing by — ${item.title} finished", fontWeight = FontWeight.SemiBold)
         Text(
-            if (iHoldRemote) "You hold the remote." else "Following the TV — drift past ${win.tinyweb.wire.TvMath.DRIFT_THRESHOLD_SECONDS}s is corrected.",
+            if (standingByPlayer) "Finished at ${liveNow / 60}:${(liveNow % 60).toString().padStart(2, '0')}. Couch chat stays open on the TV card until the TV turns off."
+            else if (iHoldRemote) "You hold the remote." else "Following the TV — drift past ${win.tinyweb.wire.TvMath.DRIFT_THRESHOLD_SECONDS}s is corrected.",
             style = MaterialTheme.typography.bodySmall,
         )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
