@@ -2,6 +2,7 @@ plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
+    id("com.google.gms.google-services")
 }
 
 // Dev-bench API key, build-time only (mirrors the iPhone dev build's
@@ -102,5 +103,12 @@ dependencies {
     // Media is direct phone-to-phone (DTLS-SRTP); the family box only
     // relays the signed signaling notes (wire Calls.kt).
     implementation("io.getstream:stream-webrtc-android:1.3.10")
+    // FCM push wake-ups (K24): the box asks the hosted control plane to
+    // send a high-priority data message ({"kind":"call-wake"}) when a
+    // call invite lands while this phone is not polling. Versions come
+    // from the Firebase BoM (33.5.1 -> firebase-messaging 24.0.3),
+    // current stable for this project's AGP 8.5.2 / Kotlin 2.0.20.
+    implementation(platform("com.google.firebase:firebase-bom:33.5.1"))
+    implementation("com.google.firebase:firebase-messaging")
     testImplementation("junit:junit:4.13.2")
 }

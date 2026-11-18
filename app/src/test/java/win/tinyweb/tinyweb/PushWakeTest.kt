@@ -1,0 +1,135 @@
+package win.tinyweb.tinyweb
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import win.tinyweb.wire.CallSignalRow
+
+/** K24: separable FCM wake logic — registration gate and wake decision. */
+class PushWakeTest {
+
+    private val fp = "AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99"
+    private val sdp = "v=0\r\no=- 1 1 IN IP4 0.0.0.0\r\na=fingerprint:sha-256 $fp\r\n"
+    private val now = 1_700_000_100L
+
+    private fun invite(
+        callId: String = "aa".repeat(16),
+        createdAt: Long = now - 5,
+        fingerprint: String = fp,
+        payload: String = sdp,
+        kind: String = "invite",
+    ) = CallSignalRow(callId, kind, "bb".repeat(16), "cc".repeat(16), fingerprint, payload, createdAt)
+
+    // ---- wake payload recognition ----
+
+    @Test
+    fun onlyCallWakeKindIsRecognised() {
+        assertTrue(CallWake.isCallWake(mapOf("kind" to "call-wake")))
+        assertFalse(CallWake.isCallWake(mapOf("kind" to "message")))
+        assertFalse(CallWake.isCallWake(emptyMap()))
+        assertFalse(CallWake.isCallWake(mapOf("kind" to "call-wake ")))
+    }
+
+    // ---- wake decision: invite found vs none ----
+
+    @Test
+    fun liveInviteRings() {
+        val row = invite()
+        assertEquals(CallWake.Decision.Ring(row), CallWake.decide(listOf(row), now, activeCallIdHex = null))
+    }
+
+    @Test
+    fun noSignalsMeansNoVisibleWake() {
+        assertEquals(CallWake.Decision.NoLiveInvite, CallWake.decide(emptyList(), now, activeCallIdHex = null))
+    }
+
+    @Test
+    fun nonInviteSignalsNeverRing() {
+        val rows = listOf(
+            invite(kind = "accept"), invite(kind = "candidate"),
+            invite(kind = "decline"), invite(kind = "end"),
+        )
+        assertEquals(CallWake.Decision.NoLiveInvite, CallWake.decide(rows, now, activeCallIdHex = null))
+    }
+
+    @Test
+    fun staleInviteNeverRings() {
+        // Past the 30 s ring window the invite counts as missed, not live.
+        val stale = invite(createdAt = now - 31)
+        assertEquals(CallWake.Decision.NoLiveInvite, CallWake.decide(listOf(stale), now, activeCallIdHex = null))
+    }
+
+    @Test
+    fun inviteAtRingWindowEdgeStillRings() {
+        val edge = invite(createdAt = now - 30)
+        assertEquals(CallWake.Decision.Ring(edge), CallWake.decide(listOf(edge), now, activeCallIdHex = null))
+    }
+
+    @Test
+    fun fingerprintMismatchNeverRings() {
+        val bad = invite(fingerprint = "00:11:22")
+        assertEquals(CallWake.Decision.NoLiveInvite, CallWake.decide(listOf(bad), now, activeCallIdHex = null))
+        val emptyPayload = invite(payload = "")
+        assertEquals(CallWake.Decision.NoLiveInvite, CallWake.decide(listOf(emptyPayload), now, activeCallIdHex = null))
+    }
+
+    @Test
+    fun newestLiveInviteWins() {
+        val older = invite(callId = "aa".repeat(16), createdAt = now - 20)
+        val newer = invite(callId = "dd".repeat(16), createdAt = now - 2)
+        assertEquals(CallWake.Decision.Ring(newer), CallWake.decide(listOf(older, newer), now, activeCallIdHex = null))
+    }
+
+    // ---- no-double-ring guard ----
+
+    @Test
+    fun sameCallAlreadyRingingDoesNotRingAgain() {
+        val row = invite()
+        assertEquals(
+            CallWake.Decision.AlreadyHandling(row.callIdHex),
+            CallWake.decide(listOf(row), now, activeCallIdHex = row.callIdHex),
+        )
+        // Case-insensitive: hex casing must not defeat the guard.
+        assertEquals(
+            CallWake.Decision.AlreadyHandling(row.callIdHex),
+            CallWake.decide(listOf(row), now, activeCallIdHex = row.callIdHex.uppercase()),
+        )
+    }
+
+    @Test
+    fun differentCallWhileBusyDoesNotRing() {
+        val row = invite(callId = "dd".repeat(16))
+        val busy = "ee".repeat(16)
+        assertEquals(
+            CallWake.Decision.AlreadyHandling(busy),
+            CallWake.decide(listOf(row), now, activeCallIdHex = busy),
+        )
+    }
+
+    @Test
+    fun blankActiveIdMeansIdle() {
+        val row = invite()
+        assertEquals(CallWake.Decision.Ring(row), CallWake.decide(listOf(row), now, activeCallIdHex = ""))
+        assertEquals(CallWake.Decision.Ring(row), CallWake.decide(listOf(row), now, activeCallIdHex = null))
+    }
+
+    // ---- registration gate + log-safe prefix ----
+
+    @Test
+    fun registrationRequiresEnrollmentAndToken() {
+        assertTrue(PushRegistrationLogic.shouldRegister(enrolled = true, token = "tok12345"))
+        assertFalse(PushRegistrationLogic.shouldRegister(enrolled = false, token = "tok12345"))
+        assertFalse(PushRegistrationLogic.shouldRegister(enrolled = true, token = null))
+        assertFalse(PushRegistrationLogic.shouldRegister(enrolled = true, token = ""))
+        assertFalse(PushRegistrationLogic.shouldRegister(enrolled = true, token = "   "))
+    }
+
+    @Test
+    fun tokenPrefixIsFirstEightOnly() {
+        assertEquals("abcd1234", PushRegistrationLogic.tokenPrefix("abcd1234efgh5678"))
+        assertEquals("short", PushRegistrationLogic.tokenPrefix("short"))
+        assertEquals("", PushRegistrationLogic.tokenPrefix(null))
+        assertEquals("", PushRegistrationLogic.tokenPrefix(""))
+    }
+}

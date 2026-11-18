@@ -130,7 +130,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val fams = store.loadAll(); val active = store.activeIndex().coerceIn(0, maxOf(0, fams.size - 1))
         val enrolled = fams.getOrNull(active)?.identity?.enrolled == true
         _state.update { it.copy(families = fams, activeFamily = active, screen = if (enrolled) Screen.HOUSE else if (fams.isEmpty()) Screen.FIRST_RUN else Screen.PENDING, nodeUrl = fams.getOrNull(active)?.identity?.nodeBaseUrl?.ifEmpty { it.nodeUrl } ?: it.nodeUrl, pairingCode = fams.getOrNull(active)?.pairingCode, enrollmentStatus = if (enrolled) null else "pending", parentInviteId = fams.getOrNull(active)?.parentInviteId, parentInviteCreatedAt = fams.getOrNull(active)?.parentInviteCreatedAt ?: 0L) }
-        if (enrolled) { syncLocationRuntime(); loadHouse(); startCallPolling() } else if (fams.getOrNull(active)?.pairingCode != null) startPolling()
+        if (enrolled) { syncLocationRuntime(); loadHouse(); startCallPolling(); PushRegistrar.registerCurrentToken(getApplication()) } else if (fams.getOrNull(active)?.pairingCode != null) startPolling()
     }
 
     private fun family(): Family? = _state.value.families.getOrNull(_state.value.activeFamily)
@@ -178,7 +178,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         fam.lastEntered["__init__"] = System.currentTimeMillis() / 1000
         val fams = _state.value.families + fam
         _state.update { it.copy(families = fams, activeFamily = fams.lastIndex, screen = Screen.HOUSE, notice = "Founder setup complete. You are the first member.", pairingCode = null) }
-        groupSessions = GroupSessions(fam.identity); persist(); loadHouseInternal()
+        groupSessions = GroupSessions(fam.identity); persist(); PushRegistrar.registerCurrentToken(getApplication()); loadHouseInternal()
     }
 
     fun beginJoin(name: String, inviteCode: String?, inviteId: String?) = run {
@@ -214,7 +214,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val fams = _state.value.families.toMutableList()
             fams[_state.value.activeFamily] = fam?.copy(identity = id.copy(enrolled = true)) ?: Family(id.copy(enrolled = true), null)
             _state.update { it.copy(families = fams, screen = Screen.HOUSE, notice = "Approved — welcome to the family.", pairingCode = null) }
-            groupSessions = GroupSessions(fams[_state.value.activeFamily].identity); persist(); loadHouseInternal()
+            groupSessions = GroupSessions(fams[_state.value.activeFamily].identity); persist(); PushRegistrar.registerCurrentToken(getApplication()); loadHouseInternal()
         } else if (status.status == "expired" || status.status == "unknown") {
             android.util.Log.i(BLE_LOG_TAG, "join flow: pending poll says ${status.status}, stopping poll and joiner advertising")
             stopPolling(); stopJoinerPresence()
@@ -1184,6 +1184,22 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             override fun onCallEnded(reason: String) { closeCallEngine() }
             override fun onSnapshot(snapshot: CallSnapshot) {
                 _state.update { it.copy(call = snapshot) }
+                // K24 no-double-ring + notification dismissal: whichever
+                // path (foreground polling or push) presented the call,
+                // the registry names it once, and the wake notification
+                // goes away as soon as the call is answered or ends.
+                val previousActive = ActiveCallRegistry.activeCallIdHex
+                when (snapshot.phase) {
+                    CallPhase.IDLE -> {
+                        if (previousActive != null) CallWakeNotifier.cancel(getApplication(), previousActive)
+                        ActiveCallRegistry.clear()
+                    }
+                    CallPhase.INCOMING -> ActiveCallRegistry.markActive(snapshot.callIdHex)
+                    else -> {
+                        ActiveCallRegistry.markActive(snapshot.callIdHex)
+                        CallWakeNotifier.cancel(getApplication(), snapshot.callIdHex)
+                    }
+                }
                 if (snapshot.phase == CallPhase.IDLE) closeCallEngine()
             }
         })
@@ -1360,6 +1376,42 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun stopCallPolling() { callPollJob?.cancel(); callPollJob = null }
+
+    /**
+     * K24: the full-screen wake intent opened the app for [callIdHex].
+     * Fetch the box's signals for this device and feed them to the same
+     * call state machine the foreground polling drives, so the existing
+     * incoming-call UI rings — once. If that call is already being
+     * shown (foreground polling beat the push), do not ring it again;
+     * if another call is active, leave it alone.
+     */
+    fun handleCallWake(callIdHex: String?) {
+        if (callIdHex.isNullOrBlank()) return
+        val id = identity() ?: return
+        if (!id.enrolled) return
+        val machine = ensureCallMachine() ?: return
+        // The in-app UI is taking over presentation from the notification.
+        CallWakeNotifier.cancel(getApplication(), callIdHex)
+        val current = machine.snapshot
+        if (current.phase != CallPhase.IDLE) {
+            if (!current.callIdHex.equals(callIdHex, ignoreCase = true)) {
+                android.util.Log.i(PUSH_LOG_TAG, "push: wake opened the app during a different call; leaving it alone")
+            }
+            return
+        }
+        viewModelScope.launch {
+            try {
+                val now = System.currentTimeMillis() / 1000
+                val rows = withContext(Dispatchers.IO) { client().callSignals(id, now - Calls.RETENTION_SECONDS) }
+                val m = ensureCallMachine() ?: return@launch
+                if (m.snapshot.phase != CallPhase.IDLE) return@launch
+                for (row in rows.sortedBy { it.createdAt }) m.onSignalRow(row, System.currentTimeMillis() / 1000)
+                m.tick(System.currentTimeMillis() / 1000)
+            } catch (e: Exception) {
+                android.util.Log.w(PUSH_LOG_TAG, "push: wake could not load the waiting call: ${e.message}")
+            }
+        }
+    }
 
     fun openKitchen() { _state.update { it.copy(screen = Screen.KITCHEN) }; loadEvents(); loadLocations() }
     fun openSettings() { _state.update { it.copy(screen = Screen.SETTINGS) }; loadHouse() }
@@ -1545,5 +1597,5 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun resetAll() { stopPolling(); stopCallPolling(); cancelTvAutoOff(); callMachine = null; closeCallEngine(); stopJoinerPresence(); stopParentPresence(); unregisterWhileListener(); try { LocationService.sync(getApplication()) } catch (e: Exception) { }; knownPending.clear(); sightings = emptyList(); store.clear(); try { getApplication<Application>().stopService(android.content.Intent(getApplication(), LocationService::class.java)) } catch (e: Exception) { }; groupSessions = null; _state.update { UiState(nodeUrl = it.nodeUrl) } }
+    fun resetAll() { PushRegistrar.unregister(getApplication(), _state.value.families); ActiveCallRegistry.clear(); stopPolling(); stopCallPolling(); cancelTvAutoOff(); callMachine = null; closeCallEngine(); stopJoinerPresence(); stopParentPresence(); unregisterWhileListener(); try { LocationService.sync(getApplication()) } catch (e: Exception) { }; knownPending.clear(); sightings = emptyList(); store.clear(); try { getApplication<Application>().stopService(android.content.Intent(getApplication(), LocationService::class.java)) } catch (e: Exception) { }; groupSessions = null; _state.update { UiState(nodeUrl = it.nodeUrl) } }
 }

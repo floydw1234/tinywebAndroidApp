@@ -62,6 +62,8 @@ import java.util.Date
 import java.util.Locale
 
 class MainActivity : ComponentActivity() {
+    private val appViewModel: AppViewModel by lazy { androidx.lifecycle.ViewModelProvider(this)[AppViewModel::class.java] }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
@@ -70,10 +72,24 @@ class MainActivity : ComponentActivity() {
                 // call overlay) draws under the status bar. The surface
                 // background still fills the inset area; only content is held below it.
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-                    Box(Modifier.fillMaxSize().statusBarsPadding()) { TinyWebApp() }
+                    Box(Modifier.fillMaxSize().statusBarsPadding()) { TinyWebApp(appViewModel) }
                 }
             }
         }
+        handleWakeIntent(intent)
+    }
+
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleWakeIntent(intent)
+    }
+
+    /** K24: a call wake's full-screen intent hands its call id to the call engine paths. */
+    private fun handleWakeIntent(intent: android.content.Intent?) {
+        val callIdHex = intent?.getStringExtra(CallWakeNotifier.EXTRA_WAKE_CALL_ID) ?: return
+        intent.removeExtra(CallWakeNotifier.EXTRA_WAKE_CALL_ID)
+        appViewModel.handleCallWake(callIdHex)
     }
 }
 
@@ -83,6 +99,20 @@ private fun fmtEvent(ts: Long): String = SimpleDateFormat("EEE d MMM HH:mm", Loc
 @Composable
 fun TinyWebApp(vm: AppViewModel = viewModel()) {
     val s by vm.state.collectAsState()
+    // K24: call wake notifications need POST_NOTIFICATIONS on Android 13+;
+    // requested once, in the same launcher style as the other permissions.
+    val notifContext = androidx.compose.ui.platform.LocalContext.current
+    val notifLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
+    ) { /* Refused stays refused: calls still ring in-app while TinyWeb is open. */ }
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        CallWakeNotifier.ensureChannel(notifContext)
+        if (android.os.Build.VERSION.SDK_INT >= 33 &&
+            androidx.core.content.ContextCompat.checkSelfPermission(notifContext, android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
+            notifLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
     // System back goes up one level (see Navigation.kt); only at the
     // House home / untouched first-run is it left to the system to exit.
     // A live call overlay swallows it so a call is never hung up by back.

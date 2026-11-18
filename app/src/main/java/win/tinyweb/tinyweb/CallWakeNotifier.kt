@@ -1,0 +1,76 @@
+package win.tinyweb.tinyweb
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.os.Build
+
+/**
+ * The "Calls" notification for a push-woken incoming call (K24): a
+ * high-importance channel with a full-screen intent that opens
+ * MainActivity, which hands the call id to the existing K7
+ * incoming-call UI. The notification itself carries no caller name —
+ * the wake payload had none, and the name appears in the call UI once
+ * the box's signals have been loaded there.
+ */
+object CallWakeNotifier {
+    const val CHANNEL_ID = "tinyweb_calls"
+    const val EXTRA_WAKE_CALL_ID = "win.tinyweb.tinyweb.WAKE_CALL_ID"
+
+    fun ensureChannel(context: Context) {
+        val nm = context.getSystemService(NotificationManager::class.java) ?: return
+        if (nm.getNotificationChannel(CHANNEL_ID) == null) {
+            nm.createNotificationChannel(
+                NotificationChannel(CHANNEL_ID, "Calls", NotificationManager.IMPORTANCE_HIGH).apply {
+                    description = "Incoming family calls"
+                },
+            )
+        }
+    }
+
+    fun notificationId(callIdHex: String): Int = 10_000 + (callIdHex.hashCode() and 0x3FFF)
+
+    /** Intent that opens the app on the incoming call [callIdHex]. */
+    fun openCallIntent(context: Context, callIdHex: String): Intent =
+        Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(EXTRA_WAKE_CALL_ID, callIdHex)
+        }
+
+    fun showIncomingCall(context: Context, callIdHex: String) {
+        ensureChannel(context)
+        val intent = openCallIntent(context, callIdHex)
+        val pending = PendingIntent.getActivity(
+            context, notificationId(callIdHex), intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val notification = Notification.Builder(context, CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.sym_call_incoming)
+            .setContentTitle("Incoming call")
+            .setContentText("A family member is calling.")
+            .setCategory(Notification.CATEGORY_CALL)
+            .setVisibility(Notification.VISIBILITY_PRIVATE)
+            .setAutoCancel(true)
+            .setContentIntent(pending)
+            .setFullScreenIntent(pending, true)
+            .build()
+        val nm = context.getSystemService(NotificationManager::class.java) ?: return
+        if (Build.VERSION.SDK_INT >= 34 && !nm.canUseFullScreenIntent()) {
+            // The OS has not granted full-screen calls to this app; the
+            // high-importance notification still rings as a heads-up.
+            android.util.Log.i(PUSH_LOG_TAG, "push: full-screen intent not granted by the OS; posting a heads-up call notification")
+        }
+        nm.notify(notificationId(callIdHex), notification)
+    }
+
+    fun cancel(context: Context, callIdHex: String) {
+        if (callIdHex.isBlank()) return
+        try {
+            context.getSystemService(NotificationManager::class.java)
+                ?.cancel(notificationId(callIdHex))
+        } catch (e: Exception) { }
+    }
+}

@@ -276,6 +276,13 @@ class NodeClient(var baseUrl: String, val apiKey: String = "") {
             append("}")
         }
 
+        /** POST /push/register body: this device's FCM token for its member (K24). */
+        fun pushRegisterBody(token: String): String =
+            "{\"platform\":\"fcm\",\"token\":\"${jsonEscapeValue(token)}\"}"
+
+        /** POST /push/unregister body: drop this device's FCM registration (K24). */
+        fun pushUnregisterBody(): String = "{\"platform\":\"fcm\"}"
+
         fun extractJsonStringArray(json: String, key: String): List<String> {
             val needle = "\"$key\""
             val idx = json.indexOf(needle)
@@ -760,6 +767,26 @@ class NodeClient(var baseUrl: String, val apiKey: String = "") {
                 createdAt = extractJsonLong(obj, "created_at") ?: 0L,
             )
         }
+    }
+
+    // ---- Push (K24): FCM token registration for call wake-ups ----
+
+    /** POST /push/register (signed like the other member endpoints). */
+    fun pushRegister(identity: Identity, token: String) {
+        val (code, bytes) = openConnection(
+            "POST", "/push/register", "", identity,
+            pushRegisterBody(token).toByteArray(Charsets.UTF_8), "application/json",
+        )
+        check(code in 200..299) { "push register failed: ${errorMessage(bytes, code)}" }
+    }
+
+    /** POST /push/unregister (signed): the box stops waking this device. */
+    fun pushUnregister(identity: Identity) {
+        val (code, bytes) = openConnection(
+            "POST", "/push/unregister", "", identity,
+            pushUnregisterBody().toByteArray(Charsets.UTF_8), "application/json",
+        )
+        check(code in 200..299) { "push unregister failed: ${errorMessage(bytes, code)}" }
     }
 
     fun contentRecent(identity: Identity, forHex: String, contentType: Int, limit: Int = 100): List<FetchedEnvelope> {
