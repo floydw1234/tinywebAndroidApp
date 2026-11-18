@@ -268,4 +268,51 @@ object TvMath {
     /** Drift correction: seek only past the threshold, never constant micro-seeks. */
     fun shouldResync(localPositionSeconds: Long, livePositionSeconds: Long): Boolean =
         kotlin.math.abs(localPositionSeconds - livePositionSeconds) > DRIFT_THRESHOLD_SECONDS
+
+    /** Seconds after the end is reached before the holder turns the TV off. */
+    const val STANDBY_AUTO_OFF_SECONDS: Long = 60L
+
+    /**
+     * Standing by: a playing TV whose live position has reached the
+     * item's runtime. Derived locally by holder and followers alike
+     * from the TV state + the library item's runtime; no server state.
+     * An unknown runtime (<= 0) or a non-playing status never stands by,
+     * so a seek back under the runtime cancels it.
+     */
+    fun isStandingBy(state: TvStateRow, runtimeSeconds: Long, nowSeconds: Long): Boolean =
+        runtimeSeconds > 0 && state.status == "playing" &&
+            livePositionSeconds(state, nowSeconds) >= runtimeSeconds
+
+    fun isStandingBy(state: TvState, runtimeSeconds: Long, nowSeconds: Long): Boolean =
+        runtimeSeconds > 0 && state.status == "playing" &&
+            livePositionSeconds(state, nowSeconds) >= runtimeSeconds
+
+    /** Display position: the live position clamped at the runtime, so the timer stops at the end. */
+    fun displayPositionSeconds(state: TvStateRow, runtimeSeconds: Long, nowSeconds: Long): Long {
+        val live = livePositionSeconds(state, nowSeconds)
+        return if (runtimeSeconds > 0) minOf(live, runtimeSeconds) else live
+    }
+
+    fun displayPositionSeconds(state: TvState, runtimeSeconds: Long, nowSeconds: Long): Long {
+        val live = livePositionSeconds(state, nowSeconds)
+        return if (runtimeSeconds > 0) minOf(live, runtimeSeconds) else live
+    }
+
+    /** When playback reaches the end: stamped_at + (runtime - position_seconds). Null when not playing or runtime unknown. */
+    fun endTimeSeconds(state: TvStateRow, runtimeSeconds: Long): Long? {
+        if (runtimeSeconds <= 0 || state.status != "playing") return null
+        return state.stampedAt + (runtimeSeconds - state.positionSeconds)
+    }
+
+    fun endTimeSeconds(state: TvState, runtimeSeconds: Long): Long? {
+        if (runtimeSeconds <= 0 || state.status != "playing") return null
+        return state.stampedAt + (runtimeSeconds - state.positionSeconds)
+    }
+
+    /** Auto-off deadline: [STANDBY_AUTO_OFF_SECONDS] after the end. May already be past when first observed. */
+    fun autoOffDeadlineSeconds(state: TvStateRow, runtimeSeconds: Long): Long? =
+        endTimeSeconds(state, runtimeSeconds)?.plus(STANDBY_AUTO_OFF_SECONDS)
+
+    fun autoOffDeadlineSeconds(state: TvState, runtimeSeconds: Long): Long? =
+        endTimeSeconds(state, runtimeSeconds)?.plus(STANDBY_AUTO_OFF_SECONDS)
 }
