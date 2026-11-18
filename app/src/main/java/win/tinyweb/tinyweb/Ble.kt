@@ -27,6 +27,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.ParcelUuid
+import android.util.Log
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
@@ -64,21 +65,30 @@ private val CCCD_UUID: UUID = UUID.fromString("00002902-0001-1000-8000-00805f9b3
 private fun bluetoothAdapter(context: Context): BluetoothAdapter? =
     (context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter
 
+/** Logcat tag for all BLE diagnostics. */
+internal const val BLE_LOG_TAG = "TinyWebBLE"
+
 /** Legacy advertising packet limit in bytes. */
 internal const val LEGACY_ADVERTISE_LIMIT_BYTES = 31
 
 /**
- * On-air size of the presence payload in a legacy packet: 3 bytes of
- * flags the stack adds, the 128-bit service UUID AD structure
- * (2 + 16), and the service-data AD structure (2 + 16 + payload).
- * With the 8-byte service data this is 47 bytes, over
- * [LEGACY_ADVERTISE_LIMIT_BYTES] — hence extended advertising below.
+ * On-air size of the whole presence payload in one legacy packet:
+ * 3 bytes of flags the stack adds, the 128-bit service UUID AD
+ * structure (2 + 16), and the service-data AD structure
+ * (2 + 16 + payload). With the 8-byte service data this is 47 bytes,
+ * over [LEGACY_ADVERTISE_LIMIT_BYTES] — hence the split below.
  */
 internal fun legacyAdvertisePacketBytes(serviceDataBytes: Int): Int =
     3 + (2 + 16) + (2 + 16 + serviceDataBytes)
 
-/** Extended advertising is used whenever the adapter supports it. */
-internal fun useExtendedAdvertising(extendedSupported: Boolean): Boolean = extendedSupported
+/** Legacy primary packet: flags (3) + 128-bit service UUID AD (2 + 16) = 21 bytes. */
+internal fun legacyPrimaryPacketBytes(): Int = 3 + (2 + 16)
+
+/** Legacy scan-response packet: service-data AD (2 + 16 + payload) = 26 bytes for 8-byte data. */
+internal fun legacyScanResponsePacketBytes(serviceDataBytes: Int): Int = (2 + 16 + serviceDataBytes)
+
+/** Extended advertising is a fallback only, tried once after a legacy start error. */
+internal fun shouldTryExtendedFallback(extendedAlreadyTried: Boolean): Boolean = !extendedAlreadyTried
 
 /** One radio sighting of a joining phone advertising the presence service. */
 data class BleSighting(
@@ -109,6 +119,8 @@ class PresenceAdvertiser(private val context: Context) {
     private var gattServer: BluetoothGattServer? = null
     private var responseChar: BluetoothGattCharacteristic? = null
     private var usingExtendedAdvertising = false
+    private var extendedFallbackTried = false
+    private var pendingServiceData: ByteArray? = null
     private var displayName: String = ""
     private val machine = JoinerPresenceMachine()
     private val writeBuffers = mutableMapOf<String, ByteArray>()
@@ -127,6 +139,10 @@ class PresenceAdvertiser(private val context: Context) {
         val manager = context.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager
         if (gattServer == null) {
             val server = manager.openGattServer(context, object : BluetoothGattServerCallback() {
+                override fun onConnectionStateChange(device: BluetoothDevice, status: Int, newState: Int) {
+                    Log.i(BLE_LOG_TAG, "GATT server connection state device=${device.address} status=$status newState=$newState")
+                }
+
                 override fun onCharacteristicReadRequest(
                     device: BluetoothDevice, requestId: Int, offset: Int, characteristic: BluetoothGattCharacteristic,
                 ) {
@@ -204,62 +220,153 @@ class PresenceAdvertiser(private val context: Context) {
             server.addService(service)
         }
 
-        val advertiser = adapter.bluetoothLeAdvertiser
-        if (advertiser == null) { onState?.invoke(PresenceBluetoothState.UNSUPPORTED, null); return }
+        if (adapter.bluetoothLeAdvertiser == null) {
+            Log.e(BLE_LOG_TAG, "advertising unsupported: no BluetoothLeAdvertiser")
+            onState?.invoke(PresenceBluetoothState.UNSUPPORTED, null); return
+        }
+        // Legacy-first split (same payload, iOS-style overflow handling):
+        // primary packet carries the 128-bit service UUID only
+        // (21 bytes, fits 31), scan response carries the service data
+        // (26 bytes, fits 31). Extended advertising is only a fallback
+        // if the legacy start reports an error (see advertiseCallback).
+        pendingServiceData = serviceData.copyOf()
+        extendedFallbackTried = false
+        startLegacyAdvertising()
+    }
+
+    private fun startLegacyAdvertising() {
+        val advertiser = bluetoothAdapter(context)?.bluetoothLeAdvertiser ?: run {
+            Log.e(BLE_LOG_TAG, "legacy advertising failed: no BluetoothLeAdvertiser")
+            onState?.invoke(PresenceBluetoothState.UNSUPPORTED, null); return
+        }
+        val serviceData = pendingServiceData ?: return
+        usingExtendedAdvertising = false
+        val primary = AdvertiseData.Builder()
+            .setIncludeDeviceName(false).setIncludeTxPowerLevel(false)
+            .addServiceUuid(ParcelUuid(serviceUuid()))
+            .build()
+        val scanResponse = AdvertiseData.Builder()
+            .setIncludeDeviceName(false).setIncludeTxPowerLevel(false)
+            .addServiceData(ParcelUuid(serviceUuid()), serviceData)
+            .build()
+        val settings = AdvertiseSettings.Builder()
+            .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY)
+            .setConnectable(true).setTimeout(0).build()
+        try { advertiser.stopAdvertising(advertiseCallback) } catch (e: Exception) { }
+        Log.i(BLE_LOG_TAG, "starting legacy advertising primary=${legacyPrimaryPacketBytes()}B scanResponse=${legacyScanResponsePacketBytes(serviceData.size)}B")
+        try {
+            advertiser.startAdvertising(settings, primary, scanResponse, advertiseCallback)
+        } catch (e: Exception) {
+            Log.e(BLE_LOG_TAG, "legacy advertising start threw: ${e.message}", e)
+            handleLegacyStartFailure(errorCode = -1)
+        }
+    }
+
+    private fun startExtendedAdvertising() {
+        val adapter = bluetoothAdapter(context) ?: run {
+            Log.e(BLE_LOG_TAG, "extended advertising fallback failed: no adapter")
+            machine.onFail()
+            onError?.invoke("Bluetooth could not start advertising. Try again.")
+            return
+        }
+        val advertiser = adapter.bluetoothLeAdvertiser ?: run {
+            Log.e(BLE_LOG_TAG, "extended advertising fallback failed: no BluetoothLeAdvertiser")
+            machine.onFail()
+            onError?.invoke("Bluetooth could not start advertising. Try again.")
+            return
+        }
+        val serviceData = pendingServiceData ?: run {
+            Log.e(BLE_LOG_TAG, "extended advertising fallback failed: no service data")
+            machine.onFail()
+            onError?.invoke("Bluetooth could not start advertising. Try again.")
+            return
+        }
+        if (!adapter.isLeExtendedAdvertisingSupported) {
+            Log.e(BLE_LOG_TAG, "extended advertising fallback unavailable: adapter does not support it")
+            machine.onFail()
+            onError?.invoke("Bluetooth could not start advertising. Try again.")
+            return
+        }
+        usingExtendedAdvertising = true
         val data = AdvertiseData.Builder()
             .setIncludeDeviceName(false).setIncludeTxPowerLevel(false)
             .addServiceUuid(ParcelUuid(serviceUuid()))
             .addServiceData(ParcelUuid(serviceUuid()), serviceData)
             .build()
-        // This payload is 47 bytes on the wire (see
-        // legacyAdvertisePacketBytes), over the 31-byte legacy limit, so
-        // advertise it as a Bluetooth 5 extended advertisement where the
-        // adapter supports it; the legacy path below is only a fallback.
-        if (useExtendedAdvertising(adapter.isLeExtendedAdvertisingSupported)) {
-            usingExtendedAdvertising = true
-            val parameters = AdvertisingSetParameters.Builder()
-                .setLegacyMode(false)
-                .setConnectable(true)
-                .build()
-            try { advertiser.stopAdvertisingSet(advertisingSetCallback) } catch (e: Exception) { }
+        val parameters = AdvertisingSetParameters.Builder()
+            .setLegacyMode(false)
+            .setConnectable(true)
+            .build()
+        try { advertiser.stopAdvertisingSet(advertisingSetCallback) } catch (e: Exception) { }
+        Log.i(BLE_LOG_TAG, "starting extended advertising fallback")
+        try {
             advertiser.startAdvertisingSet(parameters, data, null, null, null, advertisingSetCallback)
-        } else {
+        } catch (e: Exception) {
+            Log.e(BLE_LOG_TAG, "extended advertising start threw: ${e.message}", e)
             usingExtendedAdvertising = false
-            val settings = AdvertiseSettings.Builder()
-                .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY)
-                .setConnectable(true).setTimeout(0).build()
-            try { advertiser.stopAdvertising(advertiseCallback) } catch (e: Exception) { }
-            advertiser.startAdvertising(settings, data, advertiseCallback)
+            machine.onFail()
+            onError?.invoke("Bluetooth could not start advertising. Try again.")
         }
-        onState?.invoke(PresenceBluetoothState.READY, null)
+    }
+
+    private fun handleLegacyStartFailure(errorCode: Int) {
+        Log.e(BLE_LOG_TAG, "legacy advertising start failed errorCode=$errorCode")
+        if (pendingServiceData == null) {
+            Log.i(BLE_LOG_TAG, "ignoring legacy failure after stop")
+            return
+        }
+        if (shouldTryExtendedFallback(extendedFallbackTried)) {
+            extendedFallbackTried = true
+            Log.i(BLE_LOG_TAG, "trying extended advertising fallback after legacy failure errorCode=$errorCode")
+            startExtendedAdvertising()
+        } else {
+            machine.onFail()
+            onError?.invoke("Bluetooth could not start advertising (error $errorCode). Try again.")
+        }
     }
 
     private val advertiseCallback = object : AdvertiseCallback() {
-        override fun onStartSuccess(settingsInEffect: AdvertiseSettings) { onState?.invoke(PresenceBluetoothState.READY, null) }
+        override fun onStartSuccess(settingsInEffect: AdvertiseSettings) {
+            usingExtendedAdvertising = false
+            Log.i(BLE_LOG_TAG, "advertising started via legacy (primary=service UUID, scanResponse=service data)")
+            onState?.invoke(PresenceBluetoothState.READY, null)
+        }
         override fun onStartFailure(errorCode: Int) {
-            machine.onFail()
-            onError?.invoke("Bluetooth could not start advertising (error $errorCode). Try again.")
+            handleLegacyStartFailure(errorCode)
         }
     }
 
     private val advertisingSetCallback = object : AdvertisingSetCallback() {
         override fun onAdvertisingSetStarted(advertisingSet: AdvertisingSet?, txPower: Int, status: Int) {
             if (status == AdvertisingSetCallback.ADVERTISE_SUCCESS) {
+                usingExtendedAdvertising = true
+                Log.i(BLE_LOG_TAG, "advertising started via extended fallback")
                 onState?.invoke(PresenceBluetoothState.READY, null)
             } else {
+                Log.e(BLE_LOG_TAG, "extended advertising start failed status=$status")
+                usingExtendedAdvertising = false
                 machine.onFail()
                 onError?.invoke("Bluetooth could not start advertising (error $status). Try again.")
             }
+        }
+        override fun onAdvertisingSetStopped(advertisingSet: AdvertisingSet?) {
+            Log.i(BLE_LOG_TAG, "extended advertising set stopped")
         }
     }
 
     fun stop() {
         machine.onStop()
+        Log.i(BLE_LOG_TAG, "advertising stopped via ${if (usingExtendedAdvertising) "extended" else "legacy"}")
+        pendingServiceData = null
         try {
             val advertiser = bluetoothAdapter(context)?.bluetoothLeAdvertiser
             if (usingExtendedAdvertising) advertiser?.stopAdvertisingSet(advertisingSetCallback)
             else advertiser?.stopAdvertising(advertiseCallback)
-        } catch (e: Exception) { }
+        } catch (e: Exception) {
+            Log.e(BLE_LOG_TAG, "advertising stop threw: ${e.message}", e)
+        }
+        usingExtendedAdvertising = false
+        extendedFallbackTried = false
     }
 
     fun close() {
@@ -300,6 +407,7 @@ class PresenceScanner(private val context: Context) {
         }
 
         override fun onScanFailed(errorCode: Int) {
+            Log.e(BLE_LOG_TAG, "scan failed errorCode=$errorCode")
             scanning = false
             onError("Bluetooth scanning could not start (error $errorCode). Try again.")
         }
@@ -391,6 +499,7 @@ class PresenceScanner(private val context: Context) {
 
                 val callback = object : BluetoothGattCallback() {
                     override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) {
+                        Log.i(BLE_LOG_TAG, "GATT client connection state address=$address status=$status newState=$newState")
                         if (newState == BluetoothProfile.STATE_CONNECTED) {
                             machine.onConnected(); g.discoverServices()
                         } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
