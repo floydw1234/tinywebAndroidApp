@@ -1464,6 +1464,26 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun openSettings() { _state.update { it.copy(screen = Screen.SETTINGS) }; loadHouse() }
     fun goHouse() { stopTvPolling(); _state.update { it.copy(screen = Screen.HOUSE, replyTo = null) }; loadHouse() }
 
+    /**
+     * One system-back press, routed by [backActionFor] through the same
+     * transitions the on-screen back/close buttons use. [BackAction.Exit]
+     * and [BackAction.Ignore] do nothing here: Exit leaves the press to
+     * the system (the activity finishes), and Ignore swallows it.
+     */
+    fun onSystemBack() {
+        when (backActionFor(_state.value)) {
+            BackAction.Exit, BackAction.Ignore -> Unit
+            BackAction.GoHouse -> goHouse()
+            BackAction.OpenLivingRoom -> openLivingRoom()
+            BackAction.OpenKitchen -> openKitchen()
+            BackAction.ClosePlayer -> closePlayer()
+            BackAction.CloseTvPlayer -> closeTvPlayer()
+            BackAction.CloseScanner -> closeScanner()
+            BackAction.AbandonJoin -> abandonJoin()
+            BackAction.ClearEntryRoute -> clearEntryRoute()
+        }
+    }
+
     private fun markEntered(key: String) {
         val fam = family() ?: return
         fam.lastEntered[key.lowercase()] = System.currentTimeMillis() / 1000

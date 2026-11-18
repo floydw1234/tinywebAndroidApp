@@ -83,6 +83,10 @@ private fun fmtEvent(ts: Long): String = SimpleDateFormat("EEE d MMM HH:mm", Loc
 @Composable
 fun TinyWebApp(vm: AppViewModel = viewModel()) {
     val s by vm.state.collectAsState()
+    // System back goes up one level (see Navigation.kt); only at the
+    // House home / untouched first-run is it left to the system to exit.
+    // A live call overlay swallows it so a call is never hung up by back.
+    androidx.activity.compose.BackHandler(enabled = backActionFor(s) != BackAction.Exit) { vm.onSystemBack() }
     Box(Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).padding(16.dp)) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
