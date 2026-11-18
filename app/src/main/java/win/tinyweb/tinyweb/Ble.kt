@@ -26,6 +26,8 @@ import android.bluetooth.le.ScanSettings
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.ParcelUuid
 import android.util.Log
 import androidx.core.content.ContextCompat
@@ -36,6 +38,7 @@ import win.tinyweb.wire.ParentExchangeMachine
 import win.tinyweb.wire.Presence
 import win.tinyweb.wire.PresenceBluetoothState
 import win.tinyweb.wire.RssiBand
+import win.tinyweb.wire.WatchedEnrollment
 import java.util.UUID
 import kotlin.coroutines.resume
 
@@ -57,7 +60,7 @@ object BlePermissions {
 }
 
 private fun serviceUuid(): UUID = UUID.fromString(Presence.SERVICE_UUID)
-private fun nameUuid(): UUID = UUID.fromString(Presence.NAME_UUID)
+private fun identityUuid(): UUID = UUID.fromString(Presence.IDENTITY_UUID)
 private fun challengeUuid(): UUID = UUID.fromString(Presence.CHALLENGE_UUID)
 private fun responseUuid(): UUID = UUID.fromString(Presence.RESPONSE_UUID)
 private val CCCD_UUID: UUID = UUID.fromString("00002902-0001-1000-8000-00805f9b34fb")
@@ -90,26 +93,33 @@ internal fun legacyScanResponsePacketBytes(serviceDataBytes: Int): Int = (2 + 16
 /** Extended advertising is a fallback only, tried once after a legacy start error. */
 internal fun shouldTryExtendedFallback(extendedAlreadyTried: Boolean): Boolean = !extendedAlreadyTried
 
-/** One radio sighting of a joining phone advertising the presence service. */
+/** App-level timeout for one connect-first GATT connection attempt. */
+internal const val PRESENCE_CONNECT_TIMEOUT_MS = 10_000L
+
+/**
+ * One joining phone identified over GATT: the parent connected, read its
+ * IDENTITY characteristic, and matched its token to a watched enrollment.
+ * Carries no advertisement bytes — identification happens after connect.
+ */
 data class BleSighting(
     val address: String,
-    val serviceData: ByteArray,
     val rssi: Int,
     var name: String? = null,
+    var code: String? = null,
 ) {
     val band: RssiBand get() = RssiBand.of(rssi)
 
     override fun equals(other: Any?): Boolean =
-        other is BleSighting && address == other.address && serviceData.contentEquals(other.serviceData) && rssi == other.rssi && name == other.name
+        other is BleSighting && address == other.address && rssi == other.rssi && name == other.name && code == other.code
 
     override fun hashCode(): Int = address.hashCode()
 }
 
 /**
- * Joiner side: advertises the presence service with the enrollment
- * service-data, serves NAME, answers CHALLENGE with the device key's
- * signature (via [Presence] + the wire state machine), exposes it on
- * RESPONSE. Mirror of iOS PresenceAdvertiser.
+ * Joiner side: advertises only the presence service UUID, serves the
+ * IDENTITY characteristic (token bytes + display name) over GATT, answers
+ * CHALLENGE with the device key's signature (via [Presence] + the wire
+ * state machine), exposes it on RESPONSE. Mirror of iOS PresenceAdvertiser.
  */
 @SuppressLint("MissingPermission")
 class PresenceAdvertiser(private val context: Context) {
@@ -121,6 +131,9 @@ class PresenceAdvertiser(private val context: Context) {
     private var usingExtendedAdvertising = false
     private var extendedFallbackTried = false
     private var pendingServiceData: ByteArray? = null
+    private var identityValue: ByteArray = ByteArray(0)
+    private var serviceLive = false
+    private var advertisingWanted = false
     private var displayName: String = ""
     private val machine = JoinerPresenceMachine()
     private val writeBuffers = mutableMapOf<String, ByteArray>()
@@ -128,8 +141,9 @@ class PresenceAdvertiser(private val context: Context) {
     val isAdvertising: Boolean get() = machine.state == win.tinyweb.wire.JoinerPresenceState.ADVERTISING ||
         machine.state == win.tinyweb.wire.JoinerPresenceState.RESPONDED
 
-    fun start(displayName: String, serviceData: ByteArray, signer: (nonce: ByteArray, parentPubkey: ByteArray) -> ByteArray) {
+    fun start(displayName: String, identityToken: ByteArray, signer: (nonce: ByteArray, parentPubkey: ByteArray) -> ByteArray) {
         this.displayName = displayName
+        this.identityValue = Presence.identityValue(identityToken, displayName)
         val adapter = bluetoothAdapter(context)
         if (adapter == null) { onState?.invoke(PresenceBluetoothState.UNSUPPORTED, null); return }
         if (!adapter.isEnabled) { onState?.invoke(PresenceBluetoothState.BLUETOOTH_OFF, null); return }
@@ -139,6 +153,16 @@ class PresenceAdvertiser(private val context: Context) {
         val manager = context.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager
         if (gattServer == null) {
             val server = manager.openGattServer(context, object : BluetoothGattServerCallback() {
+                override fun onServiceAdded(status: Int, service: BluetoothGattService) {
+                    Log.i(BLE_LOG_TAG, "GATT service added status=$status uuid=${service.uuid}")
+                    if (status == BluetoothGatt.GATT_SUCCESS && service.uuid == serviceUuid()) {
+                        serviceLive = true
+                        // Never advertise before the service is live: an iOS
+                        // central that connects early would find no service.
+                        if (advertisingWanted) startLegacyAdvertising()
+                    }
+                }
+
                 override fun onConnectionStateChange(device: BluetoothDevice, status: Int, newState: Int) {
                     Log.i(BLE_LOG_TAG, "GATT server connection state device=${device.address} status=$status newState=$newState")
                 }
@@ -147,14 +171,32 @@ class PresenceAdvertiser(private val context: Context) {
                     device: BluetoothDevice, requestId: Int, offset: Int, characteristic: BluetoothGattCharacteristic,
                 ) {
                     val value = when (characteristic.uuid) {
-                        nameUuid() -> displayName.toByteArray(Charsets.UTF_8)
+                        identityUuid() -> identityValue
                         responseUuid() -> machine.signature ?: ByteArray(0)
-                        else -> { gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_FAILURE, 0, null); return }
+                        else -> { gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_FAILURE, offset, null); return }
                     }
-                    if (offset > value.size) {
-                        gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_FAILURE, 0, null); return
+                    // Honour offset so the 64-byte signature works as a long read.
+                    val slice = Presence.readSlice(value, offset)
+                    if (slice == null) {
+                        gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_FAILURE, offset, null); return
                     }
-                    gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, value.copyOfRange(offset, value.size))
+                    gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, slice)
+                }
+
+                override fun onDescriptorReadRequest(
+                    device: BluetoothDevice, requestId: Int, offset: Int, descriptor: BluetoothGattDescriptor,
+                ) {
+                    val slice = Presence.readSlice(descriptor.value ?: ByteArray(0), offset)
+                    if (slice == null) gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_FAILURE, offset, null)
+                    else gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, slice)
+                }
+
+                override fun onDescriptorWriteRequest(
+                    device: BluetoothDevice, requestId: Int, descriptor: BluetoothGattDescriptor,
+                    preparedWrite: Boolean, responseNeeded: Boolean, offset: Int, value: ByteArray,
+                ) {
+                    descriptor.value = value
+                    gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, value)
                 }
 
                 override fun onCharacteristicWriteRequest(
@@ -162,7 +204,7 @@ class PresenceAdvertiser(private val context: Context) {
                     preparedWrite: Boolean, responseNeeded: Boolean, offset: Int, value: ByteArray,
                 ) {
                     if (characteristic.uuid != challengeUuid()) {
-                        if (responseNeeded) gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_FAILURE, 0, null)
+                        gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_FAILURE, offset, null)
                         return
                     }
                     val key = device.address
@@ -181,7 +223,7 @@ class PresenceAdvertiser(private val context: Context) {
                         writeBuffers.remove(key)
                     }
                     if (preparedWrite) {
-                        if (responseNeeded) gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, value)
+                        gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, value)
                         return
                     }
                     val ok = machine.onChallenge(assembled, signer)
@@ -193,16 +235,16 @@ class PresenceAdvertiser(private val context: Context) {
                     } else {
                         onError?.invoke("This phone could not answer the parent nearby. Try again.")
                     }
-                    if (responseNeeded) {
-                        gattServer?.sendResponse(
-                            device, requestId,
-                            if (ok) BluetoothGatt.GATT_SUCCESS else BluetoothGatt.GATT_FAILURE, 0, null,
-                        )
-                    }
+                    gattServer?.sendResponse(
+                        device, requestId,
+                        if (ok) BluetoothGatt.GATT_SUCCESS else BluetoothGatt.GATT_FAILURE, 0, null,
+                    )
                 }
             })
             gattServer = server
-            val nameChar = BluetoothGattCharacteristic(nameUuid(), BluetoothGattCharacteristic.PROPERTY_READ, BluetoothGattCharacteristic.PERMISSION_READ)
+            // All permissions stay open: no encryption-required flags, which
+            // would trigger pairing flows on iOS centrals.
+            val identityChar = BluetoothGattCharacteristic(identityUuid(), BluetoothGattCharacteristic.PROPERTY_READ, BluetoothGattCharacteristic.PERMISSION_READ)
             val challengeChar = BluetoothGattCharacteristic(
                 challengeUuid(),
                 BluetoothGattCharacteristic.PROPERTY_WRITE or BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE,
@@ -216,7 +258,7 @@ class PresenceAdvertiser(private val context: Context) {
             respChar.addDescriptor(BluetoothGattDescriptor(CCCD_UUID, BluetoothGattDescriptor.PERMISSION_READ or BluetoothGattDescriptor.PERMISSION_WRITE))
             responseChar = respChar
             val service = BluetoothGattService(serviceUuid(), BluetoothGattService.SERVICE_TYPE_PRIMARY)
-            service.addCharacteristic(nameChar); service.addCharacteristic(challengeChar); service.addCharacteristic(respChar)
+            service.addCharacteristic(identityChar); service.addCharacteristic(challengeChar); service.addCharacteristic(respChar)
             server.addService(service)
         }
 
@@ -224,14 +266,18 @@ class PresenceAdvertiser(private val context: Context) {
             Log.e(BLE_LOG_TAG, "advertising unsupported: no BluetoothLeAdvertiser")
             onState?.invoke(PresenceBluetoothState.UNSUPPORTED, null); return
         }
-        // Legacy-first split (same payload, iOS-style overflow handling):
-        // primary packet carries the 128-bit service UUID only
-        // (21 bytes, fits 31), scan response carries the service data
-        // (26 bytes, fits 31). Extended advertising is only a fallback
-        // if the legacy start reports an error (see advertiseCallback).
-        pendingServiceData = serviceData.copyOf()
+        // K13 legacy advertising shape stays: primary packet carries the
+        // 128-bit service UUID only (21 bytes, fits 31); the scan response
+        // keeps the token bytes as a harmless hint (26 bytes, fits 31) that
+        // nothing depends on — identification happens over GATT. Extended
+        // advertising is only a fallback if the legacy start reports an
+        // error (see advertiseCallback). Advertising waits for
+        // onServiceAdded when the service was just created.
+        pendingServiceData = identityToken.copyOf()
+        advertisingWanted = true
         extendedFallbackTried = false
-        startLegacyAdvertising()
+        if (serviceLive) startLegacyAdvertising()
+        else Log.i(BLE_LOG_TAG, "waiting for GATT service before advertising")
     }
 
     private fun startLegacyAdvertising() {
@@ -357,6 +403,7 @@ class PresenceAdvertiser(private val context: Context) {
     fun stop() {
         machine.onStop()
         Log.i(BLE_LOG_TAG, "advertising stopped via ${if (usingExtendedAdvertising) "extended" else "legacy"}")
+        advertisingWanted = false
         pendingServiceData = null
         try {
             val advertiser = bluetoothAdapter(context)?.bluetoothLeAdvertiser
@@ -373,21 +420,32 @@ class PresenceAdvertiser(private val context: Context) {
         stop()
         try { gattServer?.close() } catch (e: Exception) { }
         gattServer = null
+        serviceLive = false
     }
 }
 
 /**
- * Parent side: scans for the presence service and runs the
- * connect / read-name / write-challenge / read-response exchange.
- * Mirror of iOS PresenceScanner.
+ * Parent side: scans for the presence service UUID, connects to each
+ * discovery (connect-first), reads the IDENTITY characteristic, matches
+ * its token against watched pending enrollments, and only then runs the
+ * challenge/response exchange. Mirror of iOS PresenceScanner.
  */
 @SuppressLint("MissingPermission")
 class PresenceScanner(private val context: Context) {
     var onState: ((PresenceBluetoothState, String?) -> Unit)? = null
     var onSightings: ((List<BleSighting>) -> Unit)? = null
 
-    private val sightings = LinkedHashMap<String, BleSighting>()
+    private val identified = LinkedHashMap<String, BleSighting>()
+    private val discovered = LinkedHashMap<String, BluetoothDevice>()
+    private val discoveredRssi = LinkedHashMap<String, Int>()
     private var scanning = false
+    private var watched: List<WatchedEnrollment> = emptyList()
+    private var watchedInviteId: String? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val identifyQueue = ArrayDeque<String>()
+    private var identifyingAddress: String? = null
+    private var identifyGatt: BluetoothGatt? = null
+    private var identifyTimeout: Runnable? = null
 
     fun bluetoothStateNow(): PresenceBluetoothState {
         val adapter = bluetoothAdapter(context) ?: return PresenceBluetoothState.UNSUPPORTED
@@ -396,14 +454,29 @@ class PresenceScanner(private val context: Context) {
         return PresenceBluetoothState.READY
     }
 
+    /** Enrollments to match identity tokens against, with this screen's invite filter. */
+    fun setWatchedEnrollments(enrollments: List<WatchedEnrollment>, inviteId: String?) {
+        watched = enrollments
+        watchedInviteId = inviteId
+        Log.i(BLE_LOG_TAG, "watched enrollments updated count=${enrollments.size} inviteFilter=${inviteId != null}")
+        for (address in discovered.keys) enqueueIdentify(address)
+    }
+
     private val scanCallback = object : ScanCallback() {
         override fun onScanResult(callbackType: Int, result: ScanResult) {
-            val data = result.scanRecord?.getServiceData(ParcelUuid(serviceUuid())) ?: return
+            // Connect-first: the advertisement only proves the service UUID
+            // is present. No token bytes are read from it here.
             val address = result.device?.address ?: return
-            val existing = sightings[address]
-            if (existing == null) sightings[address] = BleSighting(address, data, result.rssi)
-            else { sightings[address] = BleSighting(address, data, result.rssi, existing.name) }
-            onSightings?.invoke(sightings.values.sortedByDescending { it.rssi })
+            Log.i(BLE_LOG_TAG, "scan result address=$address rssi=${result.rssi}")
+            discovered[address] = result.device
+            discoveredRssi[address] = result.rssi
+            val known = identified[address]
+            if (known != null) {
+                identified[address] = BleSighting(address, result.rssi, known.name, known.code)
+                emitSightings()
+            } else {
+                enqueueIdentify(address)
+            }
         }
 
         override fun onScanFailed(errorCode: Int) {
@@ -417,6 +490,10 @@ class PresenceScanner(private val context: Context) {
         onState?.invoke(PresenceBluetoothState.FAILED, message)
     }
 
+    private fun emitSightings() {
+        onSightings?.invoke(identified.values.sortedByDescending { it.rssi })
+    }
+
     fun startScanning() {
         val state = bluetoothStateNow()
         onState?.invoke(state, null)
@@ -427,6 +504,7 @@ class PresenceScanner(private val context: Context) {
         val filter = ScanFilter.Builder().setServiceUuid(ParcelUuid(serviceUuid())).build()
         val settings = ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build()
         try {
+            Log.i(BLE_LOG_TAG, "scan started filter=serviceUuid")
             scanner.startScan(listOf(filter), settings, scanCallback)
             scanning = true
         } catch (e: Exception) {
@@ -435,22 +513,143 @@ class PresenceScanner(private val context: Context) {
     }
 
     fun stopScanning() {
+        identifyTimeout?.let { mainHandler.removeCallbacks(it) }
+        identifyTimeout = null
+        identifyQueue.clear()
+        val gatt = identifyGatt
+        identifyGatt = null
+        identifyingAddress = null
+        try { gatt?.disconnect(); gatt?.close() } catch (e: Exception) { }
         if (!scanning) return
         scanning = false
+        Log.i(BLE_LOG_TAG, "scan stopped")
         try { bluetoothAdapter(context)?.bluetoothLeScanner?.stopScan(scanCallback) } catch (e: Exception) { }
     }
 
-    fun sighting(address: String): BleSighting? = sightings[address]
+    fun sighting(address: String): BleSighting? = identified[address]
+
+    // ---- Connect-first identification (one GATT connection at a time) ----
+
+    private fun enqueueIdentify(address: String) {
+        if (identified.containsKey(address)) return
+        if (identifyingAddress == address || identifyQueue.contains(address)) return
+        identifyQueue.addLast(address)
+        pumpIdentify()
+    }
+
+    private fun pumpIdentify() {
+        if (identifyingAddress != null) return
+        val address = identifyQueue.removeFirstOrNull() ?: return
+        startIdentify(address)
+    }
+
+    private fun finishIdentify(address: String) {
+        if (identifyingAddress != address) return
+        identifyingAddress = null
+        identifyTimeout?.let { mainHandler.removeCallbacks(it) }
+        identifyTimeout = null
+        val gatt = identifyGatt
+        identifyGatt = null
+        try { gatt?.disconnect(); gatt?.close() } catch (e: Exception) { }
+        pumpIdentify()
+    }
+
+    private fun startIdentify(address: String) {
+        val device = discovered[address] ?: run { pumpIdentify(); return }
+        identifyingAddress = address
+        Log.i(BLE_LOG_TAG, "connect attempt address=$address timeoutMs=$PRESENCE_CONNECT_TIMEOUT_MS")
+        val timeout = Runnable {
+            Log.e(BLE_LOG_TAG, "connect timeout address=$address")
+            finishIdentify(address)
+        }
+        identifyTimeout = timeout
+        mainHandler.postDelayed(timeout, PRESENCE_CONNECT_TIMEOUT_MS)
+
+        val callback = object : BluetoothGattCallback() {
+            override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) {
+                Log.i(BLE_LOG_TAG, "connect state address=$address status=$status newState=$newState")
+                if (newState == BluetoothProfile.STATE_CONNECTED) {
+                    // Strictly one GATT operation at a time: MTU first, then
+                    // (in onMtuChanged) priority, then service discovery.
+                    val mtuOk = g.requestMtu(247)
+                    Log.i(BLE_LOG_TAG, "requestMtu(247) address=$address ok=$mtuOk")
+                    if (!mtuOk) {
+                        g.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_BALANCED)
+                        Log.i(BLE_LOG_TAG, "discover services address=$address")
+                        g.discoverServices()
+                    }
+                } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+                    finishIdentify(address)
+                }
+            }
+
+            override fun onMtuChanged(g: BluetoothGatt, mtu: Int, status: Int) {
+                Log.i(BLE_LOG_TAG, "mtu changed address=$address mtu=$mtu status=$status")
+                g.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_BALANCED)
+                Log.i(BLE_LOG_TAG, "discover services address=$address")
+                g.discoverServices()
+            }
+
+            override fun onServicesDiscovered(g: BluetoothGatt, status: Int) {
+                Log.i(BLE_LOG_TAG, "discover result address=$address status=$status")
+                if (status != BluetoothGatt.GATT_SUCCESS) { finishIdentify(address); return }
+                val identityChar = g.getService(serviceUuid())?.getCharacteristic(identityUuid())
+                if (identityChar == null) {
+                    Log.e(BLE_LOG_TAG, "identity characteristic missing address=$address")
+                    finishIdentify(address); return
+                }
+                Log.i(BLE_LOG_TAG, "read identity address=$address")
+                if (!g.readCharacteristic(identityChar)) finishIdentify(address)
+            }
+
+            @Deprecated("Deprecated in API 33")
+            override fun onCharacteristicRead(g: BluetoothGatt, characteristic: BluetoothGattCharacteristic, status: Int) {
+                @Suppress("DEPRECATION") handleIdentityRead(g, characteristic, characteristic.value, status)
+            }
+
+            override fun onCharacteristicRead(g: BluetoothGatt, characteristic: BluetoothGattCharacteristic, value: ByteArray, status: Int) {
+                handleIdentityRead(g, characteristic, value, status)
+            }
+
+            private fun handleIdentityRead(g: BluetoothGatt, characteristic: BluetoothGattCharacteristic, value: ByteArray?, status: Int) {
+                if (characteristic.uuid != identityUuid()) return
+                if (status != BluetoothGatt.GATT_SUCCESS) {
+                    Log.e(BLE_LOG_TAG, "identity read failed address=$address status=$status")
+                    finishIdentify(address); return
+                }
+                val match = Presence.matchIdentity(value, watched, watchedInviteId)
+                if (match == null) {
+                    Log.i(BLE_LOG_TAG, "identity mismatch address=$address keepScanning=true")
+                    finishIdentify(address); return
+                }
+                val parsed = Presence.parseIdentity(value)
+                val name = parsed?.displayName?.trim()?.takeIf { it.isNotEmpty() }
+                Log.i(BLE_LOG_TAG, "identity match address=$address code=${match.code} name=$name")
+                identified[address] = BleSighting(address, discoveredRssi[address] ?: 0, name, match.code)
+                emitSightings()
+                finishIdentify(address)
+            }
+        }
+
+        identifyGatt = if (Build.VERSION.SDK_INT >= 23) {
+            device.connectGatt(context, false, callback, BluetoothDevice.TRANSPORT_LE)
+        } else {
+            @Suppress("DEPRECATION") device.connectGatt(context, false, callback)
+        }
+    }
 
     /** Result of one GATT presence exchange: the name read and the joiner's signature. */
     data class ExchangeResult(val joinerName: String?, val signature: ByteArray)
 
     /**
-     * Connects to one sighting, reads NAME, writes CHALLENGE
-     * (nonce || our device pubkey), reads RESPONSE. Throws with a
-     * plain-words message on any failure; times out after 20s.
+     * Connects to one identified joiner, re-reads IDENTITY and checks it
+     * still carries [expectedToken] when given, writes CHALLENGE
+     * (nonce || our device pubkey) with write-with-response, then reads
+     * RESPONSE as a long read. GATT operations run strictly one at a time,
+     * each started from the previous operation's callback. Throws with a
+     * plain-words message on any failure; times out after ~10 s.
      */
-    suspend fun runExchange(address: String, challengeValue: ByteArray): ExchangeResult {
+    suspend fun runExchange(address: String, challengeValue: ByteArray, expectedToken: ByteArray? = null): ExchangeResult {
         val state = bluetoothStateNow()
         when (state) {
             PresenceBluetoothState.BLUETOOTH_OFF -> throw IllegalStateException("Turn on Bluetooth to join in person.")
@@ -463,11 +662,11 @@ class PresenceScanner(private val context: Context) {
         val device = try { adapter.getRemoteDevice(address) } catch (e: Exception) {
             throw IllegalStateException("We could not find them nearby anymore. Ask them to keep their waiting screen open and try again.")
         }
-        val result = withTimeoutOrNull(20_000) {
+        val result = withTimeoutOrNull(PRESENCE_CONNECT_TIMEOUT_MS) {
             suspendCancellableCoroutine<ExchangeResult> { cont ->
                 val machine = ParentExchangeMachine()
                 var gatt: BluetoothGatt? = null
-                var nameChar: BluetoothGattCharacteristic? = null
+                var identityChar: BluetoothGattCharacteristic? = null
                 var challengeChar: BluetoothGattCharacteristic? = null
                 var responseChar: BluetoothGattCharacteristic? = null
 
@@ -482,6 +681,7 @@ class PresenceScanner(private val context: Context) {
                 }
                 fun writeChallenge() {
                     val ch = challengeChar ?: run { finishFail("We could not talk to their phone. Move closer together and try again."); return }
+                    Log.i(BLE_LOG_TAG, "write challenge address=$address bytes=${challengeValue.size}")
                     val ok = if (Build.VERSION.SDK_INT >= 33) {
                         gatt?.writeCharacteristic(ch, challengeValue, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT) == BluetoothGatt.GATT_SUCCESS
                     } else {
@@ -492,6 +692,7 @@ class PresenceScanner(private val context: Context) {
                 }
                 fun readResponse() {
                     val rc = responseChar ?: run { finishFail("We could not talk to their phone. Move closer together and try again."); return }
+                    Log.i(BLE_LOG_TAG, "read response address=$address")
                     try { gatt?.setCharacteristicNotification(rc, true) } catch (e: Exception) { }
                     val ok = gatt?.readCharacteristic(rc) ?: false
                     if (!ok) finishFail("We could not talk to their phone. Move closer together and try again.")
@@ -499,9 +700,16 @@ class PresenceScanner(private val context: Context) {
 
                 val callback = object : BluetoothGattCallback() {
                     override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) {
-                        Log.i(BLE_LOG_TAG, "GATT client connection state address=$address status=$status newState=$newState")
+                        Log.i(BLE_LOG_TAG, "exchange connect state address=$address status=$status newState=$newState")
                         if (newState == BluetoothProfile.STATE_CONNECTED) {
-                            machine.onConnected(); g.discoverServices()
+                            machine.onConnected()
+                            val mtuOk = g.requestMtu(247)
+                            Log.i(BLE_LOG_TAG, "exchange requestMtu(247) address=$address ok=$mtuOk")
+                            if (!mtuOk) {
+                                g.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_BALANCED)
+                                Log.i(BLE_LOG_TAG, "exchange discover services address=$address")
+                                g.discoverServices()
+                            }
                         } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                             if (machine.step != win.tinyweb.wire.ParentExchangeStep.DONE) {
                                 finishFail("We could not talk to their phone. Move closer together and try again.")
@@ -509,18 +717,27 @@ class PresenceScanner(private val context: Context) {
                         }
                     }
 
+                    override fun onMtuChanged(g: BluetoothGatt, mtu: Int, status: Int) {
+                        Log.i(BLE_LOG_TAG, "exchange mtu changed address=$address mtu=$mtu status=$status")
+                        g.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_BALANCED)
+                        Log.i(BLE_LOG_TAG, "exchange discover services address=$address")
+                        g.discoverServices()
+                    }
+
                     override fun onServicesDiscovered(g: BluetoothGatt, status: Int) {
+                        Log.i(BLE_LOG_TAG, "exchange discover result address=$address status=$status")
                         val service = g.getService(serviceUuid())
-                        nameChar = service?.getCharacteristic(nameUuid())
+                        identityChar = service?.getCharacteristic(identityUuid())
                         challengeChar = service?.getCharacteristic(challengeUuid())
                         responseChar = service?.getCharacteristic(responseUuid())
                         if (challengeChar == null || responseChar == null) {
                             finishFail("We could not talk to their phone. Move closer together and try again."); return
                         }
-                        machine.onDiscovered(hasName = nameChar != null)
-                        val nc = nameChar
-                        if (nc != null) {
-                            if (g.readCharacteristic(nc) != true) writeChallenge()
+                        machine.onDiscovered(hasIdentity = identityChar != null)
+                        val ic = identityChar
+                        if (ic != null) {
+                            Log.i(BLE_LOG_TAG, "exchange read identity address=$address")
+                            if (g.readCharacteristic(ic) != true) writeChallenge()
                         } else writeChallenge()
                     }
 
@@ -535,11 +752,21 @@ class PresenceScanner(private val context: Context) {
 
                     private fun handleRead(characteristic: BluetoothGattCharacteristic, value: ByteArray?, status: Int) {
                         when (characteristic.uuid) {
-                            nameUuid() -> {
-                                val name = value?.let { String(it, Charsets.UTF_8) }
-                                machine.onNameRead(name)
-                                sightings[address]?.name = machine.joinerName
-                                onSightings?.invoke(sightings.values.sortedByDescending { it.rssi })
+                            identityUuid() -> {
+                                if (status != BluetoothGatt.GATT_SUCCESS) {
+                                    finishFail("We could not talk to their phone. Move closer together and try again."); return
+                                }
+                                machine.onIdentityRead(value)
+                                if (expectedToken != null && !(machine.identityToken?.contentEquals(expectedToken) == true)) {
+                                    Log.i(BLE_LOG_TAG, "exchange identity mismatch address=$address")
+                                    finishFail("We could not talk to their phone. Move closer together and try again."); return
+                                }
+                                Log.i(BLE_LOG_TAG, "exchange identity match address=$address name=${machine.joinerName}")
+                                val known = identified[address]
+                                if (known != null) {
+                                    identified[address] = BleSighting(address, known.rssi, machine.joinerName ?: known.name, known.code)
+                                    emitSightings()
+                                }
                                 writeChallenge()
                             }
                             responseUuid() -> {
@@ -553,6 +780,7 @@ class PresenceScanner(private val context: Context) {
 
                     override fun onCharacteristicWrite(g: BluetoothGatt, characteristic: BluetoothGattCharacteristic, status: Int) {
                         if (characteristic.uuid != challengeUuid()) return
+                        Log.i(BLE_LOG_TAG, "exchange challenge written address=$address status=$status")
                         if (status != BluetoothGatt.GATT_SUCCESS) {
                             finishFail("We could not talk to their phone. Move closer together and try again."); return
                         }
@@ -575,6 +803,7 @@ class PresenceScanner(private val context: Context) {
                 }
 
                 machine.begin()
+                Log.i(BLE_LOG_TAG, "exchange connect attempt address=$address timeoutMs=$PRESENCE_CONNECT_TIMEOUT_MS")
                 gatt = if (Build.VERSION.SDK_INT >= 23) {
                     device.connectGatt(context, false, callback, BluetoothDevice.TRANSPORT_LE)
                 } else {

@@ -12,6 +12,8 @@ import java.net.URLEncoder
 object Presence {
     const val SERVICE_UUID = "8A7F544A-0001-4000-8000-4A4F494E0001"
     const val NAME_UUID = "8A7F544A-0002-4000-8000-4A4F494E0001"
+    /** The …0002 characteristic is the IDENTITY characteristic (formerly NAME). */
+    const val IDENTITY_UUID = NAME_UUID
     const val CHALLENGE_UUID = "8A7F544A-0003-4000-8000-4A4F494E0001"
     const val RESPONSE_UUID = "8A7F544A-0004-4000-8000-4A4F494E0001"
 
@@ -29,6 +31,64 @@ object Presence {
     }
 
     fun serviceDataForCode(pairingCode: String): ByteArray = serviceData(enrollmentId(pairingCode))
+
+    /** Parsed IDENTITY characteristic value: the token and the display name after it. */
+    data class IdentityValue(val token: ByteArray, val displayName: String) {
+        override fun equals(other: Any?): Boolean =
+            other is IdentityValue && token.contentEquals(other.token) && displayName == other.displayName
+        override fun hashCode(): Int = token.contentHashCode() * 31 + displayName.hashCode()
+    }
+
+    /**
+     * IDENTITY characteristic read value: the 8 token bytes (the same bytes
+     * formerly carried as advertisement service data) followed by the UTF-8
+     * display name. Carried over GATT after connect, never in the advertisement.
+     */
+    fun identityValue(token: ByteArray, displayName: String): ByteArray {
+        require(token.size == SERVICE_DATA_SIZE) { "identity token must be $SERVICE_DATA_SIZE bytes" }
+        return token + displayName.toByteArray(Charsets.UTF_8)
+    }
+
+    fun identityValueForCode(pairingCode: String, displayName: String): ByteArray =
+        identityValue(serviceDataForCode(pairingCode), displayName)
+
+    /** Splits an IDENTITY value into token + display name. Null when too short to hold a token. */
+    fun parseIdentity(value: ByteArray?): IdentityValue? {
+        if (value == null || value.size < SERVICE_DATA_SIZE) return null
+        val token = value.copyOfRange(0, SERVICE_DATA_SIZE)
+        val name = if (value.size > SERVICE_DATA_SIZE) String(value, SERVICE_DATA_SIZE, value.size - SERVICE_DATA_SIZE, Charsets.UTF_8) else ""
+        return IdentityValue(token, name)
+    }
+
+    /** The 8 token bytes of an identity value or enrollment id derivation, for direct comparison. */
+    fun identityToken(identityValue: ByteArray?): ByteArray? = parseIdentity(identityValue)?.token
+
+    /**
+     * Slice of [value] starting at [offset], for answering a GATT read that
+     * honours the offset (long reads). Null when the offset is out of range.
+     */
+    fun readSlice(value: ByteArray, offset: Int): ByteArray? {
+        if (offset < 0 || offset > value.size) return null
+        return value.copyOfRange(offset, value.size)
+    }
+
+    /**
+     * Matches a GATT identity value against watched pending enrollments by
+     * first-8-bytes token, with no advertisement service data involved. When
+     * [inviteId] is non-null (the invite on the parent's screen), only an
+     * enrollment carrying that invite can match.
+     */
+    fun matchIdentity(
+        identityValue: ByteArray?,
+        watched: Collection<WatchedEnrollment>,
+        inviteId: String? = null,
+    ): WatchedEnrollment? {
+        val parsed = parseIdentity(identityValue) ?: return null
+        return watched.firstOrNull { entry ->
+            (inviteId == null || entry.inviteId?.equals(inviteId, ignoreCase = true) == true) &&
+                serviceDataForCode(entry.code).contentEquals(parsed.token)
+        }
+    }
 
     /** CHALLENGE write value: nonce (32) || parent_device_pubkey (32). Null when malformed. */
     fun challengeWriteValue(nonce: ByteArray, parentDevicePubkey: ByteArray): ByteArray? {
@@ -320,13 +380,18 @@ class JoinerPresenceMachine {
     fun onFail() { state = JoinerPresenceState.FAILED }
 }
 
+/** A pending enrollment the parent is watching for, with the invite it carries when it has one. */
+data class WatchedEnrollment(val code: String, val inviteId: String? = null)
+
 /** Parent GATT exchange steps, in order. */
-enum class ParentExchangeStep { IDLE, CONNECTING, DISCOVERING, READING_NAME, WRITING_CHALLENGE, READING_RESPONSE, DONE, FAILED }
+enum class ParentExchangeStep { IDLE, CONNECTING, DISCOVERING, READING_IDENTITY, WRITING_CHALLENGE, READING_RESPONSE, DONE, FAILED }
 
 class ParentExchangeMachine {
     var step: ParentExchangeStep = ParentExchangeStep.IDLE
         private set
     var joinerName: String? = null
+        private set
+    var identityToken: ByteArray? = null
         private set
     var signature: ByteArray? = null
         private set
@@ -340,14 +405,16 @@ class ParentExchangeMachine {
 
     fun begin() = move(ParentExchangeStep.IDLE, ParentExchangeStep.CONNECTING)
     fun onConnected() = move(ParentExchangeStep.CONNECTING, ParentExchangeStep.DISCOVERING)
-    fun onDiscovered(hasName: Boolean): Boolean {
+    fun onDiscovered(hasIdentity: Boolean): Boolean {
         if (step != ParentExchangeStep.DISCOVERING) return false
-        step = if (hasName) ParentExchangeStep.READING_NAME else ParentExchangeStep.WRITING_CHALLENGE
+        step = if (hasIdentity) ParentExchangeStep.READING_IDENTITY else ParentExchangeStep.WRITING_CHALLENGE
         return true
     }
-    fun onNameRead(name: String?): Boolean {
-        if (step != ParentExchangeStep.READING_NAME) return false
-        joinerName = name?.trim()?.takeIf { it.isNotEmpty() }
+    fun onIdentityRead(value: ByteArray?): Boolean {
+        if (step != ParentExchangeStep.READING_IDENTITY) return false
+        val parsed = Presence.parseIdentity(value)
+        identityToken = parsed?.token
+        joinerName = parsed?.displayName?.trim()?.takeIf { it.isNotEmpty() }
         step = ParentExchangeStep.WRITING_CHALLENGE; return true
     }
     fun onChallengeWritten(): Boolean {

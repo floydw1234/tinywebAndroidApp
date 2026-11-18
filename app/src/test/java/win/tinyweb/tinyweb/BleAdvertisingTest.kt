@@ -41,4 +41,34 @@ class BleAdvertisingTest {
     fun bleLogTagIsTinyWebBLE() {
         assertEquals("TinyWebBLE", BLE_LOG_TAG)
     }
+
+    @Test
+    fun parentMatcherHasNoServiceDataDependency() {
+        // The connect-first matcher must never read token bytes out of an
+        // advertisement: no getServiceData anywhere in the BLE layer, and
+        // the sighting type carries no service-data field.
+        val source = bleSource()
+        assertFalse(source.contains("getServiceData"))
+        assertFalse(BleSighting::class.java.declaredFields.any { it.name == "serviceData" })
+    }
+
+    @Test
+    fun joinerWaitsForServiceAddedAndParentUsesConnectFirstSettings() {
+        val source = bleSource()
+        assertTrue(source.contains("onServiceAdded"))
+        assertTrue(source.contains("requestMtu(247)"))
+        assertTrue(source.contains("CONNECTION_PRIORITY_BALANCED"))
+        assertFalse(source.contains("CONNECTION_PRIORITY_HIGH"))
+        assertTrue(source.contains("TRANSPORT_LE"))
+    }
+
+    private fun bleSource(): String {
+        val candidates = listOf(
+            java.io.File("src/main/java/win/tinyweb/tinyweb/Ble.kt"),
+            java.io.File("app/src/main/java/win/tinyweb/tinyweb/Ble.kt"),
+        )
+        val file = candidates.firstOrNull { it.isFile }
+            ?: error("Ble.kt not found from ${java.io.File("").absolutePath}")
+        return file.readText()
+    }
 }

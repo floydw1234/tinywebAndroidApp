@@ -50,6 +50,74 @@ class PresenceTest {
     }
 
     @Test
+    fun identityValueLayoutRoundTrips() {
+        val token = Presence.serviceDataForCode(code)
+        val value = Presence.identityValue(token, "Kid")
+        // Layout: 8 token bytes first, then UTF-8 display name, nothing else.
+        assertEquals(8 + 3, value.size)
+        assertArrayEquals(token, value.copyOfRange(0, 8))
+        assertEquals("Kid", String(value.copyOfRange(8, value.size), Charsets.UTF_8))
+        val parsed = Presence.parseIdentity(value)!!
+        assertArrayEquals(token, parsed.token)
+        assertEquals("Kid", parsed.displayName)
+        // Same value built straight from the pairing code.
+        assertArrayEquals(value, Presence.identityValueForCode(code, "Kid"))
+        // Unicode names survive; token is unchanged.
+        val unicode = Presence.parseIdentity(Presence.identityValue(token, "Zoë 🎧"))!!
+        assertArrayEquals(token, unicode.token)
+        assertEquals("Zoë 🎧", unicode.displayName)
+        // Too short to hold a token is not an identity.
+        assertNull(Presence.parseIdentity(ByteArray(7)))
+        assertNull(Presence.parseIdentity(null))
+        // Token-only identity parses with an empty name.
+        assertEquals("", Presence.parseIdentity(token)!!.displayName)
+    }
+
+    @Test
+    fun readSliceHonoursOffsetForLongReads() {
+        val signature = ByteArray(64) { it.toByte() }
+        assertArrayEquals(signature, Presence.readSlice(signature, 0))
+        assertArrayEquals(signature.copyOfRange(20, 64), Presence.readSlice(signature, 20))
+        assertEquals(0, Presence.readSlice(signature, 64)!!.size)
+        assertNull(Presence.readSlice(signature, 65))
+        assertNull(Presence.readSlice(signature, -1))
+    }
+
+    @Test
+    fun tokenMatcherMatchesIdentityTokenAndFiltersByInvite() {
+        val inviteId = "0123456789abcdef0123456789abcdef"
+        val otherInvite = "ffffffffffffffffffffffffffffffff"
+        val codeB = "fedcba9876543210fedcba9876543210"
+        val watched = listOf(
+            WatchedEnrollment(code, inviteId),
+            WatchedEnrollment(codeB, otherInvite),
+        )
+        val identityA = Presence.identityValueForCode(code, "Kid")
+        val identityB = Presence.identityValueForCode(codeB, "Other")
+        // On this screen's invite, only the enrollment carrying it can match.
+        assertEquals(code, Presence.matchIdentity(identityA, watched, inviteId)?.code)
+        assertNull(Presence.matchIdentity(identityB, watched, inviteId))
+        // The other screen's invite flips which one matches.
+        assertEquals(codeB, Presence.matchIdentity(identityB, watched, otherInvite)?.code)
+        assertNull(Presence.matchIdentity(identityA, watched, otherInvite))
+        // Unknown token and truncated values never match.
+        assertNull(Presence.matchIdentity(Presence.identityValue(ByteArray(8) { 9 }, "X"), watched, inviteId))
+        assertNull(Presence.matchIdentity(ByteArray(4), watched, inviteId))
+        assertNull(Presence.matchIdentity(null, watched, inviteId))
+    }
+
+    @Test
+    fun tokenMatcherNeedsNoAdvertisementServiceData() {
+        // The matcher consumes only the GATT identity value and the watched
+        // codes: an identity built locally from the code matches without any
+        // advertisement bytes ever being involved.
+        val inviteId = "0123456789abcdef0123456789abcdef"
+        val watched = listOf(WatchedEnrollment(code, inviteId))
+        val identity = Presence.identityValueForCode(code, "Kid")
+        assertEquals(code, Presence.matchIdentity(identity, watched, inviteId)?.code)
+    }
+
+    @Test
     fun challengeWriteRoundTripsAndRejectsBadLengths() {
         val nonce = Hex.decode(nonceHex); val parent = Hex.decode(parentHex)
         val value = Presence.challengeWriteValue(nonce, parent)!!
@@ -162,11 +230,12 @@ class PresenceTest {
         val m = ParentExchangeMachine()
         assertFalse(m.onResponse(ByteArray(64)))
         assertTrue(m.begin()); assertTrue(m.onConnected())
-        assertTrue(m.onDiscovered(hasName = true))
-        assertEquals(ParentExchangeStep.READING_NAME, m.step)
+        assertTrue(m.onDiscovered(hasIdentity = true))
+        assertEquals(ParentExchangeStep.READING_IDENTITY, m.step)
         assertFalse(m.onResponse(ByteArray(64)))
-        assertTrue(m.onNameRead(" Kid "))
+        assertTrue(m.onIdentityRead(Presence.identityValueForCode(code, " Kid ")))
         assertEquals("Kid", m.joinerName)
+        assertArrayEquals(Presence.serviceDataForCode(code), m.identityToken)
         assertTrue(m.onChallengeWritten())
         assertFalse(m.onResponse(ByteArray(10)))
         assertEquals(ParentExchangeStep.READING_RESPONSE, m.step)
@@ -175,12 +244,12 @@ class PresenceTest {
         // Fail after done is a no-op.
         m.fail("late"); assertEquals(ParentExchangeStep.DONE, m.step)
 
-        val noName = ParentExchangeMachine()
-        noName.begin(); noName.onConnected()
-        assertTrue(noName.onDiscovered(hasName = false))
-        assertEquals(ParentExchangeStep.WRITING_CHALLENGE, noName.step)
-        noName.fail("gone"); assertEquals(ParentExchangeStep.FAILED, noName.step)
-        assertEquals("gone", noName.failure)
+        val noIdentity = ParentExchangeMachine()
+        noIdentity.begin(); noIdentity.onConnected()
+        assertTrue(noIdentity.onDiscovered(hasIdentity = false))
+        assertEquals(ParentExchangeStep.WRITING_CHALLENGE, noIdentity.step)
+        noIdentity.fail("gone"); assertEquals(ParentExchangeStep.FAILED, noIdentity.step)
+        assertEquals("gone", noIdentity.failure)
     }
 
     @Test

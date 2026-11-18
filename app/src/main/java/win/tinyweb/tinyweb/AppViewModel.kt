@@ -124,7 +124,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val bleScanner by lazy { PresenceScanner(getApplication()) }
     private var sightings: List<BleSighting> = emptyList()
     private val knownPending = LinkedHashMap<String, win.tinyweb.wire.PendingInfo>() // pairing code -> info
-    private val knownPendingCodes = LinkedHashMap<String, String>() // service-data hex -> pairing code
 
     init {
         val fams = store.loadAll(); val active = store.activeIndex().coerceIn(0, maxOf(0, fams.size - 1))
@@ -300,13 +299,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun startJoinerPresence() {
         val id = identity() ?: return
         val code = _state.value.pairingCode ?: family()?.pairingCode ?: return
-        val serviceData = Presence.serviceDataForCode(code)
+        val identityToken = Presence.serviceDataForCode(code)
         bleAdvertiser.onState = { state, detail ->
             _state.update { it.copy(bleJoinerMessage = state.joinerMessage(detail)) }
         }
         bleAdvertiser.onError = { msg -> _state.update { it.copy(bleJoinerMessage = msg) } }
         val nodeClient = client()
-        bleAdvertiser.start(id.displayName, serviceData) { nonce, parentPubkey ->
+        bleAdvertiser.start(id.displayName, identityToken) { nonce, parentPubkey ->
             val sigHex = nodeClient.presenceSign(id, Hex.encode(nonce), code, Hex.encode(parentPubkey))
             Hex.decode(sigHex)
         }
@@ -340,7 +339,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Key the pending list on the invite now shown: remember matches so BLE sightings can find them. */
+    /** Key the pending list on the invite now shown: these are the enrollments the BLE matcher watches for. */
     private suspend fun refreshParentInvitePending() {
         val invite = _state.value.parentInviteId ?: return
         val approver = identity() ?: return
@@ -350,6 +349,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val code = entry.code ?: continue
             rememberPending(code, entry)
         }
+        bleScanner.setWatchedEnrollments(
+            matched.mapNotNull { entry -> entry.code?.let { win.tinyweb.wire.WatchedEnrollment(it, entry.inviteId) } },
+            invite,
+        )
         matched.firstOrNull()?.displayName?.let { name ->
             _state.update { it.copy(expectedJoinerName = name) }
         }
@@ -369,8 +372,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun stopParentPresence() { try { bleScanner.stopScanning() } catch (e: Exception) { } }
 
     private fun refreshNearby() {
+        // Sightings arrive already identity-matched over GATT: each carries
+        // the enrollment code its token matched. No advertisement bytes here.
         val matched = sightings.mapNotNull { s ->
-            val code = knownPendingCodes[Hex.encode(s.serviceData)] ?: return@mapNotNull null
+            val code = s.code ?: return@mapNotNull null
             val info = knownPending[code] ?: return@mapNotNull null
             NearbyJoinerUi(
                 address = s.address, code = code,
@@ -383,7 +388,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun rememberPending(code: String, info: win.tinyweb.wire.PendingInfo) {
         knownPending[code] = info
-        knownPendingCodes[Hex.encode(Presence.serviceDataForCode(code))] = code
         refreshNearby()
     }
 
@@ -424,14 +428,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         require(nonce.size == Presence.NONCE_SIZE) { "The family box sent a short presence challenge. Try again." }
         val challengeValue = Presence.challengeWriteValue(nonce, approver.devicePubkey)
             ?: error("This phone could not start the in-person check. Try again.")
-        val exchange = bleScanner.runExchange(nearby.address, challengeValue)
+        val exchange = bleScanner.runExchange(nearby.address, challengeValue, Presence.serviceDataForCode(nearby.code))
         if (exchange.joinerName != null) {
             sightings = sightings.map { if (it.address == nearby.address) it.copy(name = exchange.joinerName) else it }
         }
         withContext(Dispatchers.IO) {
             c.enrollApprove(approver, nearby.code, info.memberHex ?: "", info.deviceHex ?: "", certHash, nonceHex, Hex.encode(exchange.signature))
         }
-        knownPending.remove(nearby.code); knownPendingCodes.remove(Hex.encode(Presence.serviceDataForCode(nearby.code)))
+        knownPending.remove(nearby.code)
+        bleScanner.setWatchedEnrollments(
+            knownPending.map { (code, info) -> win.tinyweb.wire.WatchedEnrollment(code, info.inviteId) },
+            _state.value.parentInviteId,
+        )
         refreshNearby()
         _state.update { it.copy(joinApprovalStatus = "${info.displayName ?: nearby.displayName} can now open the app on their phone.", expectedJoinerName = null) }
         loadHouseInternal()
@@ -1496,5 +1504,5 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun resetAll() { stopPolling(); stopCallPolling(); cancelTvAutoOff(); callMachine = null; closeCallEngine(); stopJoinerPresence(); stopParentPresence(); unregisterWhileListener(); try { LocationService.sync(getApplication()) } catch (e: Exception) { }; knownPending.clear(); knownPendingCodes.clear(); sightings = emptyList(); store.clear(); try { getApplication<Application>().stopService(android.content.Intent(getApplication(), LocationService::class.java)) } catch (e: Exception) { }; groupSessions = null; _state.update { UiState(nodeUrl = it.nodeUrl) } }
+    fun resetAll() { stopPolling(); stopCallPolling(); cancelTvAutoOff(); callMachine = null; closeCallEngine(); stopJoinerPresence(); stopParentPresence(); unregisterWhileListener(); try { LocationService.sync(getApplication()) } catch (e: Exception) { }; knownPending.clear(); sightings = emptyList(); store.clear(); try { getApplication<Application>().stopService(android.content.Intent(getApplication(), LocationService::class.java)) } catch (e: Exception) { }; groupSessions = null; _state.update { UiState(nodeUrl = it.nodeUrl) } }
 }
