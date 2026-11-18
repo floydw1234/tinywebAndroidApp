@@ -596,6 +596,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         watchWarning = null,
                     )
                 }
+                // Runtimes may have just become known: re-arm standing-by auto-off.
+                _state.value.tvState?.let { reconcileTvAutoOff(it) }
                 // Fetch posters lazily into the in-memory cache.
                 for (item in items) {
                     val posterHex = item.posterBlobHex.lowercase()
@@ -692,6 +694,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private var tvPollJob: kotlinx.coroutines.Job? = null
+    private var tvAutoOffJob: kotlinx.coroutines.Job? = null
+    private var tvAutoOffKey: String? = null
     private var lastSeatHeartbeatAt: Long = 0L
 
     fun startTvPolling() {
@@ -721,6 +725,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 tvSeated = if (tv.isOn) seats.any { s -> s.memberHex.equals(id.memberHex(), ignoreCase = true) } else false,
             )
         }
+        reconcileTvAutoOff(tv)
         if (!tv.isOn && wasOn) _state.update { it.copy(tvPlayerItem = null, tvPlayerUrl = null) }
         // While the TV player is open, an item change means a new stream.
         if (_state.value.screen == Screen.TV_PLAYER && tv.isOn) {
@@ -740,6 +745,55 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (tv.isOn && _state.value.tvSeated && nowSec - lastSeatHeartbeatAt >= 30) {
             lastSeatHeartbeatAt = nowSec
             try { publishSeatInternal(id, Hex.decode(tv.sessionIdHex), true) } catch (e: Exception) { }
+        }
+    }
+
+    private fun cancelTvAutoOff() {
+        tvAutoOffJob?.cancel(); tvAutoOffJob = null; tvAutoOffKey = null
+    }
+
+    /**
+     * Standing-by auto-off, re-evaluated on every TV state load. When
+     * the playing TV's live position has reached the item's runtime,
+     * the remote holder's app turns the TV off at endTime + 60 s (right
+     * away when first observed after that deadline). The cancellable
+     * timer is keyed to (session + updated_at + item), so any new state
+     * whose live position is back under the runtime — seek back,
+     * replay, item change, manual off — cancels or re-arms it.
+     * Followers never publish; they derive standing by for display.
+     * The timer outlives leaving the Living Room screen; only a family
+     * switch or reset cancels it outside a TV state change.
+     */
+    private fun reconcileTvAutoOff(tv: win.tinyweb.wire.TvStateRow) {
+        if (!tv.isOn) { cancelTvAutoOff(); return }
+        val id = identity()
+        if (id == null) { cancelTvAutoOff(); return }
+        val runtime = _state.value.watchItems.firstOrNull {
+            it.itemIdHex.equals(tv.itemIdHex, ignoreCase = true)
+        }?.runtimeSeconds ?: 0L
+        val nowSec = System.currentTimeMillis() / 1000
+        if (!win.tinyweb.wire.TvMath.isStandingBy(tv, runtime, nowSec)) { cancelTvAutoOff(); return }
+        if (!win.tinyweb.wire.TvMath.isRemoteHolder(tv, id.memberHex(), id.deviceHex())) { cancelTvAutoOff(); return }
+        val deadline = win.tinyweb.wire.TvMath.autoOffDeadlineSeconds(tv, runtime)
+        if (deadline == null) { cancelTvAutoOff(); return }
+        val key = "${tv.sessionIdHex}:${tv.updatedAt}:${tv.itemIdHex}"
+        if (tvAutoOffJob?.isActive == true && tvAutoOffKey == key) return // already counting to this deadline
+        cancelTvAutoOff()
+        tvAutoOffKey = key
+        tvAutoOffJob = viewModelScope.launch {
+            val waitMs = (deadline - System.currentTimeMillis() / 1000).coerceAtLeast(0L) * 1000
+            if (waitMs > 0) kotlinx.coroutines.delay(waitMs)
+            // Deadline reached (or already past on first observation):
+            // publish only if the same state is still standing by.
+            val cur = _state.value.tvState ?: return@launch
+            if ("${cur.sessionIdHex}:${cur.updatedAt}:${cur.itemIdHex}" != key) return@launch
+            val actor = identity() ?: return@launch
+            val curRuntime = _state.value.watchItems.firstOrNull {
+                it.itemIdHex.equals(cur.itemIdHex, ignoreCase = true)
+            }?.runtimeSeconds ?: 0L
+            if (!win.tinyweb.wire.TvMath.isStandingBy(cur, curRuntime, System.currentTimeMillis() / 1000)) return@launch
+            if (!win.tinyweb.wire.TvMath.isRemoteHolder(cur, actor.memberHex(), actor.deviceHex())) return@launch
+            turnOffTvInternal()
         }
     }
 
@@ -811,22 +865,28 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun turnOffTv() {
+    fun turnOffTv() { viewModelScope.launch { turnOffTvInternal() } }
+
+    /**
+     * The one TV-off publish (manual and standing-by auto-off share it):
+     * leave the couch, then publish "off" keeping the current remote
+     * keys, stamped from the shared monotonic watch stamper. A server
+     * refusal is surfaced in plain words by publishTvEnvelope.
+     */
+    private suspend fun turnOffTvInternal() {
         val id = identity() ?: return; val tv = _state.value.tvState ?: return; if (!tv.isOn) return
-        viewModelScope.launch {
-            // Leave the couch first so the seat does not linger into the next session.
-            try { withContext(Dispatchers.IO) { publishSeatInternal(id, Hex.decode(tv.sessionIdHex), false) } } catch (e: Exception) { }
-            val stamp = nextWatchStamp()
-            val state = win.tinyweb.wire.TvState(
-                status = "off", positionSeconds = 0, stampedAt = stamp,
-                remoteMemberPubkey = Hex.decode(tv.remoteMemberHex.ifEmpty { id.memberHex() }),
-                remoteDevicePubkey = Hex.decode(tv.remoteDeviceHex.ifEmpty { id.deviceHex() }),
-                sessionId = ByteArray(0), updatedAt = stamp,
-            )
-            val ok = withContext(Dispatchers.IO) { publishTvEnvelope(id, win.tinyweb.wire.Tv.buildTvStateEnvelope(id, state)) }
-            if (ok) _state.update { it.copy(tvSeated = false, couchSeats = emptyList(), couchChat = emptyList(), tvPlayerItem = null, tvPlayerUrl = null, screen = if (it.screen == Screen.TV_PLAYER) Screen.LIVING_ROOM else it.screen) }
-            try { withContext(Dispatchers.IO) { loadTvInternal() } } catch (e: Exception) { }
-        }
+        // Leave the couch first so the seat does not linger into the next session.
+        try { withContext(Dispatchers.IO) { publishSeatInternal(id, Hex.decode(tv.sessionIdHex), false) } } catch (e: Exception) { }
+        val stamp = nextWatchStamp()
+        val state = win.tinyweb.wire.TvState(
+            status = "off", positionSeconds = 0, stampedAt = stamp,
+            remoteMemberPubkey = Hex.decode(tv.remoteMemberHex.ifEmpty { id.memberHex() }),
+            remoteDevicePubkey = Hex.decode(tv.remoteDeviceHex.ifEmpty { id.deviceHex() }),
+            sessionId = ByteArray(0), updatedAt = stamp,
+        )
+        val ok = withContext(Dispatchers.IO) { publishTvEnvelope(id, win.tinyweb.wire.Tv.buildTvStateEnvelope(id, state)) }
+        if (ok) _state.update { it.copy(tvSeated = false, couchSeats = emptyList(), couchChat = emptyList(), tvPlayerItem = null, tvPlayerUrl = null, screen = if (it.screen == Screen.TV_PLAYER) Screen.LIVING_ROOM else it.screen) }
+        try { withContext(Dispatchers.IO) { loadTvInternal() } } catch (e: Exception) { }
     }
 
     /** Pass the remote to another member (holder/parent only on the server); their device is resolved via the bulletin group. */
@@ -1384,7 +1444,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (index == _state.value.activeFamily) return
         groupSessions = null; configRefusalShown = false
         val fams = _state.value.families; val id = fams.getOrNull(index)?.identity
-        stopJoinerPresence(); stopPolling(); stopTvPolling(); stopCallPolling()
+        stopJoinerPresence(); stopPolling(); stopTvPolling(); cancelTvAutoOff(); stopCallPolling()
         callMachine?.endCall(); callMachine = null; callSince = 0L; closeCallEngine()
         _state.update { it.copy(call = CallSnapshot(), missedCalls = emptyMap(), callError = null) }
         _state.update { it.copy(activeFamily = index, screen = if (id?.enrolled == true) Screen.HOUSE else Screen.PENDING, members = emptyList(), groups = emptyList(), bulletin = null, chatLines = emptyList(), replyTo = null, locations = emptyList(), placeNames = emptyMap(), locationMessage = null, pairingCode = fams.getOrNull(index)?.pairingCode) }
@@ -1407,5 +1467,5 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun resetAll() { stopPolling(); stopCallPolling(); callMachine = null; closeCallEngine(); stopJoinerPresence(); stopParentPresence(); unregisterWhileListener(); try { LocationService.sync(getApplication()) } catch (e: Exception) { }; knownPending.clear(); knownPendingCodes.clear(); sightings = emptyList(); store.clear(); try { getApplication<Application>().stopService(android.content.Intent(getApplication(), LocationService::class.java)) } catch (e: Exception) { }; groupSessions = null; _state.update { UiState(nodeUrl = it.nodeUrl) } }
+    fun resetAll() { stopPolling(); stopCallPolling(); cancelTvAutoOff(); callMachine = null; closeCallEngine(); stopJoinerPresence(); stopParentPresence(); unregisterWhileListener(); try { LocationService.sync(getApplication()) } catch (e: Exception) { }; knownPending.clear(); knownPendingCodes.clear(); sightings = emptyList(); store.clear(); try { getApplication<Application>().stopService(android.content.Intent(getApplication(), LocationService::class.java)) } catch (e: Exception) { }; groupSessions = null; _state.update { UiState(nodeUrl = it.nodeUrl) } }
 }
