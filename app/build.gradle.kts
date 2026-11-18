@@ -45,5 +45,16 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.4")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.4")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
+    // QR scanning: CameraX (lifecycle-aware camera, maintained by Google)
+    // + ML Kit barcode scanning (on-device, maintained by Google). Chosen
+    // over ZXing's deprecated Camera1 embedding and over photo-library
+    // pickers: the task forbids picking QR images from photos.
+    implementation("androidx.camera:camera-camera2:1.4.2")
+    implementation("androidx.camera:camera-lifecycle:1.4.2")
+    implementation("androidx.camera:camera-view:1.4.2")
+    implementation("com.google.mlkit:barcode-scanning:17.3.0")
+    // QR display on the joiner's waiting screen (Android has no built-in
+    // QR encoder; iOS uses CoreImage). ZXing core is pure Java.
+    implementation("com.google.zxing:core:3.5.3")
     testImplementation("junit:junit:4.13.2")
 }

@@ -19,6 +19,13 @@ import win.tinyweb.wire.NodeGroup
 import win.tinyweb.wire.NodeUser
 import win.tinyweb.wire.PayloadV2
 import win.tinyweb.wire.Records
+import win.tinyweb.wire.EntryCode
+import win.tinyweb.wire.EntryCodeException
+import win.tinyweb.wire.EntryRoute
+import win.tinyweb.wire.JoinPayload
+import win.tinyweb.wire.Presence
+import win.tinyweb.wire.PresenceBluetoothState
+import win.tinyweb.wire.PresenceFailure
 import win.tinyweb.wire.ThreadIds
 import win.tinyweb.wire.TinyMessage
 
@@ -31,7 +38,12 @@ data class ChatLine(
     val replyToId: String? = null, val replyPreview: String? = null,
 )
 
-enum class Screen { FIRST_RUN, PENDING, HOUSE, LIVING_ROOM, KITCHEN, BEDROOM, CHAT, SETTINGS, ADD_FAMILY }
+enum class Screen { FIRST_RUN, PENDING, HOUSE, LIVING_ROOM, KITCHEN, BEDROOM, CHAT, SETTINGS, ADD_FAMILY, SCAN_ENTRY, SCAN_JOINER }
+
+data class NearbyJoinerUi(
+    val address: String, val code: String, val displayName: String,
+    val bandLabel: String, val isWeak: Boolean, val rssi: Int,
+)
 
 data class UiState(
     val families: List<Family> = emptyList(), val activeFamily: Int = 0,
@@ -46,6 +58,13 @@ data class UiState(
     val events: List<NodeClient.EventRow> = emptyList(),
     val enabledApps: List<String>? = null, val configWarning: Boolean = false,
     val configRefusal: String? = null,
+    // K3: first-run entry + Bluetooth presence.
+    val entryRoute: EntryRoute? = null, val scanMessage: String? = null,
+    val setupFresh: Boolean? = null, val scannedJoinInvite: String? = null,
+    val bleJoinerMessage: String? = null, val bleParentMessage: String? = null,
+    val nearbyJoiners: List<NearbyJoinerUi> = emptyList(),
+    val isPresenceApproving: Boolean = false, val joinApprovalStatus: String? = null,
+    val scannedJoinerName: String? = null,
 ) {
     val identity: Identity? get() = families.getOrNull(activeFamily)?.identity
 }
@@ -56,12 +75,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val state: StateFlow<UiState> = _state
     private var groupSessions: GroupSessions? = null
     private var configRefusalShown = false
+    private var pollJob: kotlinx.coroutines.Job? = null
+    private val bleAdvertiser by lazy { PresenceAdvertiser(getApplication()) }
+    private val bleScanner by lazy { PresenceScanner(getApplication()) }
+    private var sightings: List<BleSighting> = emptyList()
+    private val knownPending = LinkedHashMap<String, win.tinyweb.wire.PendingInfo>() // pairing code -> info
+    private val knownPendingCodes = LinkedHashMap<String, String>() // service-data hex -> pairing code
 
     init {
         val fams = store.loadAll(); val active = store.activeIndex().coerceIn(0, maxOf(0, fams.size - 1))
         val enrolled = fams.getOrNull(active)?.identity?.enrolled == true
-        _state.update { it.copy(families = fams, activeFamily = active, screen = if (enrolled) Screen.HOUSE else if (fams.isEmpty()) Screen.FIRST_RUN else Screen.PENDING, nodeUrl = fams.getOrNull(active)?.identity?.nodeBaseUrl?.ifEmpty { it.nodeUrl } ?: it.nodeUrl) }
-        if (enrolled) loadHouse()
+        _state.update { it.copy(families = fams, activeFamily = active, screen = if (enrolled) Screen.HOUSE else if (fams.isEmpty()) Screen.FIRST_RUN else Screen.PENDING, nodeUrl = fams.getOrNull(active)?.identity?.nodeBaseUrl?.ifEmpty { it.nodeUrl } ?: it.nodeUrl, pairingCode = fams.getOrNull(active)?.pairingCode, enrollmentStatus = if (enrolled) null else "pending") }
+        if (enrolled) loadHouse() else if (fams.getOrNull(active)?.pairingCode != null) startPolling()
     }
 
     private fun family(): Family? = _state.value.families.getOrNull(_state.value.activeFamily)
@@ -85,7 +110,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val trimmed = name.trim(); require(trimmed.isNotEmpty()) { "Enter your name first." }
         val nodeUrl = _state.value.nodeUrl; val id = Identity.generate(trimmed); val c = NodeClient(nodeUrl)
         val (fresh, count) = c.setupStatus()
-        check(fresh && count == 0) { "This node already has a family ($count members). Use Join instead." }
+        check(fresh && count == 0) { "This box is already set up. Joining happens in person — ask a parent in the family to let you in." }
         val (recoveryPub, recoverySec) = Crypto.generateEd25519Keypair()
         c.setupFounder(id, recoveryPub)
         val fam = Family(id.copy(enrolled = true, nodeBaseUrl = nodeUrl), Hex.encode(recoverySec))
@@ -95,28 +120,231 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         groupSessions = GroupSessions(fam.identity); persist(); loadHouseInternal()
     }
 
-    fun beginJoin(name: String) = run {
+    fun beginJoin(name: String) = beginJoin(name, _state.value.scannedJoinInvite)
+
+    fun beginJoin(name: String, inviteCode: String?) = run {
         val trimmed = name.trim(); require(trimmed.isNotEmpty()) { "Enter your name first." }
         val nodeUrl = _state.value.nodeUrl; val id = Identity.generate(trimmed); val c = NodeClient(nodeUrl)
-        val result = c.enrollBegin(id)
-        val fam = Family(id.copy(enrolled = false, nodeBaseUrl = nodeUrl), null)
+        val result = c.enrollBegin(id, inviteCode)
+        val fam = Family(id.copy(enrolled = false, nodeBaseUrl = nodeUrl), null, pairingCode = result.code, pairingCertHex = result.certHex)
         fam.lastEntered["__init__"] = System.currentTimeMillis() / 1000
         val fams = _state.value.families + fam
-        _state.update { it.copy(families = fams, activeFamily = fams.lastIndex, screen = Screen.PENDING, pairingCode = result.code, enrollmentStatus = "pending", notice = "Show this pairing code to a parent member. They look it up and approve in person.") }
-        groupSessions = null; persist()
+        _state.update { it.copy(families = fams, activeFamily = fams.lastIndex, screen = Screen.PENDING, pairingCode = result.code, enrollmentStatus = "pending", notice = "Keep this screen open. A parent nearby will let you in.", scannedJoinInvite = null, entryRoute = null) }
+        groupSessions = null; persist(); startPolling()
     }
 
-    fun pollEnrollment() = run {
-        val code = _state.value.pairingCode ?: error("No pairing in progress.")
+    fun pollEnrollment() = run { pollEnrollmentInternal() }
+
+    private suspend fun pollEnrollmentInternal() {
+        val code = _state.value.pairingCode ?: family()?.pairingCode ?: error("No pairing in progress.")
         val id = identity() ?: error("No identity.")
         val status = client().enrollStatus(code)
         _state.update { it.copy(enrollmentStatus = status.status) }
         if (status.status == "approved") {
+            stopPolling(); stopJoinerPresence()
+            val fam = family()
             val fams = _state.value.families.toMutableList()
-            fams[_state.value.activeFamily] = Family(id.copy(enrolled = true), family()?.recoverySecretHex, family()?.lastEntered ?: mutableMapOf(), family()?.ownTexts ?: mutableMapOf())
-            _state.update { it.copy(families = fams, screen = Screen.HOUSE, notice = "Approved — welcome to the family.") }
+            fams[_state.value.activeFamily] = Family(id.copy(enrolled = true), fam?.recoverySecretHex, fam?.lastEntered ?: mutableMapOf(), fam?.ownTexts ?: mutableMapOf())
+            _state.update { it.copy(families = fams, screen = Screen.HOUSE, notice = "Approved — welcome to the family.", pairingCode = null) }
             groupSessions = GroupSessions(fams[_state.value.activeFamily].identity); persist(); loadHouseInternal()
+        } else if (status.status == "expired" || status.status == "unknown") {
+            stopPolling(); stopJoinerPresence()
+            _state.update { it.copy(notice = if (status.status == "expired") "This join request has expired. Join again to get a fresh one." else "This join request is no longer open. Join again to try once more.") }
         }
+    }
+
+    private fun startPolling() {
+        pollJob?.cancel()
+        pollJob = viewModelScope.launch {
+            while (true) {
+                kotlinx.coroutines.delay(2000)
+                try { withContext(Dispatchers.IO) { pollEnrollmentInternal() } } catch (e: Exception) { /* next tick retries; Check now surfaces errors */ }
+                if (_state.value.identity?.enrolled == true) break
+            }
+        }
+    }
+
+    private fun stopPolling() { pollJob?.cancel(); pollJob = null }
+
+    // ---- K3: scanned entry (setup / join), no typed codes ----
+
+    fun openEntryScanner() = _state.update { it.copy(screen = Screen.SCAN_ENTRY, scanMessage = null) }
+    fun openJoinerScanner() = _state.update { it.copy(screen = Screen.SCAN_JOINER, scanMessage = null) }
+    fun closeScanner() = _state.update {
+        it.copy(screen = if (it.identity?.enrolled == true) Screen.SETTINGS else if (it.families.isEmpty() || it.identity == null) Screen.FIRST_RUN else if (it.identity?.enrolled == true) Screen.HOUSE else Screen.PENDING)
+    }
+    fun clearEntryRoute() = _state.update { it.copy(entryRoute = null, scanMessage = null, setupFresh = null, scannedJoinInvite = null) }
+
+    fun handleScannedEntryCode(raw: String) {
+        val route = try { EntryCode.parse(raw) } catch (e: EntryCodeException) {
+            _state.update { it.copy(scanMessage = e.error.plainMessage, entryRoute = null, screen = if (it.identity?.enrolled == true) Screen.SETTINGS else Screen.FIRST_RUN) }
+            return
+        }
+        when (route) {
+            is EntryRoute.Setup -> {
+                _state.update { it.copy(nodeUrl = route.nodeUrl, entryRoute = route, scanMessage = null, screen = Screen.FIRST_RUN) }
+                run {
+                    val (fresh, _) = NodeClient(route.nodeUrl).setupStatus()
+                    _state.update {
+                        it.copy(setupFresh = fresh, notice = if (fresh) "This box is ready to set up your family." else "This box is already set up. Joining happens in person — ask a parent in the family to let you in.", entryRoute = if (fresh) route else null)
+                    }
+                }
+            }
+            is EntryRoute.Join -> {
+                _state.update { it.copy(nodeUrl = route.nodeUrl, entryRoute = route, scannedJoinInvite = route.inviteCode, scanMessage = null, setupFresh = null, screen = Screen.FIRST_RUN, notice = "Nearly there — we just need your name.") }
+            }
+        }
+    }
+
+    fun handleSettingsScannedCode(raw: String) = handleScannedEntryCode(raw)
+
+    fun submitScannedEntry(name: String) {
+        when (val route = _state.value.entryRoute) {
+            is EntryRoute.Setup -> setupFounder(name)
+            is EntryRoute.Join -> beginJoin(name, route.inviteCode)
+            null -> beginJoin(name)
+        }
+    }
+
+    /** QR the joiner shows a parent: join payload JSON, exactly as iOS builds it. */
+    fun joinPayloadString(): String? {
+        val id = identity() ?: return null
+        val code = _state.value.pairingCode ?: family()?.pairingCode ?: return null
+        val certHex = family()?.pairingCertHex ?: return null
+        return JoinPayload(code, id.displayName, id.deviceLabel, id.memberHex(), id.deviceHex(), certHex).encodedString()
+    }
+
+    // ---- K3: joiner BLE advertising ----
+
+    fun startJoinerPresence() {
+        val id = identity() ?: return
+        val code = _state.value.pairingCode ?: family()?.pairingCode ?: return
+        val serviceData = Presence.serviceDataForCode(code)
+        bleAdvertiser.onState = { state, detail ->
+            _state.update { it.copy(bleJoinerMessage = state.joinerMessage(detail)) }
+        }
+        bleAdvertiser.onError = { msg -> _state.update { it.copy(bleJoinerMessage = msg) } }
+        val nodeClient = client()
+        bleAdvertiser.start(id.displayName, serviceData) { nonce, parentPubkey ->
+            val sigHex = nodeClient.presenceSign(id, Hex.encode(nonce), code, Hex.encode(parentPubkey))
+            Hex.decode(sigHex)
+        }
+    }
+
+    fun stopJoinerPresence() { try { bleAdvertiser.stop() } catch (e: Exception) { } }
+
+    // ---- K3: parent BLE scanning + presence approval ----
+
+    fun startParentPresence() {
+        bleScanner.onState = { state, detail ->
+            _state.update { it.copy(bleParentMessage = state.parentMessage(detail)) }
+        }
+        bleScanner.onSightings = { list ->
+            sightings = list; refreshNearby()
+        }
+        bleScanner.startScanning()
+        refreshNearby()
+    }
+
+    fun stopParentPresence() { try { bleScanner.stopScanning() } catch (e: Exception) { } }
+
+    private fun refreshNearby() {
+        val matched = sightings.mapNotNull { s ->
+            val code = knownPendingCodes[Hex.encode(s.serviceData)] ?: return@mapNotNull null
+            val info = knownPending[code] ?: return@mapNotNull null
+            NearbyJoinerUi(
+                address = s.address, code = code,
+                displayName = s.name ?: info.displayName ?: "Someone nearby",
+                bandLabel = s.band.label, isWeak = s.band.isWeak, rssi = s.rssi,
+            )
+        }.sortedByDescending { it.rssi }
+        _state.update { it.copy(nearbyJoiners = matched) }
+    }
+
+    private fun rememberPending(code: String, info: win.tinyweb.wire.PendingInfo) {
+        knownPending[code] = info
+        knownPendingCodes[Hex.encode(Presence.serviceDataForCode(code))] = code
+        refreshNearby()
+    }
+
+    fun handleScannedJoinerCode(raw: String) {
+        val code = try {
+            val trimmed = raw.trim()
+            if (trimmed.startsWith("{")) JoinPayload.decoded(trimmed).code else EntryCode.parse(trimmed).let { route ->
+                when (route) { is EntryRoute.Join -> route.inviteCode; is EntryRoute.Setup -> throw IllegalArgumentException("That is a setup code, not a join code. Ask them to show their waiting screen code.") }
+            }
+        } catch (e: Exception) {
+            val payloadCode = try { JoinPayload.decoded(raw.trim()).code } catch (e2: Exception) { null }
+            if (payloadCode == null) {
+                _state.update { it.copy(screen = Screen.SETTINGS, error = e.message ?: "That code could not be read. Ask them to show it again and hold it steady.") }
+                return
+            } else payloadCode
+        }
+        _state.update { it.copy(screen = Screen.SETTINGS) }
+        val approver = identity()
+        if (approver == null) { _state.update { it.copy(error = "You need to finish joining before you can let someone else in.") }; return }
+        run {
+            val info = client().enrollPending(approver, code)
+            when (info.status) {
+                "pending" -> {
+                    rememberPending(code, info)
+                    _state.update { it.copy(scannedJoinerName = info.displayName, notice = "${info.displayName ?: "They"} is asking to join. When they appear nearby below, tap their name to let them in.") }
+                }
+                "approved" -> _state.update { it.copy(error = "They have already joined — nothing left to approve.") }
+                "expired" -> _state.update { it.copy(error = "This join request has expired. Ask them to try again.") }
+                else -> _state.update { it.copy(error = "We could not find that join request. Ask them to try again.") }
+            }
+        }
+    }
+
+    fun approveNearby(address: String) {
+        if (_state.value.isPresenceApproving) return
+        val nearby = _state.value.nearbyJoiners.firstOrNull { it.address == address } ?: return
+        val approver = identity()
+        if (approver == null) { _state.update { it.copy(error = "You need to finish joining before you can let someone else in.") }; return }
+        _state.update { it.copy(isPresenceApproving = true, error = null) }
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) { presenceApproveAttempt(approver, nearby) }
+            } catch (e: Exception) {
+                // Stale challenge: fetch a fresh one automatically, once.
+                val msg = e.message ?: ""
+                if (PresenceFailure.isStaleChallenge(msg)) {
+                    try {
+                        withContext(Dispatchers.IO) { presenceApproveAttempt(approver, nearby) }
+                    } catch (e2: Exception) {
+                        _state.update { it.copy(error = PresenceFailure.message(e2.message ?: "") ?: e2.message) }
+                    }
+                } else {
+                    _state.update { it.copy(error = PresenceFailure.message(msg) ?: msg) }
+                }
+            } finally {
+                _state.update { it.copy(isPresenceApproving = false) }
+            }
+        }
+    }
+
+    private suspend fun presenceApproveAttempt(approver: Identity, nearby: NearbyJoinerUi) {
+        val c = client()
+        val info = withContext(Dispatchers.IO) { c.enrollPending(approver, nearby.code) }
+        check(info.status == "pending") { "This join request is no longer open. Ask them to try again." }
+        val certHash = info.certHashHex ?: error("The family box sent an incomplete join request. Ask them to try again.")
+        val (nonceHex, _) = withContext(Dispatchers.IO) { c.presenceChallenge(approver, nearby.code) }
+        val nonce = Hex.decode(nonceHex)
+        require(nonce.size == Presence.NONCE_SIZE) { "The family box sent a short presence challenge. Try again." }
+        val challengeValue = Presence.challengeWriteValue(nonce, approver.devicePubkey)
+            ?: error("This phone could not start the in-person check. Try again.")
+        val exchange = bleScanner.runExchange(nearby.address, challengeValue)
+        if (exchange.joinerName != null) {
+            sightings = sightings.map { if (it.address == nearby.address) it.copy(name = exchange.joinerName) else it }
+        }
+        withContext(Dispatchers.IO) {
+            c.enrollApprove(approver, nearby.code, info.memberHex ?: "", info.deviceHex ?: "", certHash, nonceHex, Hex.encode(exchange.signature))
+        }
+        knownPending.remove(nearby.code); knownPendingCodes.remove(Hex.encode(Presence.serviceDataForCode(nearby.code)))
+        refreshNearby()
+        _state.update { it.copy(joinApprovalStatus = "${info.displayName ?: nearby.displayName} can now open the app on their phone.", scannedJoinerName = null) }
+        loadHouseInternal()
     }
 
     // ---- House ----
@@ -303,8 +531,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (index == _state.value.activeFamily) return
         groupSessions = null; configRefusalShown = false
         val fams = _state.value.families; val id = fams.getOrNull(index)?.identity
-        _state.update { it.copy(activeFamily = index, screen = if (id?.enrolled == true) Screen.HOUSE else Screen.PENDING, members = emptyList(), groups = emptyList(), bulletin = null, chatLines = emptyList(), replyTo = null) }
-        persist(); if (id?.enrolled == true) loadHouse()
+        stopJoinerPresence(); stopPolling()
+        _state.update { it.copy(activeFamily = index, screen = if (id?.enrolled == true) Screen.HOUSE else Screen.PENDING, members = emptyList(), groups = emptyList(), bulletin = null, chatLines = emptyList(), replyTo = null, pairingCode = fams.getOrNull(index)?.pairingCode) }
+        persist(); if (id?.enrolled == true) loadHouse() else if (fams.getOrNull(index)?.pairingCode != null) startPolling()
     }
 
     fun addFamily() = _state.update { it.copy(screen = Screen.ADD_FAMILY, pairingCode = null) }
@@ -323,5 +552,5 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun resetAll() { store.clear(); groupSessions = null; _state.update { UiState(nodeUrl = it.nodeUrl) } }
+    fun resetAll() { stopPolling(); stopJoinerPresence(); stopParentPresence(); knownPending.clear(); knownPendingCodes.clear(); sightings = emptyList(); store.clear(); groupSessions = null; _state.update { UiState(nodeUrl = it.nodeUrl) } }
 }

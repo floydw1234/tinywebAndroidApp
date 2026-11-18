@@ -3,6 +3,7 @@ package win.tinyweb.tinyweb
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -76,6 +77,38 @@ fun TinyWebApp(vm: AppViewModel = viewModel()) {
             Screen.BEDROOM -> BedroomScreen(vm, s)
             Screen.CHAT -> ChatScreen(vm, s)
             Screen.SETTINGS -> SettingsScreen(vm, s)
+            Screen.SCAN_ENTRY -> ScannerScreen(vm, joiner = false)
+            Screen.SCAN_JOINER -> ScannerScreen(vm, joiner = true)
+        }
+    }
+}
+
+@Composable
+private fun ScannerScreen(vm: AppViewModel, joiner: Boolean) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var cameraGranted by remember {
+        mutableStateOf(androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.CAMERA) == android.content.pm.PackageManager.PERMISSION_GRANTED)
+    }
+    var denied by remember { mutableStateOf(false) }
+    val launcher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
+    ) { granted -> cameraGranted = granted; denied = !granted }
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { vm.closeScanner() }) { Text("Cancel") }
+            Text(if (joiner) "Scan their code" else "Scan a code", style = MaterialTheme.typography.titleLarge)
+        }
+        if (denied) {
+            Text("TinyWeb needs the camera to scan codes. Open Settings, tap Apps, TinyWeb, Permissions, allow Camera, then try again.", color = MaterialTheme.colorScheme.error)
+        }
+        if (cameraGranted) {
+            QrScannerView(
+                onCode = { value -> if (joiner) vm.handleScannedJoinerCode(value) else vm.handleScannedEntryCode(value) },
+                modifier = Modifier.fillMaxWidth().height(420.dp),
+            )
+        } else {
+            Text("We need the camera so you can scan a code. Nothing is typed in.")
+            Button(onClick = { launcher.launch(android.Manifest.permission.CAMERA) }, modifier = Modifier.fillMaxWidth()) { Text("Allow camera") }
         }
     }
 }
@@ -83,13 +116,40 @@ fun TinyWebApp(vm: AppViewModel = viewModel()) {
 @Composable
 private fun FirstRunScreen(vm: AppViewModel, s: UiState) {
     var name by remember { mutableStateOf("") }
-    var nodeUrl by remember(s.nodeUrl) { mutableStateOf(s.nodeUrl) }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var cameraDenied by remember { mutableStateOf(false) }
+    val cameraLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
+    ) { granted -> if (granted) vm.openEntryScanner() else cameraDenied = true }
+    val scannedSetup = s.entryRoute is win.tinyweb.wire.EntryRoute.Setup
+    val scannedJoin = s.entryRoute is win.tinyweb.wire.EntryRoute.Join
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text(if (s.screen == Screen.ADD_FAMILY) "Add another family" else "Set up this phone", style = MaterialTheme.typography.titleLarge)
-        OutlinedTextField(nodeUrl, { nodeUrl = it }, label = { Text("Family node URL") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+        Text(if (s.screen == Screen.ADD_FAMILY) "Add another family" else if (scannedSetup) "Set up your family" else "Join your family", style = MaterialTheme.typography.titleLarge)
+        Text("Family box: ${s.nodeUrl}", style = MaterialTheme.typography.bodySmall)
+        s.scanMessage?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        if (cameraDenied) Text("TinyWeb needs the camera to scan codes. Open Settings, tap Apps, TinyWeb, Permissions, allow Camera, then try again.", color = MaterialTheme.colorScheme.error)
+        if (s.entryRoute == null) {
+            Text("Scan a code to get started")
+            Text("The person who gave you this app can show you a code, or scan the code inside your family box.")
+            Button(onClick = {
+                if (androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.CAMERA) == android.content.pm.PackageManager.PERMISSION_GRANTED) vm.openEntryScanner()
+                else cameraLauncher.launch(android.Manifest.permission.CAMERA)
+            }, enabled = !s.busy, modifier = Modifier.fillMaxWidth()) { Text("Scan the setup code") }
+            Spacer(Modifier.height(6.dp))
+            Text("Join a family nearby", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            Text("Nearly there — we just need your name. A parent nearby will let you in, in person.")
+        } else if (scannedSetup) {
+            Text("This phone will look after your family. You can add everyone else next.")
+        } else {
+            Text("Nearly there — we just need your name.")
+        }
         OutlinedTextField(name, { name = it }, label = { Text("Your name") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-        Button(onClick = { vm.setNodeUrl(nodeUrl); vm.setupFounder(name) }, enabled = !s.busy, modifier = Modifier.fillMaxWidth()) { Text("Set up as founder (new family)") }
-        OutlinedButton(onClick = { vm.setNodeUrl(nodeUrl); vm.beginJoin(name) }, enabled = !s.busy, modifier = Modifier.fillMaxWidth()) { Text("Join an existing family") }
+        when {
+            scannedSetup -> Button(onClick = { vm.submitScannedEntry(name) }, enabled = !s.busy && name.isNotBlank(), modifier = Modifier.fillMaxWidth()) { Text("Set up my family") }
+            scannedJoin -> Button(onClick = { vm.submitScannedEntry(name) }, enabled = !s.busy && name.isNotBlank(), modifier = Modifier.fillMaxWidth()) { Text("Join my family") }
+            else -> OutlinedButton(onClick = { vm.beginJoin(name) }, enabled = !s.busy && name.isNotBlank(), modifier = Modifier.fillMaxWidth()) { Text("Join a family nearby") }
+        }
+        if (s.entryRoute != null) OutlinedButton(onClick = { vm.clearEntryRoute() }, enabled = !s.busy, modifier = Modifier.fillMaxWidth()) { Text("Start over") }
         if (s.screen == Screen.ADD_FAMILY) OutlinedButton(onClick = { vm.goHouse() }, modifier = Modifier.fillMaxWidth()) { Text("Back") }
         if (s.busy) Text("Working…")
     }
@@ -97,15 +157,29 @@ private fun FirstRunScreen(vm: AppViewModel, s: UiState) {
 
 @Composable
 private fun PendingScreen(vm: AppViewModel, s: UiState) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val bleLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions()
+    ) { vm.startJoinerPresence() }
+    androidx.compose.runtime.DisposableEffect(s.pairingCode) {
+        val perms = BlePermissions.required()
+        if (BlePermissions.granted(context)) vm.startJoinerPresence() else bleLauncher.launch(perms)
+        onDispose { vm.stopJoinerPresence() }
+    }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text("Waiting for approval", style = MaterialTheme.typography.titleLarge)
-        Text("A parent member approves this phone in person, with a Bluetooth presence proof (join flow completes in Settings on their phone).")
-        Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(16.dp)) {
-            Text("Pairing code", style = MaterialTheme.typography.labelMedium)
-            Text(s.pairingCode ?: "", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-        } }
+        Text("Waiting to join", style = MaterialTheme.typography.titleLarge)
+        Text("Waiting for a parent nearby to approve you — keep this screen open.")
+        s.bleJoinerMessage?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        val payload = remember(s.pairingCode, s.families.size) { vm.joinPayloadString() }
+        if (payload != null) {
+            QrCodeImage(payload, modifier = Modifier.fillMaxWidth())
+            Text("Show this to a parent", fontWeight = FontWeight.SemiBold)
+            Text("A parent scans this with their app to let you in. Keep this open — we will check now and then for you.")
+        } else {
+            Text("Ask to join again to refresh your request, then show the new code to a parent.")
+        }
         s.enrollmentStatus?.let { Text("Status: $it") }
-        Button(onClick = { vm.pollEnrollment() }, enabled = !s.busy, modifier = Modifier.fillMaxWidth()) { Text("Check approval status") }
+        Button(onClick = { vm.pollEnrollment() }, enabled = !s.busy, modifier = Modifier.fillMaxWidth()) { Text("Check now") }
         if (s.families.size > 1) OutlinedButton(onClick = { vm.openSettings() }, modifier = Modifier.fillMaxWidth()) { Text("Switch family") }
     }
 }
@@ -211,13 +285,48 @@ private fun KitchenScreen(vm: AppViewModel, s: UiState) {
 }
 
 @Composable
+private fun InviteSomeoneSection(vm: AppViewModel, s: UiState) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val bleLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions()
+    ) { vm.startParentPresence() }
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        if (BlePermissions.granted(context)) vm.startParentPresence() else bleLauncher.launch(BlePermissions.required())
+        onDispose { vm.stopParentPresence() }
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("Invite someone", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+        Text("When someone nearby wants to join, tap their name here to let them in. Their phone needs to stay on its waiting screen.")
+        s.bleParentMessage?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        s.scannedJoinerName?.let { Text("$it is asking to join. When they appear nearby below, tap their name to let them in.") }
+        if (s.nearbyJoiners.isEmpty()) {
+            Text("Looking for people nearby…", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        } else {
+            s.nearbyJoiners.forEach { nearby ->
+                OutlinedButton(onClick = { vm.approveNearby(nearby.address) }, enabled = !s.isPresenceApproving, modifier = Modifier.fillMaxWidth()) {
+                    Text(buildString {
+                        append(nearby.displayName)
+                        if (nearby.bandLabel.isNotEmpty()) append(" — ${nearby.bandLabel}")
+                        append(if (s.isPresenceApproving) " — letting them in…" else " — Let them in")
+                    }, color = if (nearby.isWeak) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary)
+                }
+            }
+        }
+        Text("or scan their code")
+        OutlinedButton(onClick = { vm.openJoinerScanner() }, enabled = !s.isPresenceApproving, modifier = Modifier.fillMaxWidth()) { Text("Scan their code") }
+        s.joinApprovalStatus?.let { Text(it, color = MaterialTheme.colorScheme.primary) }
+    }
+}
+
+@Composable
 private fun SettingsScreen(vm: AppViewModel, s: UiState) {
     val allApps = listOf("messages", "calendar", "photos", "location", "files")
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    Column(Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(onClick = { vm.goHouse() }) { Text("House") }
             Text("Settings", style = MaterialTheme.typography.titleLarge)
         }
+        if (s.identity?.enrolled == true) InviteSomeoneSection(vm, s)
         Text("Families", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
         s.families.forEachIndexed { i, f ->
             Card(onClick = { vm.switchFamily(i) }, modifier = Modifier.fillMaxWidth()) { Column(Modifier.padding(12.dp)) {

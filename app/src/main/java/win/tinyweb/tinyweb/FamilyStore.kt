@@ -18,6 +18,10 @@ data class Family(
     val recoverySecretHex: String?,
     val lastEntered: MutableMap<String, Long> = mutableMapOf(),
     val ownTexts: MutableMap<String, String> = mutableMapOf(),
+    /** Live pairing code while pending (never shown as something to type; drives BLE + polling). */
+    val pairingCode: String? = null,
+    /** Device cert hex captured at enroll-begin (what the node holds; shown in the join QR). */
+    val pairingCertHex: String? = null,
 ) {
     val id: String get() = identity.memberHex()
 }
@@ -46,7 +50,7 @@ class FamilyStore(context: Context) {
             if (p[9].isNotEmpty()) p[9].split(",").forEach { kv -> val kvp = kv.split("="); if (kvp.size == 2) last[kvp[0]] = kvp[1].toLongOrNull() ?: 0L }
             val own = mutableMapOf<String, String>()
             if (p.size > 10 && p[10].isNotEmpty()) p[10].split(",").forEach { kv -> val kvp = kv.split("=", limit = 2); if (kvp.size == 2) own[kvp[0]] = String(Base64.decode(kvp[1], Base64.NO_WRAP), Charsets.UTF_8) }
-            Family(identity, p[8].takeIf { it.isNotEmpty() }, last, own)
+            Family(identity, p[8].takeIf { it.isNotEmpty() }, last, own, p.getOrNull(11)?.takeIf { it.isNotEmpty() }, p.getOrNull(12)?.takeIf { it.isNotEmpty() })
         }
     }
 
@@ -60,6 +64,8 @@ class FamilyStore(context: Context) {
                 i.displayName, i.deviceLabel, if (i.enrolled) "1" else "0", i.nodeBaseUrl,
                 f.recoverySecretHex ?: "", f.lastEntered.entries.joinToString(",") { "${it.key}=${it.value}" },
                 f.ownTexts.entries.joinToString(",") { "${it.key}=${Base64.encodeToString(it.value.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)}" },
+                f.pairingCode ?: "",
+                f.pairingCertHex ?: "",
             ).joinToString(SEP)
         }
         val cipher = Cipher.getInstance(TRANSFORMATION); cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
