@@ -1,0 +1,193 @@
+package win.tinyweb.wire
+
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Test
+
+class PresenceTest {
+
+    // Hand-computed independently with python3 hashlib:
+    //   enrollment_id = sha256(b"0123456789abcdef0123456789abcdef")
+    //   digest = sha256(b"TWPRESENCE\0" + nonce + enrollment_id + parent)
+    //   service_data = sha256(enrollment_id)[:8]
+    private val code = "0123456789abcdef0123456789abcdef"
+    private val nonceHex = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+    private val parentHex = "a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf"
+
+    @Test
+    fun presenceTranscriptDigestMatchesHandComputedVector() {
+        val enrollmentId = Presence.enrollmentId(code)
+        assertEquals("3eb1bd439947eb762998e566ccc2e099c791118b2f40579cc4f7da2b5061b7f9", Hex.encode(enrollmentId))
+        val digest = Presence.transcriptDigest(Hex.decode(nonceHex), enrollmentId, Hex.decode(parentHex))
+        assertEquals("2bec5d6b3da73b220eebf31584b9d6453124f883ff03cfaaab5474c9297b23c7", Hex.encode(digest))
+        // Normalization: trimmed + lowercased code hashes identically.
+        assertArrayEquals(enrollmentId, Presence.enrollmentId("  0123456789ABCDEF0123456789ABCDEF "))
+    }
+
+    @Test
+    fun serviceDataIsFirst8BytesOfEnrollmentHash() {
+        assertEquals("ed11014c1d5b43f1", Hex.encode(Presence.serviceDataForCode(code)))
+        assertEquals(8, Presence.serviceDataForCode(code).size)
+    }
+
+    @Test
+    fun presenceSignVerifiesUnderJoinerDeviceKey() {
+        val joiner = Identity.generate("Joiner")
+        val parent = Identity.generate("Parent")
+        val client = NodeClient("http://127.0.0.1:1")
+        val sigHex = client.presenceSign(joiner, nonceHex, code, parent.deviceHex())
+        val digest = Presence.transcriptDigest(
+            Hex.decode(nonceHex), Presence.enrollmentId(code), parent.devicePubkey,
+        )
+        assertTrue(Crypto.ed25519Verify(Hex.decode(sigHex), digest, joiner.devicePubkey))
+        // Wrong parent key in the transcript must not verify against the real digest.
+        val otherDigest = Presence.transcriptDigest(Hex.decode(nonceHex), Presence.enrollmentId(code), ByteArray(32))
+        assertFalse(Crypto.ed25519Verify(Hex.decode(sigHex), otherDigest, joiner.devicePubkey))
+    }
+
+    @Test
+    fun challengeWriteRoundTripsAndRejectsBadLengths() {
+        val nonce = Hex.decode(nonceHex); val parent = Hex.decode(parentHex)
+        val value = Presence.challengeWriteValue(nonce, parent)!!
+        assertEquals(64, value.size)
+        val (n2, p2) = Presence.parseChallengeWrite(value)!!
+        assertArrayEquals(nonce, n2); assertArrayEquals(parent, p2)
+        assertNull(Presence.parseChallengeWrite(ByteArray(63)))
+        assertNull(Presence.parseChallengeWrite(ByteArray(65)))
+        assertNull(Presence.challengeWriteValue(ByteArray(31), parent))
+        assertNull(Presence.challengeWriteValue(nonce, ByteArray(31)))
+    }
+
+    @Test
+    fun rssiBandsMatchSpec() {
+        assertEquals(RssiBand.VERY_CLOSE, RssiBand.of(-59))
+        assertEquals(RssiBand.VERY_CLOSE, RssiBand.of(-1))
+        assertEquals(RssiBand.NEARBY, RssiBand.of(-60))
+        assertEquals(RssiBand.NEARBY, RssiBand.of(-75))
+        assertEquals(RssiBand.WEAK, RssiBand.of(-76))
+        assertEquals(RssiBand.WEAK, RssiBand.of(0))
+        assertEquals(RssiBand.WEAK, RssiBand.of(127))
+        assertEquals("Very close", RssiBand.VERY_CLOSE.label)
+        assertEquals("Nearby", RssiBand.NEARBY.label)
+        assertEquals("", RssiBand.WEAK.label)
+        assertTrue(RssiBand.WEAK.isWeak)
+    }
+
+    @Test
+    fun presenceFailurePlainWords() {
+        assertEquals(PresenceFailure.TOO_LONG_MESSAGE, PresenceFailure.message("Presence challenge expired"))
+        assertEquals(PresenceFailure.TOO_LONG_MESSAGE, PresenceFailure.message("No live presence challenge"))
+        assertEquals(PresenceFailure.TOO_LONG_MESSAGE, PresenceFailure.message("Presence nonce mismatch"))
+        assertEquals(PresenceFailure.NOT_TOGETHER_MESSAGE, PresenceFailure.message("Invalid presence signature"))
+        assertNull(PresenceFailure.message("Approver device not trusted"))
+        assertTrue(PresenceFailure.isStaleChallenge("Presence challenge already used"))
+        assertFalse(PresenceFailure.isStaleChallenge("Invalid presence signature"))
+    }
+
+    @Test
+    fun entryCodeParsesSetupAndJoin() {
+        val setup = EntryCode.setupString("http://192.168.1.20:8000")
+        assertEquals(EntryRoute.Setup("http://192.168.1.20:8000"), EntryCode.parse(setup))
+        val join = EntryCode.joinString("https://dev.tinyweb.win/api", "abc123")
+        assertEquals(EntryRoute.Join("https://dev.tinyweb.win/api", "abc123"), EntryCode.parse(join))
+        // Node URL with a path survives the round trip.
+        assertEquals(EntryRoute.Setup("http://box.local:8000/api"), EntryCode.parse(EntryCode.setupString("http://box.local:8000/api")))
+    }
+
+    @Test
+    fun entryCodeRejectsForeignAndIncompleteCodes() {
+        expectError("https://example.com/setup?node=http://x", EntryCodeError.NOT_OUR_CODE)
+        expectError("tinyweb://v1/other?node=http://x", EntryCodeError.NOT_OUR_CODE)
+        expectError("tinyweb://v1/setup", EntryCodeError.MISSING_NODE)
+        expectError("tinyweb://v1/setup?node=notaurl", EntryCodeError.BAD_NODE)
+        expectError("tinyweb://v1/join?node=http://192.168.1.20:8000", EntryCodeError.MISSING_INVITE_CODE)
+        expectError("", EntryCodeError.EMPTY)
+        expectError("   ", EntryCodeError.EMPTY)
+    }
+
+    private fun expectError(raw: String, expected: EntryCodeError) {
+        try {
+            EntryCode.parse(raw); fail("expected $expected for: $raw")
+        } catch (e: EntryCodeException) {
+            assertEquals(expected, e.error)
+            assertTrue(e.error.plainMessage.isNotBlank())
+        }
+    }
+
+    @Test
+    fun joinPayloadRoundTripsAndValidates() {
+        val id = Identity.generate("Kid")
+        val cert = id.deviceCertificate(1700000000)
+        val payload = JoinPayload(
+            code, "Kid", "android", id.memberHex(), id.deviceHex(), Hex.encode(cert.serialize()),
+        )
+        val decoded = JoinPayload.decoded(payload.encodedString())
+        assertEquals(payload, decoded)
+        assertArrayEquals(Crypto.sha256(cert.serialize()), decoded.certHash())
+        // Bare code fallback: parent only needs the code for /enroll/pending.
+        assertEquals(code, JoinPayload.decoded(code).code)
+        try {
+            JoinPayload.decoded("{\"code\":\"$code\"}"); fail("incomplete payload must fail")
+        } catch (e: IllegalArgumentException) { assertTrue(e.message!!.contains("incomplete")) }
+    }
+
+    @Test
+    fun joinerMachineSignsOnlyWhileAdvertising() {
+        val machine = JoinerPresenceMachine()
+        val challenge = Presence.challengeWriteValue(Hex.decode(nonceHex), Hex.decode(parentHex))!!
+        var calls = 0
+        assertFalse(machine.onChallenge(challenge) { _, _ -> calls++; ByteArray(64) })
+        assertEquals(0, calls)
+        machine.onStart()
+        assertEquals(JoinerPresenceState.ADVERTISING, machine.state)
+        assertFalse(machine.onChallenge(ByteArray(10)) { _, _ -> ByteArray(64) })
+        assertEquals(JoinerPresenceState.ADVERTISING, machine.state)
+        assertTrue(machine.onChallenge(challenge) { n, p ->
+            assertArrayEquals(Hex.decode(nonceHex), n); assertArrayEquals(Hex.decode(parentHex), p)
+            ByteArray(64) { 0x2A }
+        })
+        assertEquals(JoinerPresenceState.RESPONDED, machine.state)
+        assertEquals(64, machine.signature!!.size)
+        machine.onStop()
+        assertEquals(JoinerPresenceState.STOPPED, machine.state)
+        assertNull(machine.signature)
+    }
+
+    @Test
+    fun parentMachineWalksTheExchangeInOrder() {
+        val m = ParentExchangeMachine()
+        assertFalse(m.onResponse(ByteArray(64)))
+        assertTrue(m.begin()); assertTrue(m.onConnected())
+        assertTrue(m.onDiscovered(hasName = true))
+        assertEquals(ParentExchangeStep.READING_NAME, m.step)
+        assertFalse(m.onResponse(ByteArray(64)))
+        assertTrue(m.onNameRead(" Kid "))
+        assertEquals("Kid", m.joinerName)
+        assertTrue(m.onChallengeWritten())
+        assertFalse(m.onResponse(ByteArray(10)))
+        assertEquals(ParentExchangeStep.READING_RESPONSE, m.step)
+        assertTrue(m.onResponse(ByteArray(64) { 0x11 }))
+        assertEquals(ParentExchangeStep.DONE, m.step)
+        // Fail after done is a no-op.
+        m.fail("late"); assertEquals(ParentExchangeStep.DONE, m.step)
+
+        val noName = ParentExchangeMachine()
+        noName.begin(); noName.onConnected()
+        assertTrue(noName.onDiscovered(hasName = false))
+        assertEquals(ParentExchangeStep.WRITING_CHALLENGE, noName.step)
+        noName.fail("gone"); assertEquals(ParentExchangeStep.FAILED, noName.step)
+        assertEquals("gone", noName.failure)
+    }
+
+    @Test
+    fun bluetoothStatePlainWords() {
+        assertEquals("Turn on Bluetooth to join in person.", PresenceBluetoothState.BLUETOOTH_OFF.parentMessage())
+        assertEquals("Turn on Bluetooth so a parent nearby can approve you.", PresenceBluetoothState.BLUETOOTH_OFF.joinerMessage())
+        assertTrue(PresenceBluetoothState.PERMISSION_DENIED.parentMessage()!!.contains("Settings"))
+        assertNull(PresenceBluetoothState.READY.parentMessage())
+    }
+}

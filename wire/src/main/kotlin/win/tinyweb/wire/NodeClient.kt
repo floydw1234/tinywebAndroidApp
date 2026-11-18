@@ -13,7 +13,7 @@ data class NodeGroup(
     val membersHex: List<String>,
 )
 
-data class BeginResult(val code: String, val expiresAt: Long)
+data class BeginResult(val code: String, val expiresAt: Long, val status: String = "pending", val certHex: String = "")
 data class EnrollStatusResult(val status: String, val memberHex: String?, val deviceHex: String?, val expiresAt: Long?)
 data class PendingInfo(
     val status: String,
@@ -188,7 +188,7 @@ class NodeClient(var baseUrl: String) {
         return String(bytes, Charsets.UTF_8)
     }
 
-    fun enrollBegin(identity: Identity): BeginResult {
+    fun enrollBegin(identity: Identity, inviteCode: String? = null): BeginResult {
         val cert = identity.deviceCertificate(System.currentTimeMillis() / 1000)
         val body = buildString {
             append("{")
@@ -196,6 +196,7 @@ class NodeClient(var baseUrl: String) {
             append("\"device_pubkey\":\"${identity.deviceHex()}\",")
             append("\"display_name\":\"${jsonEscape(identity.displayName)}\",")
             append("\"device_cert\":\"${Hex.encode(cert.serialize())}\"")
+            if (!inviteCode.isNullOrBlank()) append(",\"invite_code\":\"${jsonEscape(inviteCode.trim())}\"")
             append("}")
         }
         val (code, bytes) = openConnection(
@@ -206,7 +207,7 @@ class NodeClient(var baseUrl: String) {
         val text = String(bytes, Charsets.UTF_8)
         val pairingCode = extractJsonString(text, "code")
             ?: throw IllegalStateException("enroll begin returned no code: $text")
-        return BeginResult(pairingCode, extractJsonLong(text, "expires_at") ?: 0L)
+        return BeginResult(pairingCode, extractJsonLong(text, "expires_at") ?: 0L, extractJsonString(text, "status") ?: "pending", Hex.encode(cert.serialize()))
     }
 
     fun enrollStatus(code: String): EnrollStatusResult {
@@ -284,6 +285,43 @@ class NodeClient(var baseUrl: String) {
         )
         check(http == 200) { "enroll approve failed: ${errorMessage(bytes, http)}" }
         return String(bytes, Charsets.UTF_8)
+    }
+
+    /**
+     * Raw POST /enroll/approve returning (httpCode, body) without throwing.
+     * Null presence fields are omitted, so tests can prove the node refuses
+     * approvals with no proof or a wrong proof. Normal callers use [enrollApprove].
+     */
+    fun enrollApproveRaw(
+        approver: Identity,
+        pairingCode: String,
+        joinerMemberHex: String,
+        joinerDeviceHex: String,
+        certHashHex: String,
+        presenceNonceHex: String?,
+        presenceSignatureHex: String?,
+    ): Pair<Int, String> {
+        val now = System.currentTimeMillis() / 1000
+        val digest = Digests.enrollApproveDigest(
+            Hex.decode(joinerMemberHex), Hex.decode(joinerDeviceHex), Hex.decode(certHashHex), now,
+        )
+        val signature = Crypto.ed25519Sign(digest, approver.deviceSecret)
+        val body = buildString {
+            append("{")
+            append("\"code\":\"${jsonEscape(pairingCode)}\",")
+            append("\"timestamp\":$now,")
+            append("\"signature\":\"${Hex.encode(signature)}\",")
+            append("\"approver_member_pubkey\":\"${approver.memberHex()}\",")
+            append("\"approver_device_pubkey\":\"${approver.deviceHex()}\"")
+            if (presenceNonceHex != null) append(",\"presence_nonce\":\"$presenceNonceHex\"")
+            if (presenceSignatureHex != null) append(",\"presence_signature\":\"$presenceSignatureHex\"")
+            append("}")
+        }
+        val (http, bytes) = openConnection(
+            "POST", "/enroll/approve", "", null,
+            body.toByteArray(Charsets.UTF_8), "application/json",
+        )
+        return http to String(bytes, Charsets.UTF_8)
     }
 
     /** The joiner device signs the presence transcript (TWPRESENCE). */

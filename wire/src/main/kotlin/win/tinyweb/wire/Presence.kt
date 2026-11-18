@@ -1,0 +1,339 @@
+package win.tinyweb.wire
+
+import java.net.URLDecoder
+import java.net.URLEncoder
+
+/**
+ * Bluetooth presence-proof joining: pure values and derivations,
+ * byte-identical to iOS Presence.swift / Digests.swift and to
+ * SETUP_API.md. Android BLE state machines live in the app module;
+ * everything here is plain JVM so it is unit-testable without a radio.
+ */
+object Presence {
+    const val SERVICE_UUID = "8A7F544A-0001-4000-8000-4A4F494E0001"
+    const val NAME_UUID = "8A7F544A-0002-4000-8000-4A4F494E0001"
+    const val CHALLENGE_UUID = "8A7F544A-0003-4000-8000-4A4F494E0001"
+    const val RESPONSE_UUID = "8A7F544A-0004-4000-8000-4A4F494E0001"
+
+    const val NONCE_SIZE = 32
+    const val SIGNATURE_SIZE = 64
+    const val SERVICE_DATA_SIZE = 8
+
+    /** Canonical enrollment id: the 32-byte code_hash (SHA256 of the normalized pairing code). */
+    fun enrollmentId(pairingCode: String): ByteArray = Digests.pairingCodeHash(pairingCode)
+
+    /** First 8 bytes of SHA256(enrollment_id): matches a radio sighting to a pending enrollment. */
+    fun serviceData(enrollmentId: ByteArray): ByteArray {
+        require(enrollmentId.size == 32) { "enrollment id must be 32 bytes" }
+        return Crypto.sha256(enrollmentId).copyOf(SERVICE_DATA_SIZE)
+    }
+
+    fun serviceDataForCode(pairingCode: String): ByteArray = serviceData(enrollmentId(pairingCode))
+
+    /** CHALLENGE write value: nonce (32) || parent_device_pubkey (32). Null when malformed. */
+    fun challengeWriteValue(nonce: ByteArray, parentDevicePubkey: ByteArray): ByteArray? {
+        if (nonce.size != NONCE_SIZE || parentDevicePubkey.size != 32) return null
+        return nonce + parentDevicePubkey
+    }
+
+    /** Splits a CHALLENGE write into (nonce, parentDevicePubkey). Null when malformed. */
+    fun parseChallengeWrite(value: ByteArray): Pair<ByteArray, ByteArray>? {
+        if (value.size != NONCE_SIZE + 32) return null
+        return value.copyOfRange(0, NONCE_SIZE) to value.copyOfRange(NONCE_SIZE, value.size)
+    }
+
+    /** Presence transcript digest the JOINER device key signs (Ed25519 over this 32-byte digest). */
+    fun transcriptDigest(nonce: ByteArray, enrollmentId: ByteArray, parentDevicePubkey: ByteArray): ByteArray =
+        Digests.presenceDigest(nonce, enrollmentId, parentDevicePubkey)
+}
+
+/** How close a nearby joiner sounds, in plain words. Never a numeric distance. */
+enum class RssiBand(val label: String) {
+    VERY_CLOSE("Very close"),
+    NEARBY("Nearby"),
+    WEAK(""); // greyed, no label
+
+    val isWeak: Boolean get() = this == WEAK
+
+    companion object {
+        /** Stronger than -60: very close; -75..-60: nearby; weaker/unreadable: weak. */
+        fun of(rssi: Int): RssiBand = when {
+            rssi > -60 && rssi < 0 -> VERY_CLOSE
+            rssi >= -75 && rssi < 0 -> NEARBY
+            else -> WEAK
+        }
+    }
+}
+
+/** Plain-words answers for the ways a presence approval can fail at the node. */
+object PresenceFailure {
+    const val TOO_LONG_MESSAGE = "That took too long — try again"
+    const val NOT_TOGETHER_MESSAGE = "The box couldn't confirm you were together. Try again side by side."
+
+    fun isStaleChallenge(nodeMessage: String): Boolean =
+        nodeMessage.contains("Presence challenge expired") ||
+            nodeMessage.contains("Presence challenge already used") ||
+            nodeMessage.contains("No live presence challenge") ||
+            nodeMessage.contains("Presence nonce mismatch")
+
+    fun isRefusedSignature(nodeMessage: String): Boolean =
+        nodeMessage.contains("Invalid presence signature")
+
+    /** Plain line for a node refusal of a presence approval, or null when it is not a presence failure. */
+    fun message(nodeMessage: String): String? = when {
+        isRefusedSignature(nodeMessage) -> NOT_TOGETHER_MESSAGE
+        isStaleChallenge(nodeMessage) -> TOO_LONG_MESSAGE
+        else -> null
+    }
+}
+
+/** Bluetooth radio state in plain words, shared by both roles. */
+enum class PresenceBluetoothState {
+    UNKNOWN, READY, BLUETOOTH_OFF, PERMISSION_DENIED, UNSUPPORTED, FAILED;
+
+    fun parentMessage(detail: String? = null): String? = when (this) {
+        BLUETOOTH_OFF -> "Turn on Bluetooth to join in person."
+        PERMISSION_DENIED -> "Bluetooth is off for TinyWeb. Open Settings, tap Apps, TinyWeb, Permissions, allow Nearby devices, then come back here."
+        UNSUPPORTED -> "This phone cannot use Bluetooth to approve in person."
+        FAILED -> detail ?: "Bluetooth could not start. Try again."
+        UNKNOWN, READY -> null
+    }
+
+    fun joinerMessage(detail: String? = null): String? = when (this) {
+        BLUETOOTH_OFF -> "Turn on Bluetooth so a parent nearby can approve you."
+        PERMISSION_DENIED -> "Bluetooth is off for TinyWeb. Open Settings, tap Apps, TinyWeb, Permissions, allow Nearby devices so a parent nearby can find you."
+        UNSUPPORTED -> "This phone cannot use Bluetooth to join in person."
+        FAILED -> detail ?: "Bluetooth could not start. Try again."
+        UNKNOWN, READY -> null
+    }
+}
+
+// ---- First-scan entry codes (mirror of iOS QRPayload.swift) ------
+
+sealed class EntryRoute {
+    data class Setup(val nodeUrl: String) : EntryRoute()
+    data class Join(val nodeUrl: String, val inviteCode: String) : EntryRoute()
+}
+
+enum class EntryCodeError(val plainMessage: String) {
+    EMPTY("That code is not for this app. Try scanning the code again."),
+    NOT_OUR_CODE("That code is not for this app. Try scanning the code again."),
+    MISSING_NODE("That code does not say where your family box is. Ask for a fresh code and try again."),
+    BAD_NODE("That code does not say where your family box is. Ask for a fresh code and try again."),
+    MISSING_INVITE_CODE("That code is missing its join code. Ask for a fresh code and try again.");
+}
+
+class EntryCodeException(val error: EntryCodeError) : Exception(error.plainMessage)
+
+/**
+ * Builds and reads `tinyweb://v1/...` entry strings.
+ * Setup: tinyweb://v1/setup?node=<base-url>
+ * Join:  tinyweb://v1/join?node=<base-url>&code=<invite-code>
+ * The node value is a full base URL, so it always rides URL-encoded.
+ */
+object EntryCode {
+    fun setupString(nodeBase: String): String =
+        "tinyweb://v1/setup?node=${encode(nodeBase)}"
+
+    fun joinString(nodeBase: String, inviteCode: String): String =
+        "tinyweb://v1/join?node=${encode(nodeBase)}&code=${encode(inviteCode)}"
+
+    private fun encode(value: String): String =
+        URLEncoder.encode(value, "UTF-8").replace("+", "%20")
+
+    fun parse(raw: String): EntryRoute {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) throw EntryCodeException(EntryCodeError.EMPTY)
+        // Manual parse (mirrors URLComponents checks in iOS, without android.net.Uri in wire).
+        val schemeEnd = trimmed.indexOf("://")
+        if (schemeEnd < 0) throw EntryCodeException(EntryCodeError.NOT_OUR_CODE)
+        val scheme = trimmed.substring(0, schemeEnd).lowercase()
+        if (scheme != "tinyweb") throw EntryCodeException(EntryCodeError.NOT_OUR_CODE)
+        val rest = trimmed.substring(schemeEnd + 3)
+        val pathStart = rest.indexOf('/')
+        if (pathStart < 0) throw EntryCodeException(EntryCodeError.NOT_OUR_CODE)
+        val host = rest.substring(0, pathStart).lowercase()
+        if (host != "v1") throw EntryCodeException(EntryCodeError.NOT_OUR_CODE)
+        val pathAndQuery = rest.substring(pathStart)
+        val qIdx = pathAndQuery.indexOf('?')
+        val path = if (qIdx < 0) pathAndQuery else pathAndQuery.substring(0, qIdx)
+        val isSetup = path == "/setup"
+        val isJoin = path == "/join"
+        if (!isSetup && !isJoin) throw EntryCodeException(EntryCodeError.NOT_OUR_CODE)
+        val query = if (qIdx < 0) "" else pathAndQuery.substring(qIdx + 1)
+        val items = mutableMapOf<String, String>()
+        if (query.isNotEmpty()) {
+            for (part in query.split("&")) {
+                val eq = part.indexOf('=')
+                if (eq < 0) continue
+                val name = urlDecode(part.substring(0, eq))
+                val value = urlDecode(part.substring(eq + 1)).trim()
+                if (!items.containsKey(name)) items[name] = value
+            }
+        }
+        val nodeText = items["node"]?.takeIf { it.isNotEmpty() }
+            ?: throw EntryCodeException(EntryCodeError.MISSING_NODE)
+        if (!isValidNodeUrl(nodeText)) throw EntryCodeException(EntryCodeError.BAD_NODE)
+        if (isSetup) return EntryRoute.Setup(nodeText)
+        val code = items["code"]?.takeIf { it.isNotEmpty() }
+            ?: throw EntryCodeException(EntryCodeError.MISSING_INVITE_CODE)
+        return EntryRoute.Join(nodeText, code)
+    }
+
+    private fun urlDecode(s: String): String =
+        try { URLDecoder.decode(s, "UTF-8") } catch (e: Exception) { s }
+
+    private fun isValidNodeUrl(text: String): Boolean {
+        val lower = text.lowercase()
+        if (!lower.startsWith("http://") && !lower.startsWith("https://")) return false
+        val afterScheme = text.substringAfter("://")
+        val host = afterScheme.substringBefore('/').substringBefore('?').substringBefore(':')
+        return host.isNotEmpty()
+    }
+}
+
+// ---- Join payload (joiner -> parent, out of band, mirror of iOS) --
+
+/** What the joining phone hands to a parent phone (QR) so the parent can look it up and approve it. */
+data class JoinPayload(
+    val code: String,
+    val displayName: String,
+    val deviceLabel: String,
+    val memberPubkey: String,
+    val devicePubkey: String,
+    val deviceCertHex: String,
+) {
+    fun encodedString(): String = buildString {
+        append("{")
+        append("\"code\":\"${jsonEscape(code)}\",")
+        append("\"displayName\":\"${jsonEscape(displayName)}\",")
+        append("\"deviceLabel\":\"${jsonEscape(deviceLabel)}\",")
+        append("\"memberPubkey\":\"${jsonEscape(memberPubkey)}\",")
+        append("\"devicePubkey\":\"${jsonEscape(devicePubkey)}\",")
+        append("\"deviceCertHex\":\"${jsonEscape(deviceCertHex)}\"")
+        append("}")
+    }
+
+    fun certData(): ByteArray {
+        val data = try { Hex.decode(deviceCertHex) } catch (e: Exception) {
+            throw IllegalArgumentException("That join info is incomplete. Ask them to show it again.")
+        }
+        require(data.isNotEmpty()) { "That join info is incomplete. Ask them to show it again." }
+        return data
+    }
+
+    fun certHash(): ByteArray = Crypto.sha256(certData())
+
+    companion object {
+        private fun jsonEscape(s: String): String = s
+            .replace("\\", "\\\\").replace("\"", "\\\"")
+            .replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")
+
+        /** Parses and validates a payload string. Accepts also a bare pairing code (parent scan fallback). */
+        fun decoded(from: String): JoinPayload {
+            val trimmed = from.trim()
+            require(trimmed.isNotEmpty()) { "That code could not be read. Ask them to show it again and hold it steady." }
+            if (!trimmed.startsWith("{")) {
+                // Bare pairing code shown as a QR: the parent only needs the code to look it up.
+                return JoinPayload(trimmed, "", "", "", "", "")
+            }
+            val code = NodeClient.extractJsonString(trimmed, "code")
+            val displayName = NodeClient.extractJsonString(trimmed, "displayName")
+            val deviceLabel = NodeClient.extractJsonString(trimmed, "deviceLabel")
+            val member = NodeClient.extractJsonString(trimmed, "memberPubkey")
+            val device = NodeClient.extractJsonString(trimmed, "devicePubkey")
+            val cert = NodeClient.extractJsonString(trimmed, "deviceCertHex")
+            if (code.isNullOrBlank() || displayName.isNullOrBlank() || deviceLabel.isNullOrBlank() ||
+                member == null || device == null || cert == null
+            ) throw IllegalArgumentException("That join info is incomplete. Ask them to show it again.")
+            requireKey(member); requireKey(device)
+            val payload = JoinPayload(code, displayName, deviceLabel, member, device, cert)
+            payload.certData()
+            return payload
+        }
+
+        private fun requireKey(hex: String) {
+            val data = try { Hex.decode(hex) } catch (e: Exception) {
+                throw IllegalArgumentException("That join info is incomplete. Ask them to show it again.")
+            }
+            require(data.size == 32) { "That join info is incomplete. Ask them to show it again." }
+        }
+    }
+}
+
+// ---- Pure state machines (unit-testable without a radio) ----------
+
+/** Joiner advertisement lifecycle. */
+enum class JoinerPresenceState { IDLE, ADVERTISING, CHALLENGE_RECEIVED, RESPONDED, STOPPED, FAILED }
+
+class JoinerPresenceMachine {
+    var state: JoinerPresenceState = JoinerPresenceState.IDLE
+        private set
+    var signature: ByteArray? = null
+        private set
+
+    fun onStart() {
+        if (state == JoinerPresenceState.IDLE || state == JoinerPresenceState.STOPPED || state == JoinerPresenceState.FAILED) {
+            state = JoinerPresenceState.ADVERTISING; signature = null
+        }
+    }
+
+    /** Returns true when the challenge was well-formed and a signature is now on RESPONSE. */
+    fun onChallenge(value: ByteArray, signer: (nonce: ByteArray, parentPubkey: ByteArray) -> ByteArray): Boolean {
+        if (state != JoinerPresenceState.ADVERTISING && state != JoinerPresenceState.RESPONDED) return false
+        val parsed = Presence.parseChallengeWrite(value) ?: return false
+        val sig = signer(parsed.first, parsed.second)
+        if (sig.size != Presence.SIGNATURE_SIZE) return false
+        signature = sig
+        state = JoinerPresenceState.RESPONDED
+        return true
+    }
+
+    fun onStop() { state = JoinerPresenceState.STOPPED; signature = null }
+    fun onFail() { state = JoinerPresenceState.FAILED }
+}
+
+/** Parent GATT exchange steps, in order. */
+enum class ParentExchangeStep { IDLE, CONNECTING, DISCOVERING, READING_NAME, WRITING_CHALLENGE, READING_RESPONSE, DONE, FAILED }
+
+class ParentExchangeMachine {
+    var step: ParentExchangeStep = ParentExchangeStep.IDLE
+        private set
+    var joinerName: String? = null
+        private set
+    var signature: ByteArray? = null
+        private set
+    var failure: String? = null
+        private set
+
+    private fun move(expected: ParentExchangeStep, next: ParentExchangeStep): Boolean {
+        if (step != expected) return false
+        step = next; return true
+    }
+
+    fun begin() = move(ParentExchangeStep.IDLE, ParentExchangeStep.CONNECTING)
+    fun onConnected() = move(ParentExchangeStep.CONNECTING, ParentExchangeStep.DISCOVERING)
+    fun onDiscovered(hasName: Boolean): Boolean {
+        if (step != ParentExchangeStep.DISCOVERING) return false
+        step = if (hasName) ParentExchangeStep.READING_NAME else ParentExchangeStep.WRITING_CHALLENGE
+        return true
+    }
+    fun onNameRead(name: String?): Boolean {
+        if (step != ParentExchangeStep.READING_NAME) return false
+        joinerName = name?.trim()?.takeIf { it.isNotEmpty() }
+        step = ParentExchangeStep.WRITING_CHALLENGE; return true
+    }
+    fun onChallengeWritten(): Boolean {
+        if (step != ParentExchangeStep.WRITING_CHALLENGE) return false
+        step = ParentExchangeStep.READING_RESPONSE; return true
+    }
+    fun onResponse(value: ByteArray): Boolean {
+        if (step != ParentExchangeStep.READING_RESPONSE) return false
+        if (value.size != Presence.SIGNATURE_SIZE) return false
+        signature = value; step = ParentExchangeStep.DONE; return true
+    }
+    fun fail(plainMessage: String) {
+        if (step == ParentExchangeStep.DONE) return
+        failure = plainMessage; step = ParentExchangeStep.FAILED
+    }
+}
