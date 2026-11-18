@@ -38,7 +38,7 @@ data class ChatLine(
     val replyToId: String? = null, val replyPreview: String? = null,
 )
 
-enum class Screen { FIRST_RUN, PENDING, HOUSE, LIVING_ROOM, KITCHEN, BEDROOM, CHAT, SETTINGS, ADD_FAMILY, SCAN_ENTRY, SCAN_JOINER }
+enum class Screen { FIRST_RUN, PENDING, HOUSE, LIVING_ROOM, KITCHEN, BEDROOM, CHAT, SETTINGS, ADD_FAMILY, SCAN_ENTRY, SCAN_JOINER, FAMILY_MAP }
 
 data class NearbyJoinerUi(
     val address: String, val code: String, val displayName: String,
@@ -65,6 +65,11 @@ data class UiState(
     val nearbyJoiners: List<NearbyJoinerUi> = emptyList(),
     val isPresenceApproving: Boolean = false, val joinApprovalStatus: String? = null,
     val scannedJoinerName: String? = null,
+    // K4: current locations (only members currently sharing), place names, map focus.
+    val locations: List<NodeClient.LocationRow> = emptyList(),
+    val placeNames: Map<String, String> = emptyMap(),
+    val locationMessage: String? = null,
+    val mapFocusMemberHex: String? = null,
 ) {
     val identity: Identity? get() = families.getOrNull(activeFamily)?.identity
 }
@@ -86,13 +91,30 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val fams = store.loadAll(); val active = store.activeIndex().coerceIn(0, maxOf(0, fams.size - 1))
         val enrolled = fams.getOrNull(active)?.identity?.enrolled == true
         _state.update { it.copy(families = fams, activeFamily = active, screen = if (enrolled) Screen.HOUSE else if (fams.isEmpty()) Screen.FIRST_RUN else Screen.PENDING, nodeUrl = fams.getOrNull(active)?.identity?.nodeBaseUrl?.ifEmpty { it.nodeUrl } ?: it.nodeUrl, pairingCode = fams.getOrNull(active)?.pairingCode, enrollmentStatus = if (enrolled) null else "pending") }
-        if (enrolled) loadHouse() else if (fams.getOrNull(active)?.pairingCode != null) startPolling()
+        if (enrolled) { syncLocationRuntime(); loadHouse() } else if (fams.getOrNull(active)?.pairingCode != null) startPolling()
     }
 
     private fun family(): Family? = _state.value.families.getOrNull(_state.value.activeFamily)
     private fun identity(): Identity? = family()?.identity
     private fun client(): NodeClient = NodeClient(identity()?.nodeBaseUrl?.ifEmpty { _state.value.nodeUrl } ?: _state.value.nodeUrl)
-    private fun persist() { val s = _state.value; store.saveAll(s.families, s.activeFamily) }
+    private fun persist() {
+        val s = _state.value
+        // The location service/publisher may have advanced a family's stamp
+        // on disk; never clobber a newer stamp with the in-memory copy.
+        val stored = try { store.loadAll() } catch (e: Exception) { emptyList() }
+        val merged = s.families.map { f ->
+            val st = stored.firstOrNull { it.id == f.id } ?: return@map f
+            if (st.locationStamp > f.locationStamp) f.copy(locationStamp = st.locationStamp, locLastLat = st.locLastLat, locLastLon = st.locLastLon, locLastPublishedAt = st.locLastPublishedAt) else f
+        }
+        if (merged != s.families) _state.update { it.copy(families = merged) }
+        store.saveAll(merged, s.activeFamily)
+    }
+
+    private fun updateActiveFamily(transform: (Family) -> Family) {
+        val s = _state.value; val idx = s.activeFamily
+        val fams = s.families.toMutableList(); if (idx !in fams.indices) return
+        fams[idx] = transform(fams[idx]); _state.update { it.copy(families = fams) }; persist()
+    }
     fun setNodeUrl(url: String) = _state.update { it.copy(nodeUrl = url.trim()) }
 
     private fun run(block: suspend () -> Unit) {
@@ -144,7 +166,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             stopPolling(); stopJoinerPresence()
             val fam = family()
             val fams = _state.value.families.toMutableList()
-            fams[_state.value.activeFamily] = Family(id.copy(enrolled = true), fam?.recoverySecretHex, fam?.lastEntered ?: mutableMapOf(), fam?.ownTexts ?: mutableMapOf())
+            fams[_state.value.activeFamily] = fam?.copy(identity = id.copy(enrolled = true)) ?: Family(id.copy(enrolled = true), null)
             _state.update { it.copy(families = fams, screen = Screen.HOUSE, notice = "Approved — welcome to the family.", pairingCode = null) }
             groupSessions = GroupSessions(fams[_state.value.activeFamily].identity); persist(); loadHouseInternal()
         } else if (status.status == "expired" || status.status == "unknown") {
@@ -347,6 +369,127 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         loadHouseInternal()
     }
 
+    // ---- K4: location sharing ----
+
+    private var whileLocationManager: android.location.LocationManager? = null
+    private var whileRegistered = false
+    private val whileListener = object : android.location.LocationListener {
+        override fun onLocationChanged(location: android.location.Location) {
+            viewModelScope.launch {
+                val updated = withContext(Dispatchers.IO) {
+                    LocationPublisher(getApplication()).onFix(
+                        location.latitude, location.longitude,
+                        if (location.hasAccuracy()) location.accuracy.toDouble() else 0.0,
+                        setOf(LocationModes.WHILE_USING),
+                    )
+                }
+                if (updated.isNotEmpty()) {
+                    val byId = updated.associateBy { it.id }
+                    _state.update { s -> s.copy(families = s.families.map { byId[it.id] ?: it }) }
+                    loadLocationsInternal()
+                }
+            }
+        }
+        override fun onProviderEnabled(provider: String) {}
+        override fun onProviderDisabled(provider: String) {}
+    }
+
+    fun hasFineLocation(): Boolean = androidx.core.content.ContextCompat.checkSelfPermission(
+        getApplication(), android.Manifest.permission.ACCESS_FINE_LOCATION,
+    ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+
+    fun hasBackgroundLocation(): Boolean =
+        android.os.Build.VERSION.SDK_INT < 29 || androidx.core.content.ContextCompat.checkSelfPermission(
+            getApplication(), android.Manifest.permission.ACCESS_BACKGROUND_LOCATION,
+        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+
+    /** Permission was refused: sharing stays off, said in plain words. */
+    fun onLocationPermissionDenied() {
+        _state.update { it.copy(locationMessage = "Location sharing stays off because this phone did not allow TinyWeb to use your location. To share, open Settings, tap Apps, TinyWeb, Permissions, Location, and allow it, then choose sharing again here.") }
+    }
+
+    fun setLocationPrecise(precise: Boolean) = updateActiveFamily { it.copy(locationPrecise = precise) }
+
+    fun setLocationMode(mode: String) {
+        val fam = family() ?: return
+        if (mode == fam.locationMode) return
+        if (mode == LocationModes.OFF) {
+            // Publish the tombstone once, best effort, then stop.
+            val before = fam
+            viewModelScope.launch {
+                withContext(Dispatchers.IO) { try { LocationPublisher(getApplication()).publishTombstone(before) } catch (e: Exception) { null } }
+                updateActiveFamily { it.copy(locationMode = LocationModes.OFF) }
+                syncLocationRuntime()
+                _state.update { it.copy(locationMessage = "Location sharing is off. Your family can no longer see where you are.") }
+                loadLocationsInternal()
+            }
+            return
+        }
+        updateActiveFamily { it.copy(locationMode = mode) }
+        syncLocationRuntime()
+        _state.update {
+            it.copy(locationMessage = if (mode == LocationModes.WHILE_USING) "Sharing while you use TinyWeb. Your family can see roughly where you are when the app is open."
+                else "Sharing is on, even when TinyWeb is in the background. A note stays in your notifications while it is on, and you can turn it off here any time.")
+        }
+        if (mode == LocationModes.WHILE_USING) requestImmediateFix()
+    }
+
+    /** Apply the active family's mode: while-using listener here, Always via the foreground service. */
+    fun syncLocationRuntime() {
+        val fam = family()
+        if (fam?.locationMode == LocationModes.WHILE_USING && fam.identity.enrolled && hasFineLocation()) registerWhileListener() else unregisterWhileListener()
+        try { LocationService.sync(getApplication()) } catch (e: Exception) { }
+    }
+
+    @Suppress("MissingPermission") // Guarded by hasFineLocation() at the call site.
+    private fun registerWhileListener() {
+        if (whileRegistered) return
+        val lm = getApplication<Application>().getSystemService(android.location.LocationManager::class.java)
+        whileLocationManager = lm
+        for (provider in listOf(android.location.LocationManager.GPS_PROVIDER, android.location.LocationManager.NETWORK_PROVIDER)) {
+            try {
+                if (lm.isProviderEnabled(provider)) {
+                    lm.requestLocationUpdates(provider, LocationService.MIN_TIME_MS, LocationService.MIN_DISTANCE_M, whileListener, android.os.Looper.getMainLooper())
+                    whileRegistered = true
+                }
+            } catch (e: Exception) { }
+        }
+    }
+
+    private fun unregisterWhileListener() {
+        try { whileLocationManager?.removeUpdates(whileListener) } catch (e: Exception) { }
+        whileRegistered = false
+    }
+
+    @Suppress("MissingPermission")
+    private fun requestImmediateFix() {
+        try {
+            val lm = getApplication<Application>().getSystemService(android.location.LocationManager::class.java)
+            val last = lm.getLastKnownLocation(android.location.LocationManager.NETWORK_PROVIDER)
+                ?: lm.getLastKnownLocation(android.location.LocationManager.GPS_PROVIDER)
+            if (last != null) whileListener.onLocationChanged(last)
+        } catch (e: Exception) { }
+    }
+
+    fun loadLocations() = run { loadLocationsInternal() }
+
+    private suspend fun loadLocationsInternal() {
+        val id = identity() ?: return; if (!id.enrolled) return
+        val rows = try { client().locations(id) } catch (e: Exception) { return }
+        _state.update { it.copy(locations = rows) }
+        // Reverse-geocode on this phone, lazily, for rows we have not named yet.
+        val missing = rows.filter { !_state.value.placeNames.containsKey(it.memberHex.lowercase()) }
+        for (row in missing) {
+            val name = withContext(Dispatchers.IO) { PlaceNames.reverse(getApplication(), row.latitude, row.longitude) }
+            if (name != null) _state.update { it.copy(placeNames = it.placeNames + (row.memberHex.lowercase() to name)) }
+        }
+    }
+
+    fun openFamilyMap(focusMemberHex: String?) {
+        _state.update { it.copy(screen = Screen.FAMILY_MAP, mapFocusMemberHex = focusMemberHex) }
+        loadLocations()
+    }
+
     // ---- House ----
 
     fun loadHouse() = run { loadHouseInternal() }
@@ -382,15 +525,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         } catch (e: Exception) { /* badges are best-effort */ }
         _state.update { it.copy(members = users, groups = allGroups, bulletin = bulletin, badges = badges, enabledApps = cfg, configWarning = cfg == null) }
         persist()
+        loadLocationsInternal()
     }
 
     fun enterBedroom(member: NodeUser) {
         markEntered(member.pubkeyHex)
         _state.update { it.copy(bedroomMember = member, screen = Screen.BEDROOM) }
+        loadLocations()
     }
 
     fun openLivingRoom() { _state.update { it.copy(screen = Screen.LIVING_ROOM) }; loadHouse() }
-    fun openKitchen() { _state.update { it.copy(screen = Screen.KITCHEN) }; loadEvents() }
+    fun openKitchen() { _state.update { it.copy(screen = Screen.KITCHEN) }; loadEvents(); loadLocations() }
     fun openSettings() { _state.update { it.copy(screen = Screen.SETTINGS) }; loadHouse() }
     fun goHouse() { _state.update { it.copy(screen = Screen.HOUSE, replyTo = null) }; loadHouse() }
 
@@ -532,8 +677,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         groupSessions = null; configRefusalShown = false
         val fams = _state.value.families; val id = fams.getOrNull(index)?.identity
         stopJoinerPresence(); stopPolling()
-        _state.update { it.copy(activeFamily = index, screen = if (id?.enrolled == true) Screen.HOUSE else Screen.PENDING, members = emptyList(), groups = emptyList(), bulletin = null, chatLines = emptyList(), replyTo = null, pairingCode = fams.getOrNull(index)?.pairingCode) }
-        persist(); if (id?.enrolled == true) loadHouse() else if (fams.getOrNull(index)?.pairingCode != null) startPolling()
+        _state.update { it.copy(activeFamily = index, screen = if (id?.enrolled == true) Screen.HOUSE else Screen.PENDING, members = emptyList(), groups = emptyList(), bulletin = null, chatLines = emptyList(), replyTo = null, locations = emptyList(), placeNames = emptyMap(), locationMessage = null, pairingCode = fams.getOrNull(index)?.pairingCode) }
+        persist(); syncLocationRuntime(); if (id?.enrolled == true) loadHouse() else if (fams.getOrNull(index)?.pairingCode != null) startPolling()
     }
 
     fun addFamily() = _state.update { it.copy(screen = Screen.ADD_FAMILY, pairingCode = null) }
@@ -552,5 +697,5 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun resetAll() { stopPolling(); stopJoinerPresence(); stopParentPresence(); knownPending.clear(); knownPendingCodes.clear(); sightings = emptyList(); store.clear(); groupSessions = null; _state.update { UiState(nodeUrl = it.nodeUrl) } }
+    fun resetAll() { stopPolling(); stopJoinerPresence(); stopParentPresence(); unregisterWhileListener(); try { LocationService.sync(getApplication()) } catch (e: Exception) { }; knownPending.clear(); knownPendingCodes.clear(); sightings = emptyList(); store.clear(); try { getApplication<Application>().stopService(android.content.Intent(getApplication(), LocationService::class.java)) } catch (e: Exception) { }; groupSessions = null; _state.update { UiState(nodeUrl = it.nodeUrl) } }
 }

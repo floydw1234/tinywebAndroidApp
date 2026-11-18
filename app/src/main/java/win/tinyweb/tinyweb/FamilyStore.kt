@@ -22,6 +22,15 @@ data class Family(
     val pairingCode: String? = null,
     /** Device cert hex captured at enroll-begin (what the node holds; shown in the join QR). */
     val pairingCertHex: String? = null,
+    // K4 location sharing, per family: off | while_using | always.
+    val locationMode: String = LocationModes.OFF,
+    val locationPrecise: Boolean = true,
+    /** Last updated_at handed out by this family's monotonic stamper. */
+    val locationStamp: Long = 0L,
+    /** Last published raw fix (publish-policy state only; never sent when approximate). */
+    val locLastLat: Double? = null,
+    val locLastLon: Double? = null,
+    val locLastPublishedAt: Long = 0L,
 ) {
     val id: String get() = identity.memberHex()
 }
@@ -50,7 +59,16 @@ class FamilyStore(context: Context) {
             if (p[9].isNotEmpty()) p[9].split(",").forEach { kv -> val kvp = kv.split("="); if (kvp.size == 2) last[kvp[0]] = kvp[1].toLongOrNull() ?: 0L }
             val own = mutableMapOf<String, String>()
             if (p.size > 10 && p[10].isNotEmpty()) p[10].split(",").forEach { kv -> val kvp = kv.split("=", limit = 2); if (kvp.size == 2) own[kvp[0]] = String(Base64.decode(kvp[1], Base64.NO_WRAP), Charsets.UTF_8) }
-            Family(identity, p[8].takeIf { it.isNotEmpty() }, last, own, p.getOrNull(11)?.takeIf { it.isNotEmpty() }, p.getOrNull(12)?.takeIf { it.isNotEmpty() })
+            Family(
+                identity, p[8].takeIf { it.isNotEmpty() }, last, own,
+                p.getOrNull(11)?.takeIf { it.isNotEmpty() }, p.getOrNull(12)?.takeIf { it.isNotEmpty() },
+                locationMode = p.getOrNull(13)?.takeIf { it.isNotEmpty() } ?: LocationModes.OFF,
+                locationPrecise = p.getOrNull(14) != "0",
+                locationStamp = p.getOrNull(15)?.toLongOrNull() ?: 0L,
+                locLastLat = p.getOrNull(16)?.toDoubleOrNull(),
+                locLastLon = p.getOrNull(17)?.toDoubleOrNull(),
+                locLastPublishedAt = p.getOrNull(18)?.toLongOrNull() ?: 0L,
+            )
         }
     }
 
@@ -66,6 +84,12 @@ class FamilyStore(context: Context) {
                 f.ownTexts.entries.joinToString(",") { "${it.key}=${Base64.encodeToString(it.value.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)}" },
                 f.pairingCode ?: "",
                 f.pairingCertHex ?: "",
+                f.locationMode,
+                if (f.locationPrecise) "1" else "0",
+                f.locationStamp.toString(),
+                f.locLastLat?.toString() ?: "",
+                f.locLastLon?.toString() ?: "",
+                f.locLastPublishedAt.toString(),
             ).joinToString(SEP)
         }
         val cipher = Cipher.getInstance(TRANSFORMATION); cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
