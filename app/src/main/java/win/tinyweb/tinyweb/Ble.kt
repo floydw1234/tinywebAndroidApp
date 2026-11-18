@@ -16,6 +16,9 @@ import android.bluetooth.BluetoothProfile
 import android.bluetooth.le.AdvertiseCallback
 import android.bluetooth.le.AdvertiseData
 import android.bluetooth.le.AdvertiseSettings
+import android.bluetooth.le.AdvertisingSet
+import android.bluetooth.le.AdvertisingSetCallback
+import android.bluetooth.le.AdvertisingSetParameters
 import android.bluetooth.le.ScanCallback
 import android.bluetooth.le.ScanFilter
 import android.bluetooth.le.ScanResult
@@ -61,6 +64,22 @@ private val CCCD_UUID: UUID = UUID.fromString("00002902-0001-1000-8000-00805f9b3
 private fun bluetoothAdapter(context: Context): BluetoothAdapter? =
     (context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter
 
+/** Legacy advertising packet limit in bytes. */
+internal const val LEGACY_ADVERTISE_LIMIT_BYTES = 31
+
+/**
+ * On-air size of the presence payload in a legacy packet: 3 bytes of
+ * flags the stack adds, the 128-bit service UUID AD structure
+ * (2 + 16), and the service-data AD structure (2 + 16 + payload).
+ * With the 8-byte service data this is 47 bytes, over
+ * [LEGACY_ADVERTISE_LIMIT_BYTES] — hence extended advertising below.
+ */
+internal fun legacyAdvertisePacketBytes(serviceDataBytes: Int): Int =
+    3 + (2 + 16) + (2 + 16 + serviceDataBytes)
+
+/** Extended advertising is used whenever the adapter supports it. */
+internal fun useExtendedAdvertising(extendedSupported: Boolean): Boolean = extendedSupported
+
 /** One radio sighting of a joining phone advertising the presence service. */
 data class BleSighting(
     val address: String,
@@ -89,6 +108,7 @@ class PresenceAdvertiser(private val context: Context) {
 
     private var gattServer: BluetoothGattServer? = null
     private var responseChar: BluetoothGattCharacteristic? = null
+    private var usingExtendedAdvertising = false
     private var displayName: String = ""
     private val machine = JoinerPresenceMachine()
     private val writeBuffers = mutableMapOf<String, ByteArray>()
@@ -186,18 +206,31 @@ class PresenceAdvertiser(private val context: Context) {
 
         val advertiser = adapter.bluetoothLeAdvertiser
         if (advertiser == null) { onState?.invoke(PresenceBluetoothState.UNSUPPORTED, null); return }
-        val settings = AdvertiseSettings.Builder()
-            .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY)
-            .setConnectable(true).setTimeout(0).build()
-        // Legacy 31-byte packet: 128-bit service UUID + 8-byte service data
-        // fits only without the device name / TX power, exactly as on iOS.
         val data = AdvertiseData.Builder()
             .setIncludeDeviceName(false).setIncludeTxPowerLevel(false)
             .addServiceUuid(ParcelUuid(serviceUuid()))
             .addServiceData(ParcelUuid(serviceUuid()), serviceData)
             .build()
-        try { advertiser.stopAdvertising(advertiseCallback) } catch (e: Exception) { }
-        advertiser.startAdvertising(settings, data, advertiseCallback)
+        // This payload is 47 bytes on the wire (see
+        // legacyAdvertisePacketBytes), over the 31-byte legacy limit, so
+        // advertise it as a Bluetooth 5 extended advertisement where the
+        // adapter supports it; the legacy path below is only a fallback.
+        if (useExtendedAdvertising(adapter.isLeExtendedAdvertisingSupported)) {
+            usingExtendedAdvertising = true
+            val parameters = AdvertisingSetParameters.Builder()
+                .setLegacyMode(false)
+                .setConnectable(true)
+                .build()
+            try { advertiser.stopAdvertisingSet(advertisingSetCallback) } catch (e: Exception) { }
+            advertiser.startAdvertisingSet(parameters, data, null, null, null, advertisingSetCallback)
+        } else {
+            usingExtendedAdvertising = false
+            val settings = AdvertiseSettings.Builder()
+                .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY)
+                .setConnectable(true).setTimeout(0).build()
+            try { advertiser.stopAdvertising(advertiseCallback) } catch (e: Exception) { }
+            advertiser.startAdvertising(settings, data, advertiseCallback)
+        }
         onState?.invoke(PresenceBluetoothState.READY, null)
     }
 
@@ -209,11 +242,23 @@ class PresenceAdvertiser(private val context: Context) {
         }
     }
 
+    private val advertisingSetCallback = object : AdvertisingSetCallback() {
+        override fun onAdvertisingSetStarted(advertisingSet: AdvertisingSet?, txPower: Int, status: Int) {
+            if (status == AdvertisingSetCallback.ADVERTISE_SUCCESS) {
+                onState?.invoke(PresenceBluetoothState.READY, null)
+            } else {
+                machine.onFail()
+                onError?.invoke("Bluetooth could not start advertising (error $status). Try again.")
+            }
+        }
+    }
+
     fun stop() {
         machine.onStop()
         try {
-            val adapter = bluetoothAdapter(context)
-            adapter?.bluetoothLeAdvertiser?.stopAdvertising(advertiseCallback)
+            val advertiser = bluetoothAdapter(context)?.bluetoothLeAdvertiser
+            if (usingExtendedAdvertising) advertiser?.stopAdvertisingSet(advertisingSetCallback)
+            else advertiser?.stopAdvertising(advertiseCallback)
         } catch (e: Exception) { }
     }
 
