@@ -451,6 +451,116 @@ class NodeClient(var baseUrl: String) {
         }
     }
 
+    // ---- Watch (K5): library items, own progress, stream tokens, blobs ----
+
+    /** GET /watch/items: whole library, ordered by created_at then item_id. */
+    fun watchItems(identity: Identity): List<WatchItem> {
+        val (code, bytes) = openConnection("GET", "/watch/items", "", identity, null, null)
+        check(code == 200) { "watch items failed: ${errorMessage(bytes, code)}" }
+        val text = String(bytes, Charsets.UTF_8)
+        return extractJsonObjects(text, "items").mapNotNull { obj ->
+            val id = extractJsonString(obj, "item_id") ?: return@mapNotNull null
+            WatchItem(
+                itemIdHex = id,
+                title = extractJsonString(obj, "title") ?: "",
+                kind = extractJsonString(obj, "kind") ?: "movie",
+                showTitle = extractJsonString(obj, "show_title") ?: "",
+                season = (extractJsonLong(obj, "season") ?: 0).toInt(),
+                episode = (extractJsonLong(obj, "episode") ?: 0).toInt(),
+                runtimeSeconds = extractJsonLong(obj, "runtime_seconds") ?: 0,
+                mediaBlobHex = extractJsonString(obj, "media_blob_id") ?: "",
+                posterBlobHex = extractJsonString(obj, "poster_blob_id") ?: "",
+                format = extractJsonString(obj, "format") ?: "",
+                addedByMemberHex = extractJsonString(obj, "added_by_member_pubkey") ?: "",
+                createdAt = extractJsonLong(obj, "created_at") ?: 0,
+                updatedAt = extractJsonLong(obj, "updated_at") ?: 0,
+            )
+        }
+    }
+
+    /** GET /watch/progress: ONLY the caller's own progress rows. */
+    fun watchProgress(identity: Identity): List<WatchProgressRow> {
+        val (code, bytes) = openConnection("GET", "/watch/progress", "", identity, null, null)
+        check(code == 200) { "watch progress failed: ${errorMessage(bytes, code)}" }
+        val text = String(bytes, Charsets.UTF_8)
+        return extractJsonObjects(text, "progress").mapNotNull { obj ->
+            val id = extractJsonString(obj, "item_id") ?: return@mapNotNull null
+            WatchProgressRow(
+                itemIdHex = id,
+                memberHex = extractJsonString(obj, "member_pubkey") ?: "",
+                positionSeconds = extractJsonLong(obj, "position_seconds") ?: 0,
+                watched = extractJsonBool(obj, "watched") ?: false,
+                updatedAt = extractJsonLong(obj, "updated_at") ?: 0,
+            )
+        }
+    }
+
+    /** POST /watch/stream-token: (token, expires_at); the token works for this one blob only. */
+    fun streamToken(identity: Identity, blobIdHex: String): Pair<String, Long> {
+        val body = "{\"blob_id\":\"$blobIdHex\"}"
+        val (code, bytes) = openConnection("POST", "/watch/stream-token", "", identity, body.toByteArray(Charsets.UTF_8), "application/json")
+        check(code == 200) { "stream token failed: ${errorMessage(bytes, code)}" }
+        val text = String(bytes, Charsets.UTF_8)
+        val token = extractJsonString(text, "stream_token")
+            ?: throw IllegalStateException("stream token returned no token: $text")
+        return token to (extractJsonLong(text, "expires_at") ?: 0L)
+    }
+
+    /** Playback URL for a player: the stream token rides in the query, the player plays it as-is. */
+    fun blobStreamUrl(blobIdHex: String, streamToken: String): String =
+        baseUrl.trimEnd('/') + "/blobs/$blobIdHex?stream_token=$streamToken"
+
+    /** PUT /blobs/:id with honest upload progress (bytes sent / total). */
+    fun putBlob(identity: Identity, blobIdHex: String, bytes: ByteArray, onProgress: ((Long, Long) -> Unit)? = null) {
+        val urlStr = baseUrl.trimEnd('/') + "/blobs/$blobIdHex"
+        val conn = URL(urlStr).openConnection() as HttpURLConnection
+        conn.requestMethod = "PUT"
+        conn.connectTimeout = 10_000
+        conn.readTimeout = 120_000
+        conn.doInput = true
+        conn.doOutput = true
+        val now = System.currentTimeMillis() / 1000
+        for ((k, v) in identity.signedHeaders("PUT", "/blobs/$blobIdHex", "", now)) conn.setRequestProperty(k, v)
+        conn.setRequestProperty("Content-Type", "application/octet-stream")
+        conn.setFixedLengthStreamingMode(bytes.size)
+        conn.outputStream.use { out ->
+            var sent = 0L
+            var off = 0
+            while (off < bytes.size) {
+                val n = minOf(64 * 1024, bytes.size - off)
+                out.write(bytes, off, n)
+                off += n; sent += n
+                onProgress?.invoke(sent, bytes.size.toLong())
+            }
+            if (bytes.isEmpty()) onProgress?.invoke(0L, 0L)
+        }
+        val code = conn.responseCode
+        val resp = try { (if (code in 200..299) conn.inputStream else conn.errorStream)?.readBytes() ?: ByteArray(0) } catch (e: Exception) { ByteArray(0) }
+        check(code in 200..299) { "blob upload failed: ${errorMessage(resp, code)}" }
+    }
+
+    /** GET /blobs/:id (signed): the raw bytes, e.g. a poster image. */
+    fun getBlob(identity: Identity, blobIdHex: String): ByteArray {
+        val (code, bytes) = openConnection("GET", "/blobs/$blobIdHex", "", identity, null, null)
+        check(code == 200) { "blob download failed: ${errorMessage(bytes, code)}" }
+        return bytes
+    }
+
+    data class RangedResult(val code: Int, val bytes: ByteArray, val contentRange: String?, val contentType: String?)
+
+    /** Unauthenticated ranged GET with a stream token (exactly what a player does to seek). */
+    fun rangedBlobGet(blobIdHex: String, streamToken: String, rangeHeader: String): RangedResult {
+        val urlStr = baseUrl.trimEnd('/') + "/blobs/$blobIdHex?stream_token=$streamToken"
+        val conn = URL(urlStr).openConnection() as HttpURLConnection
+        conn.requestMethod = "GET"
+        conn.connectTimeout = 10_000
+        conn.readTimeout = 15_000
+        conn.setRequestProperty("Range", rangeHeader)
+        val code = conn.responseCode
+        val bytes = try { (if (code in 200..299) conn.inputStream else conn.errorStream)?.readBytes() ?: ByteArray(0) } catch (e: Exception) { ByteArray(0) }
+        return RangedResult(code, bytes, conn.getHeaderField("Content-Range"), conn.getHeaderField("Content-Type"))
+    }
+
     fun contentRecent(identity: Identity, forHex: String, contentType: Int, limit: Int = 100): List<FetchedEnvelope> {
         val q = "for=$forHex&content_type=$contentType&limit=$limit"
         val (code, bytes) = openConnection("GET", "/content/recent", q, identity, null, null)

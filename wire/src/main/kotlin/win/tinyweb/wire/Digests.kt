@@ -171,6 +171,49 @@ object Digests {
         )
     }
 
+    private fun lpBytes(b: ByteArray): ByteArray = u32le(b.size) + b
+
+    /** TWBLOB: SHA256("TWBLOB\0" || blobId || size u64le || lp(kind) || lp(filename) || senderMember || senderDevice || created u64le || updated u64le || deleted byte || lp(group) || lp(session) || wrapCount u32le || wraps || actorMember || actorDevice || library byte). Signature excluded. */
+    fun blobDigest(a: BlobAnnouncement): ByteArray {
+        val parts = mutableListOf<ByteArray>()
+        parts.add("TWBLOB\u0000".toByteArray(Charsets.UTF_8))
+        parts.add(a.blobId)
+        parts.add(u64le(a.size))
+        parts.add(lp(a.kind)); parts.add(lp(a.filename))
+        parts.add(a.senderMemberPubkey); parts.add(a.senderDevicePubkey)
+        parts.add(u64le(a.createdAt)); parts.add(u64le(a.updatedAt))
+        parts.add(byteArrayOf(if (a.deleted) 1 else 0))
+        parts.add(lpBytes(a.groupId)); parts.add(lpBytes(a.sessionId))
+        parts.add(u32le(a.keyWraps.size))
+        for (w in a.keyWraps) {
+            parts.add(w.recipientMemberPubkey); parts.add(w.recipientDevicePubkey)
+            parts.add(w.ephemeralPubkey); parts.add(w.keyNonce); parts.add(lpBytes(w.wrappedKey))
+        }
+        parts.add(a.actorMemberPubkey); parts.add(a.actorDevicePubkey)
+        parts.add(byteArrayOf(if (a.library) 1 else 0))
+        return Crypto.sha256(*parts.toTypedArray())
+    }
+
+    /** TWWATCH: SHA256("TWWATCH\0" || itemId || lp(title) || lp(kind) || lp(showTitle) || season u32le || episode u32le || runtime u64le || media raw || poster raw || lp(format) || addedMember || addedDevice || created u64le || updated u64le || deleted byte || actorMember || actorDevice). Signature excluded. */
+    fun watchItemDigest(item: WatchLibraryItem): ByteArray = Crypto.sha256(
+        "TWWATCH\u0000".toByteArray(Charsets.UTF_8),
+        item.itemId, lp(item.title), lp(item.kind), lp(item.showTitle),
+        u32le(item.season), u32le(item.episode), u64le(item.runtimeSeconds),
+        item.mediaBlobId, item.posterBlobId, lp(item.format),
+        item.addedByMemberPubkey, item.addedByDevicePubkey,
+        u64le(item.createdAt), u64le(item.updatedAt),
+        byteArrayOf(if (item.deleted) 1 else 0),
+        item.actorMemberPubkey, item.actorDevicePubkey,
+    )
+
+    /** TWPROG: SHA256("TWPROG\0" || itemId || position u64le || watched byte || updatedAt u64le || actorMember || actorDevice). Signature excluded. */
+    fun watchProgressDigest(p: WatchProgress): ByteArray = Crypto.sha256(
+        "TWPROG\u0000".toByteArray(Charsets.UTF_8),
+        p.itemId, u64le(p.positionSeconds),
+        byteArrayOf(if (p.watched) 1 else 0), u64le(p.updatedAt),
+        p.actorMemberPubkey, p.actorDevicePubkey,
+    )
+
     /** TWEVENT: SHA256("TWEVENT\0" || eventId || lp(title) || lp(notes) || lp(location) || start i64le || end i64le || lp(tz) || allDay byte || lp(rrule) || createdBy || actorMember || actorDevice || created u64le || updated u64le || deleted byte). */
     fun calendarEventDigest(e: CalendarEvent): ByteArray = Crypto.sha256(
         "TWEVENT\u0000".toByteArray(Charsets.UTF_8),

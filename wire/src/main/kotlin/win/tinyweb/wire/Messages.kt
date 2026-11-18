@@ -392,6 +392,9 @@ object ContentTypes {
     const val CALENDAR_EVENT = 162
     const val MESSAGE_REACTION = 163
     const val MEMBER_LOCATION = 164
+    const val BLOB_ANNOUNCEMENT = 165
+    const val WATCH_LIBRARY_ITEM = 166
+    const val WATCH_PROGRESS = 167
 }
 
 /** MessageReaction (content.proto fields 1-8), signed-not-encrypted record. */
