@@ -55,6 +55,36 @@ class LockedWakeAudioWiringTest {
         assertTrue("a posted wake must say so under TinyWebPush", src.contains("notification posted"))
     }
 
+    // ---- K28: lock-screen takeover by a dedicated incoming-call activity ----
+
+    @Test fun fullScreenIntentLaunchesDedicatedIncomingCallActivity() {
+        val src = source("java/win/tinyweb/tinyweb/CallWakeNotifier.kt")
+        assertTrue("full-screen intent must target the dedicated incoming-call activity", src.contains("IncomingCallActivity::class.java"))
+        assertTrue("notification must use a full-screen intent", src.contains("setFullScreenIntent"))
+    }
+
+    @Test fun manifestDeclaresIncomingCallActivityOverLockScreen() {
+        val manifest = source("AndroidManifest.xml")
+        assertTrue("manifest must declare IncomingCallActivity", manifest.contains(".IncomingCallActivity"))
+        // The activity element itself must carry the lock-screen flags.
+        val start = manifest.indexOf(".IncomingCallActivity")
+        val element = manifest.substring(start, manifest.indexOf(">", start))
+        assertTrue("IncomingCallActivity must show when locked", element.contains("android:showWhenLocked=\"true\""))
+        assertTrue("IncomingCallActivity must turn the screen on", element.contains("android:turnScreenOn=\"true\""))
+    }
+
+    @Test fun incomingCallActivityShowsOverLockScreenAndLogsKeyguardState() {
+        val kt = source("java/win/tinyweb/tinyweb/IncomingCallActivity.kt")
+        assertTrue(kt.contains("setShowWhenLocked"))
+        assertTrue(kt.contains("setTurnScreenOn"))
+        assertTrue("activity must request keyguard dismissal where the platform needs it", kt.contains("requestDismissKeyguard"))
+        assertTrue("activity must read keyguard state at creation", kt.contains("isKeyguardLocked"))
+        assertTrue("activity must log its creation under TinyWebPush", kt.contains("PUSH_LOG_TAG"))
+        assertTrue("log must state the incoming-call activity was created", kt.contains("incoming-call activity created"))
+        assertTrue("log must record keyguard state at creation", kt.contains("keyguardLocked"))
+        assertTrue("activity must hand the wake call to the call engine", kt.contains("handleCallWake"))
+    }
+
     // ---- answer-path audio ----
 
     @Test fun answerPathReassertsAudioAndForcesSendRecvTransceivers() {

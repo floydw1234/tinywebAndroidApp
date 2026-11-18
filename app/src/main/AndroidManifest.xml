@@ -51,6 +51,19 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <!-- K28: dedicated incoming-call screen for the wake
+             notification's full-screen intent. It takes over the lock
+             screen like a phone call (shows when locked, turns the
+             screen on) instead of routing the call through the normal
+             launcher activity; not exported and kept out of Recents. -->
+        <activity
+            android:name=".IncomingCallActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:launchMode="singleTop"
+            android:showWhenLocked="true"
+            android:theme="@style/Theme.TinyWeb"
+            android:turnScreenOn="true" />
         <service
             android:name=".LocationService"
             android:exported="false"

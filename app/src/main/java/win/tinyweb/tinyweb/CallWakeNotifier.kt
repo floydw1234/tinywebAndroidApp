@@ -11,10 +11,11 @@ import android.os.Build
 /**
  * The "Calls" notification for a push-woken incoming call (K24): a
  * high-importance channel with a full-screen intent that opens
- * MainActivity, which hands the call id to the existing K7
- * incoming-call UI. The notification itself carries no caller name —
- * the wake payload had none, and the name appears in the call UI once
- * the box's signals have been loaded there.
+ * [IncomingCallActivity] (K28: a dedicated activity that shows over
+ * the lock screen and turns the screen on), which hands the call id
+ * to the existing K7 incoming-call UI. The notification itself
+ * carries no caller name — the wake payload had none, and the name
+ * appears in the call UI once the box's signals have been loaded there.
  */
 object CallWakeNotifier {
     const val CHANNEL_ID = "tinyweb_calls"
@@ -34,9 +35,9 @@ object CallWakeNotifier {
 
     fun notificationId(callIdHex: String): Int = 10_000 + (callIdHex.hashCode() and 0x3FFF)
 
-    /** Intent that opens the app on the incoming call [callIdHex]. */
+    /** Full-screen intent that opens the incoming call [callIdHex] over the lock screen. */
     fun openCallIntent(context: Context, callIdHex: String): Intent =
-        Intent(context, MainActivity::class.java).apply {
+        Intent(context, IncomingCallActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra(EXTRA_WAKE_CALL_ID, callIdHex)
         }
