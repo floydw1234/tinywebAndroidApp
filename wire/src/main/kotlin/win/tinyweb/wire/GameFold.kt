@@ -29,6 +29,10 @@ data class FoldedGame(
     val battleship: BattleshipState? = null,
     val crazyEights: CrazyEightsState? = null,
     val telephone: TelephoneState? = null,
+    /** The setout's time; orders games across chains. */
+    val createdAt: Long = 0,
+    /** Tournament only: the bracket's game kind. */
+    val tournamentKind: String? = null,
 )
 
 object GameFold {
@@ -420,6 +424,12 @@ object GameFold {
             battleship = battleship,
             crazyEights = crazyEights,
             telephone = telephone,
+            createdAt = setout.createdAt,
+            tournamentKind = if (setout.gameKind == "tournament") {
+                String(Hex.decode(setout.payload), Charsets.UTF_8)
+            } else {
+                null
+            },
         )
     }
 

@@ -2342,6 +2342,29 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         refreshGamesInternal()
     }
 
+    /** Start a family cup: the setout names the bracket
+     *  kind in its payload and the seeds in its players
+     *  (me first, then the picks in pick order). */
+    fun setOutTournament(bracketKind: String, opponents: List<NodeUser>) = run {
+        if (opponents.size + 1 < 2) return@run
+        if (opponents.size + 1 > 6) return@run
+        val id = identity() ?: return@run
+        val gameId = win.tinyweb.wire.Crypto.randomBytes(16)
+        val record = GameRecord(
+            gameId = gameId,
+            seq = 0L,
+            kind = "setout",
+            gameKind = "tournament",
+            players = listOf(id.memberPubkey) + opponents.map { Hex.decode(it.pubkeyHex) },
+            payload = bracketKind.toByteArray(Charsets.UTF_8),
+            createdAt = System.currentTimeMillis() / 1000,
+        )
+        client().submitContent(id, Games.buildRecordEnvelope(id, record))
+        _state.update { it.copy(openGameIdHex = Hex.encode(gameId), screen = Screen.GAME_MATCH) }
+        startGamePolling()
+        refreshGamesInternal()
+    }
+
     fun postTelephonePhrase(game: win.tinyweb.wire.FoldedGame, text: String) = run {
         postGameRecord(game, "move", win.tinyweb.wire.Telephone.encodePhrase(text))
         refreshGamesInternal()
