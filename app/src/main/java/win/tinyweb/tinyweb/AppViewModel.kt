@@ -2248,9 +2248,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * When the open game's board has decided a winner but no finish
-     * record exists yet, the winner's phone posts it — one rule, so
-     * the two phones never race to close the game. The room shows
+     * When the open game has been decided by the board but no finish
+     * record exists yet, exactly one phone posts it — the winner for
+     * a win, the player who made the last move for a decided draw —
+     * so the two phones never race to close the game. The room shows
      * the decided board either way.
      */
     private suspend fun maybePostFinish() {
@@ -2259,9 +2260,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val meHex = identity()?.memberHex() ?: return
         val g = s.games.firstOrNull { it.gameIdHex == s.openGameIdHex } ?: return
         if (g.finished || g.gap) return
-        val winner = g.decidedWinnerHex ?: return
-        if (!winner.equals(meHex, ignoreCase = true)) return
-        try { postGameRecord(g, "finish", Hex.decode(winner)) } catch (e: Exception) { /* retried on the next refresh */ }
+        val winner = g.decidedWinnerHex
+        if (winner != null) {
+            if (!winner.equals(meHex, ignoreCase = true)) return
+            try { postGameRecord(g, "finish", Hex.decode(winner)) } catch (e: Exception) { /* retried on the next refresh */ }
+            return
+        }
+        if (g.decidedDraw && g.lastMoveActorHex.equals(meHex, ignoreCase = true)) {
+            try { postGameRecord(g, "finish", ByteArray(0)) } catch (e: Exception) { /* retried on the next refresh */ }
+        }
     }
 
     private suspend fun postGameRecord(game: win.tinyweb.wire.FoldedGame, kind: String, payload: ByteArray) {
@@ -2277,14 +2284,19 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Set out a new checkers game: I sit at seat 0 (bottom, first move). */
-    fun setOutCheckers(opponent: NodeUser) = run {
+    fun setOutCheckers(opponent: NodeUser) = setOut("checkers", opponent)
+
+    /** Set out a new chess game: I sit at seat 0 (White, bottom, first move). */
+    fun setOutChess(opponent: NodeUser) = setOut("chess", opponent)
+
+    private fun setOut(gameKind: String, opponent: NodeUser) = run {
         val id = identity() ?: return@run
         val gameId = Crypto.randomBytes(16)
         val record = GameRecord(
             gameId = gameId,
             seq = 0L,
             kind = "setout",
-            gameKind = "checkers",
+            gameKind = gameKind,
             players = listOf(id.memberPubkey, Hex.decode(opponent.pubkeyHex)),
             createdAt = System.currentTimeMillis() / 1000,
         )
@@ -2296,6 +2308,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun makeGameMove(game: win.tinyweb.wire.FoldedGame, path: List<Int>) = run {
         postGameRecord(game, "move", Checkers.encodeMove(path))
+        refreshGamesInternal()
+    }
+
+    fun makeChessMove(game: win.tinyweb.wire.FoldedGame, move: win.tinyweb.wire.Chess.Move) = run {
+        postGameRecord(game, "move", win.tinyweb.wire.Chess.encodeMove(move))
         refreshGamesInternal()
     }
 

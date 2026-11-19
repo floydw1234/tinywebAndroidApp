@@ -28,6 +28,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -1465,9 +1466,21 @@ private fun gameStatusText(s: UiState, g: win.tinyweb.wire.FoldedGame): String {
     return when {
         g.finished || winner != null ->
             if (winner == null) "A draw." else "${nameOf(winner)} won."
+        g.decidedDraw -> "A draw."
         g.gap -> "Waiting for moves to arrive from the box…"
-        g.players.getOrNull(g.seatToMove).equals(meHex, ignoreCase = true) -> "Your move."
-        else -> "Waiting for ${nameOf(g.players.getOrNull(g.seatToMove))}…"
+        else -> {
+            val base = if (g.players.getOrNull(g.seatToMove).equals(meHex, ignoreCase = true)) {
+                "Your move."
+            } else {
+                "Waiting for ${nameOf(g.players.getOrNull(g.seatToMove))}…"
+            }
+            val c = g.chess
+            if (c != null && win.tinyweb.wire.Chess.isInCheck(c.board, c.seatToMove)) {
+                "Check — $base"
+            } else {
+                base
+            }
+        }
     }
 }
 
@@ -1478,7 +1491,7 @@ private fun GameTableRow(vm: AppViewModel, s: UiState, g: win.tinyweb.wire.Folde
     }
     Card(onClick = { vm.openGame(g.gameIdHex) }, modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(14.dp)) {
-            Text("Checkers — ${names.joinToString(" vs ")}", fontWeight = FontWeight.SemiBold)
+            Text("${gameKindTitle(g.gameKind)} — ${names.joinToString(" vs ")}", fontWeight = FontWeight.SemiBold)
             Text(gameStatusText(s, g), color = MaterialTheme.colorScheme.primary)
         }
     }
@@ -1486,7 +1499,7 @@ private fun GameTableRow(vm: AppViewModel, s: UiState, g: win.tinyweb.wire.Folde
 
 @Composable
 private fun GameRoomScreen(vm: AppViewModel, s: UiState) {
-    var pickingOpponent by remember { mutableStateOf(false) }
+    var pickingFor by remember { mutableStateOf<String?>(null) }
     Column(
         Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -1500,18 +1513,26 @@ private fun GameRoomScreen(vm: AppViewModel, s: UiState) {
             Text("No games yet. Set out the checkers and someone will wander over.")
         }
         s.games.forEach { g -> GameTableRow(vm, s, g) }
-        if (pickingOpponent) {
+        val kind = pickingFor
+        if (kind != null) {
             Text("Who are you playing?", fontWeight = FontWeight.SemiBold)
             s.members
                 .filter { !it.pubkeyHex.equals(s.identity?.memberHex(), ignoreCase = true) }
                 .forEach { m ->
-                    Button(onClick = { pickingOpponent = false; vm.setOutCheckers(m) }, modifier = Modifier.fillMaxWidth()) {
+                    Button(
+                        onClick = {
+                            pickingFor = null
+                            if (kind == "chess") vm.setOutChess(m) else vm.setOutCheckers(m)
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
                         Text(m.username)
                     }
                 }
-            TextButton(onClick = { pickingOpponent = false }) { Text("Cancel") }
+            TextButton(onClick = { pickingFor = null }) { Text("Cancel") }
         } else {
-            Button(onClick = { pickingOpponent = true }, modifier = Modifier.fillMaxWidth()) { Text("Set out checkers") }
+            Button(onClick = { pickingFor = "checkers" }, modifier = Modifier.fillMaxWidth()) { Text("Set out checkers") }
+            OutlinedButton(onClick = { pickingFor = "chess" }, modifier = Modifier.fillMaxWidth()) { Text("Set out chess") }
         }
         s.gameError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         Text("Voice lobby", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
@@ -1634,6 +1655,142 @@ private fun CheckersBoard(vm: AppViewModel, s: UiState, g: win.tinyweb.wire.Fold
     }
 }
 
+
+private fun gameKindTitle(gameKind: String): String = when (gameKind) {
+    "chess" -> "Chess"
+    "checkers" -> "Checkers"
+    else -> gameKind.replaceFirstChar { it.uppercase() }
+}
+
+/** Filled glyphs for Black, outline glyphs for White — the
+ *  color and the outline together carry the side. */
+private fun chessGlyph(piece: Int): String {
+    val white = win.tinyweb.wire.Chess.seatOf(piece) == 0
+    return when (win.tinyweb.wire.Chess.kindOf(piece)) {
+        win.tinyweb.wire.Chess.PAWN -> if (white) "♙" else "♟"
+        win.tinyweb.wire.Chess.KNIGHT -> if (white) "♘" else "♞"
+        win.tinyweb.wire.Chess.BISHOP -> if (white) "♗" else "♝"
+        win.tinyweb.wire.Chess.ROOK -> if (white) "♖" else "♜"
+        win.tinyweb.wire.Chess.QUEEN -> if (white) "♕" else "♛"
+        win.tinyweb.wire.Chess.KING -> if (white) "♔" else "♚"
+        else -> ""
+    }
+}
+
+/**
+ * The chess board. My pieces sit at the bottom; spectators see
+ * White at the bottom. Tap a piece and its legal targets light
+ * up; tap a target to move. Promotion asks which piece, inline.
+ * Castling is the king's two-square tap — simply one of his
+ * legal moves.
+ */
+@Composable
+private fun ChessBoard(vm: AppViewModel, s: UiState, g: win.tinyweb.wire.FoldedGame) {
+    val state = g.chess ?: return
+    val meHex = s.identity?.memberHex()
+    val mySeat = g.players.indexOfFirst { it.equals(meHex, ignoreCase = true) }
+    val myTurn = !g.finished && mySeat >= 0 && state.seatToMove == mySeat
+    var selected by remember(g.gameIdHex, g.lastSeq) { mutableStateOf<Int?>(null) }
+    var pendingPromo by remember(g.gameIdHex, g.lastSeq) { mutableStateOf<win.tinyweb.wire.Chess.Move?>(null) }
+    val targets = remember(state, selected, myTurn) {
+        val sel = selected
+        if (myTurn && sel != null) win.tinyweb.wire.Chess.legalMoves(state, sel) else emptyList()
+    }
+    fun post(move: win.tinyweb.wire.Chess.Move) {
+        selected = null
+        pendingPromo = null
+        vm.makeChessMove(g, move)
+    }
+    fun tap(sq: Int) {
+        if (!myTurn) return
+        if (sq == selected) { selected = null; pendingPromo = null; return }
+        if (selected != null) {
+            val hits = targets.filter { it.to == sq }
+            if (hits.size == 1) { post(hits[0]); return }
+            if (hits.size > 1) { pendingPromo = hits[0]; return }
+        }
+        if (win.tinyweb.wire.Chess.seatOf(state.board[sq]) == mySeat) {
+            selected = sq
+            pendingPromo = null
+        }
+    }
+    // My pieces sit at the bottom; spectators see White at the bottom.
+    val flip = mySeat == 1
+    Column(Modifier.fillMaxWidth().border(2.dp, MaterialTheme.colorScheme.outline)) {
+        for (displayRow in 0..7) {
+            val row = if (flip) 7 - displayRow else displayRow
+            Row(Modifier.fillMaxWidth()) {
+                for (displayCol in 0..7) {
+                    val col = if (flip) 7 - displayCol else displayCol
+                    val sq = win.tinyweb.wire.Chess.squareAt(col, row)
+                    val piece = state.board[sq]
+                    val isSelected = selected == sq
+                    val isTarget = targets.any { it.to == sq }
+                    val isCapture = isTarget && piece != win.tinyweb.wire.Chess.EMPTY
+                    val dark = (col + row) % 2 == 0
+                    val bg = when {
+                        isSelected -> Color(0xFF8BC34A)
+                        dark -> Color(0xFF9C8B78)
+                        else -> Color(0xFFF0E4CF)
+                    }
+                    Box(
+                        Modifier.weight(1f).aspectRatio(1f).background(bg)
+                            .then(
+                                if (isCapture) Modifier.border(3.dp, Color(0xFFBF4033))
+                                else Modifier
+                            )
+                            .clickable(enabled = myTurn) { tap(sq) },
+                        contentAlignment = androidx.compose.ui.Alignment.Center,
+                    ) {
+                        if (isTarget && !isCapture) {
+                            Box(
+                                Modifier.size(12.dp).background(
+                                    Color(0xFF33691E).copy(alpha = 0.55f), CircleShape,
+                                ),
+                            )
+                        }
+                        if (piece != win.tinyweb.wire.Chess.EMPTY) {
+                            Text(
+                                chessGlyph(piece),
+                                style = MaterialTheme.typography.headlineMedium,
+                                color = Color(0xFF212121),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+    val pending = pendingPromo
+    if (pending != null) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+        ) {
+            Text("Promote to:", fontWeight = FontWeight.SemiBold)
+            for (kind in listOf(
+                win.tinyweb.wire.Chess.QUEEN, win.tinyweb.wire.Chess.ROOK,
+                win.tinyweb.wire.Chess.BISHOP, win.tinyweb.wire.Chess.KNIGHT,
+            )) {
+                Button(onClick = { post(win.tinyweb.wire.Chess.Move(pending.from, pending.to, kind)) }) {
+                    Text(
+                        chessGlyph(win.tinyweb.wire.Chess.makePiece(mySeat, kind)),
+                        style = MaterialTheme.typography.titleLarge,
+                    )
+                }
+            }
+            TextButton(onClick = { pendingPromo = null }) { Text("Cancel") }
+        }
+    } else if (myTurn) {
+        Text(
+            if (selected == null) "Your move — tap one of your pieces."
+            else "Tap a lit square to move.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
 @Composable
 private fun GameMatchScreen(vm: AppViewModel, s: UiState) {
     val g = s.games.firstOrNull { it.gameIdHex == s.openGameIdHex }
@@ -1644,7 +1801,7 @@ private fun GameMatchScreen(vm: AppViewModel, s: UiState) {
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text("Checkers", style = MaterialTheme.typography.titleLarge)
+            Text(gameKindTitle(g?.gameKind ?: "checkers"), style = MaterialTheme.typography.titleLarge)
             TextButton(onClick = { vm.backToGameRoom() }) { Text("Game Room") }
         }
         if (g == null) {
@@ -1656,7 +1813,7 @@ private fun GameMatchScreen(vm: AppViewModel, s: UiState) {
             }
             Text(names.joinToString("  vs  "), fontWeight = FontWeight.SemiBold)
             Text(gameStatusText(s, g), color = MaterialTheme.colorScheme.primary)
-            CheckersBoard(vm, s, g)
+            if (g.gameKind == "chess") ChessBoard(vm, s, g) else CheckersBoard(vm, s, g)
             val iPlay = g.players.any { it.equals(meHex, ignoreCase = true) }
             if (iPlay && !g.finished) {
                 if (confirmResign) {
