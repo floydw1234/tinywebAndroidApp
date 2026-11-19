@@ -2248,6 +2248,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         var acted = false
         if (openGame != null && openGame.gameKind == "battleship") {
             acted = maybeBattleshipDuties(openGame)
+        } else if (openGame != null && openGame.gameKind == "crazyeights") {
+            acted = maybeCrazyEightsDuties(openGame)
         }
         if (!acted) maybePostFinish()
     }
@@ -2318,6 +2320,67 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         postGameRecord(game, "move", payload)
         refreshGamesInternal()
     }
+
+    // ---- Crazy Eights salts and automatic reveals ----
+
+    private fun eightsPrefs() =
+        getApplication<Application>().getSharedPreferences("eights", android.content.Context.MODE_PRIVATE)
+
+    /** The salt lives only on this phone, under the game
+     *  id, until it is revealed. */
+    fun crazySalt(gameIdHex: String): ByteArray? {
+        val hex = eightsPrefs().getString("salt.$gameIdHex", null) ?: return null
+        return Hex.decode(hex)
+    }
+
+    /** Lock in a fresh salt: store it locally, then post
+     *  its commitment hash. The salt itself stays secret
+     *  until both sides are locked in. */
+    fun commitCrazyEights(game: win.tinyweb.wire.FoldedGame) = run {
+        val id = identity() ?: return@run
+        val salt = ByteArray(32) { kotlin.random.Random.nextInt(0, 256).toByte() }
+        eightsPrefs().edit().putString("salt.${game.gameIdHex}", Hex.encode(salt)).apply()
+        val hash = win.tinyweb.wire.CrazyEights.saltCommitment(
+            Hex.decode(game.gameIdHex), id.memberPubkey, salt,
+        )
+        postGameRecord(game, "move", win.tinyweb.wire.CrazyEights.encodeCommit(hash))
+        refreshGamesInternal()
+    }
+
+    fun playCrazyCard(game: win.tinyweb.wire.FoldedGame, card: Int, declaredSuit: Int?) = run {
+        postGameRecord(game, "move", win.tinyweb.wire.CrazyEights.encodePlay(card, declaredSuit))
+        refreshGamesInternal()
+    }
+
+    fun drawCrazyCard(game: win.tinyweb.wire.FoldedGame) = run {
+        postGameRecord(game, "move", win.tinyweb.wire.CrazyEights.encodeDraw())
+        refreshGamesInternal()
+    }
+
+    fun passCrazy(game: win.tinyweb.wire.FoldedGame) = run {
+        postGameRecord(game, "move", win.tinyweb.wire.CrazyEights.encodePass())
+        refreshGamesInternal()
+    }
+
+    /**
+     * Once both salts are locked in, revealing mine is
+     * safe — neither side can change theirs anymore — so
+     * the phone posts the reveal on its own during the
+     * game refresh. Returns true when it posted, so the
+     * caller leaves the finish record for the next refresh.
+     */
+    private suspend fun maybeCrazyEightsDuties(game: win.tinyweb.wire.FoldedGame): Boolean {
+        val ce = game.crazyEights ?: return false
+        val meHex = identity()?.memberHex() ?: return false
+        val mySeat = game.players.indexOfFirst { it.equals(meHex, ignoreCase = true) }
+        if (mySeat < 0) return false
+        if (ce.commits[0] == null || ce.commits[1] == null) return false
+        if (ce.salts[mySeat] != null) return false
+        val salt = crazySalt(game.gameIdHex) ?: return false
+        postGameRecord(game, "move", win.tinyweb.wire.CrazyEights.encodeReveal(salt))
+        return true
+    }
+
 
     private fun setOut(gameKind: String, opponent: NodeUser) = run {
         val id = identity() ?: return@run
