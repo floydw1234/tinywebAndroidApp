@@ -21,6 +21,9 @@ data class FoldedGame(
     val winnerHex: String?,
     val decidedWinnerHex: String?,
     val gap: Boolean,
+    val chess: ChessState? = null,
+    val decidedDraw: Boolean = false,
+    val lastMoveActorHex: String? = null,
 )
 
 object GameFold {
@@ -31,6 +34,10 @@ object GameFold {
         val setout = sorted.firstOrNull { it.seq == 0L && it.kind == "setout" } ?: return null
         val players = setout.players
         var board: IntArray? = if (setout.gameKind == "checkers") Checkers.initialBoard() else null
+        var chess: ChessState? = if (setout.gameKind == "chess") ChessState.initial() else null
+        val positionCounts = mutableMapOf<String, Int>()
+        chess?.let { positionCounts[it.positionKey()] = 1 }
+        var lastMoveActorHex: String? = null
         var seatToMove = 0
         var finished = false
         var winnerHex: String? = null
@@ -45,18 +52,35 @@ object GameFold {
             if (finished) continue
             when (rec.kind) {
                 "move" -> {
-                    val b = board
-                    if (b != null && players.size == 2) {
+                    val c = chess
+                    if (c != null && players.size == 2) {
                         val actorSeat = players.indexOfFirst { it.equals(rec.actorMemberPubkey, ignoreCase = true) }
-                        if (actorSeat == seatToMove) {
-                            val path = Checkers.decodeMove(Hex.decode(rec.payload))
-                            if (Checkers.legalMoves(b, seatToMove).contains(path)) {
-                                board = Checkers.applyMove(b, path)
-                                seatToMove = 1 - seatToMove
-                            }
+                        val mv = Chess.decodeMove(Hex.decode(rec.payload))
+                        if (actorSeat == c.seatToMove && mv != null &&
+                            Chess.legalMoves(c).contains(mv)
+                        ) {
+                            val next = Chess.apply(c, mv)
+                            chess = next
+                            seatToMove = next.seatToMove
+                            lastMoveActorHex = rec.actorMemberPubkey
+                            positionCounts[next.positionKey()] =
+                                (positionCounts[next.positionKey()] ?: 0) + 1
                         }
-                    } else if (players.size == 2) {
-                        seatToMove = 1 - seatToMove
+                    } else {
+                        val b = board
+                        if (b != null && players.size == 2) {
+                            val actorSeat = players.indexOfFirst { it.equals(rec.actorMemberPubkey, ignoreCase = true) }
+                            if (actorSeat == seatToMove) {
+                                val path = Checkers.decodeMove(Hex.decode(rec.payload))
+                                if (Checkers.legalMoves(b, seatToMove).contains(path)) {
+                                    board = Checkers.applyMove(b, path)
+                                    seatToMove = 1 - seatToMove
+                                    lastMoveActorHex = rec.actorMemberPubkey
+                                }
+                            }
+                        } else if (players.size == 2) {
+                            seatToMove = 1 - seatToMove
+                        }
                     }
                 }
                 "resign" -> {
@@ -72,9 +96,21 @@ object GameFold {
                 }
             }
         }
-        val decided = if (!finished && board != null && players.size == 2) {
-            Checkers.winner(board!!, seatToMove)?.let { players[it] }
-        } else null
+        var decided: String? = null
+        var decidedDraw = false
+        if (!finished && players.size == 2) {
+            val b = board
+            val c = chess
+            if (b != null) {
+                decided = Checkers.winner(b, seatToMove)?.let { players[it] }
+            } else if (c != null) {
+                when (val o = Chess.outcome(c, positionCounts[c.positionKey()] ?: 1)) {
+                    is Chess.Outcome.Checkmate -> decided = players[o.winnerSeat]
+                    is Chess.Outcome.Draw -> decidedDraw = true
+                    is Chess.Outcome.Ongoing -> {}
+                }
+            }
+        }
         return FoldedGame(
             gameIdHex = gameIdHex.lowercase(),
             gameKind = setout.gameKind,
@@ -86,6 +122,9 @@ object GameFold {
             winnerHex = winnerHex,
             decidedWinnerHex = decided,
             gap = gap,
+            chess = chess,
+            decidedDraw = decidedDraw,
+            lastMoveActorHex = lastMoveActorHex,
         )
     }
 
