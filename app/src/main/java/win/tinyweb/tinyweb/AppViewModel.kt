@@ -2377,6 +2377,53 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         refreshGamesInternal()
     }
 
+    /** The prompt games seat 3–6 — me plus the picked
+     *  players, in pick order. Played live in the lobby. */
+    fun setOutPromptGame(kind: String, opponents: List<NodeUser>) = run {
+        if (opponents.size + 1 < win.tinyweb.wire.PromptGame.MIN_PLAYERS) return@run
+        if (opponents.size + 1 > win.tinyweb.wire.PromptGame.MAX_PLAYERS) return@run
+        val id = identity() ?: return@run
+        val gameId = win.tinyweb.wire.Crypto.randomBytes(16)
+        val record = GameRecord(
+            gameId = gameId,
+            seq = 0L,
+            kind = "setout",
+            gameKind = kind,
+            players = listOf(id.memberPubkey) + opponents.map { Hex.decode(it.pubkeyHex) },
+            createdAt = System.currentTimeMillis() / 1000,
+        )
+        client().submitContent(id, Games.buildRecordEnvelope(id, record))
+        _state.update { it.copy(openGameIdHex = Hex.encode(gameId), screen = Screen.GAME_MATCH) }
+        startGamePolling()
+        refreshGamesInternal()
+    }
+
+    /** Upload the canvas to the blob store, then post the
+     *  drawing record naming it. */
+    fun postPromptDrawing(game: win.tinyweb.wire.FoldedGame, png: ByteArray) = run {
+        val pg = game.promptGame ?: return@run
+        if (pg.isOver) return@run
+        val id = identity() ?: return@run
+        val blobId = Hex.encode(win.tinyweb.wire.Crypto.sha256(png))
+        client().putBlob(id, blobId, png)
+        postGameRecord(game, "move", win.tinyweb.wire.PromptGame.encodeDrawing(pg.turn, Hex.decode(blobId)))
+        refreshGamesInternal()
+    }
+
+    fun postPromptGuess(game: win.tinyweb.wire.FoldedGame, text: String) = run {
+        val pg = game.promptGame ?: return@run
+        if (pg.isOver) return@run
+        postGameRecord(game, "move", win.tinyweb.wire.PromptGame.encodeGuess(pg.turn, text))
+        refreshGamesInternal()
+    }
+
+    fun postPromptGiveUp(game: win.tinyweb.wire.FoldedGame) = run {
+        val pg = game.promptGame ?: return@run
+        if (pg.isOver) return@run
+        postGameRecord(game, "move", win.tinyweb.wire.PromptGame.encodeGiveUp(pg.turn))
+        refreshGamesInternal()
+    }
+
     /** Start a family cup: the setout names the bracket
      *  kind in its payload and the seeds in its players
      *  (me first, then the picks in pick order). */

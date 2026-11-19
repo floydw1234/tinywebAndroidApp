@@ -1577,6 +1577,7 @@ private fun GameRoomScreen(vm: AppViewModel, s: UiState) {
     var tournamentBracketKind by remember { mutableStateOf("chess") }
     var tournamentPicks by remember { mutableStateOf<Set<String>>(emptySet()) }
     var triviaPicks by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var promptPicks by remember { mutableStateOf<Set<String>>(emptySet()) }
     Column(
         Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -1667,6 +1668,42 @@ private fun GameRoomScreen(vm: AppViewModel, s: UiState) {
                 modifier = Modifier.fillMaxWidth(),
             ) { Text("Start trivia night") }
             TextButton(onClick = { pickingFor = null; triviaPicks = emptySet() }) { Text("Cancel") }
+        } else if (kind == "pictionary" || kind == "charades") {
+            Text(
+                if (kind == "pictionary") "Who's drawing? The game needs at least three players."
+                else "Who's acting? The game needs at least three players.",
+                fontWeight = FontWeight.SemiBold,
+            )
+            s.members
+                .filter { !it.pubkeyHex.equals(s.identity?.memberHex(), ignoreCase = true) }
+                .forEach { m ->
+                    OutlinedButton(
+                        onClick = {
+                            promptPicks = if (promptPicks.contains(m.pubkeyHex)) {
+                                promptPicks - m.pubkeyHex
+                            } else if (promptPicks.size < 5) {
+                                promptPicks + m.pubkeyHex
+                            } else {
+                                promptPicks
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(if (promptPicks.contains(m.pubkeyHex)) "✓ ${m.username}" else m.username)
+                    }
+                }
+            Button(
+                onClick = {
+                    val chosen = s.members.filter { promptPicks.contains(it.pubkeyHex) }
+                    val theKind = kind
+                    pickingFor = null
+                    promptPicks = emptySet()
+                    vm.setOutPromptGame(theKind, chosen)
+                },
+                enabled = promptPicks.size >= 2,
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text(if (kind == "pictionary") "Start pictionary" else "Start charades") }
+            TextButton(onClick = { pickingFor = null; promptPicks = emptySet() }) { Text("Cancel") }
         } else if (kind == "telephone") {
             Text("Who's playing? The books need at least three pairs of hands — pick at least two.", fontWeight = FontWeight.SemiBold)
             s.members
@@ -1733,6 +1770,8 @@ private fun GameRoomScreen(vm: AppViewModel, s: UiState) {
             OutlinedButton(onClick = { pickingFor = "telephone" }, modifier = Modifier.fillMaxWidth()) { Text("Set out drawing telephone") }
             OutlinedButton(onClick = { pickingTournamentKind = true }, modifier = Modifier.fillMaxWidth()) { Text("Set out a tournament") }
             OutlinedButton(onClick = { pickingFor = "trivia" }, modifier = Modifier.fillMaxWidth()) { Text("Set out trivia night") }
+            OutlinedButton(onClick = { pickingFor = "pictionary" }, modifier = Modifier.fillMaxWidth()) { Text("Set out pictionary") }
+            OutlinedButton(onClick = { pickingFor = "charades" }, modifier = Modifier.fillMaxWidth()) { Text("Set out charades") }
         }
         s.gameError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         Text("Voice lobby", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
@@ -1867,6 +1906,8 @@ private fun gameKindTitle(gameKind: String): String = when (gameKind) {
     "telephone" -> "Drawing Telephone"
     "tournament" -> "Family Cup"
     "trivia" -> "Trivia Night"
+    "pictionary" -> "Pictionary"
+    "charades" -> "Charades"
     else -> gameKind.replaceFirstChar { it.uppercase() }
 }
 
@@ -2850,7 +2891,7 @@ private fun TelephoneEntryView(
 }
 
 @Composable
-private fun TelephoneDrawPad(onDone: (ByteArray) -> Unit) {
+private fun TelephoneDrawPad(onDone: (ByteArray) -> Unit, buttonText: String = "Pass the book") {
     var paths by remember { mutableStateOf<List<List<Offset>>>(emptyList()) }
     var current by remember { mutableStateOf<List<Offset>>(emptyList()) }
     var padSize by remember { mutableStateOf(IntSize.Zero) }
@@ -2892,7 +2933,7 @@ private fun TelephoneDrawPad(onDone: (ByteArray) -> Unit) {
             Button(
                 enabled = paths.isNotEmpty() && padSize != IntSize.Zero,
                 onClick = { onDone(renderTelephonePng(paths, padSize)) },
-            ) { Text("Pass the book") }
+            ) { Text(buttonText) }
         }
     }
 }
@@ -2979,7 +3020,7 @@ private fun TelephoneBoard(vm: AppViewModel, s: UiState, g: win.tinyweb.wire.Fol
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                TelephoneDrawPad { png -> vm.postTelephoneDrawing(g, png) }
+                TelephoneDrawPad(onDone = { png -> vm.postTelephoneDrawing(g, png) })
             } else {
                 var phrase by remember(g.gameIdHex, t.books[book].size) { mutableStateOf("") }
                 Text(
@@ -3266,6 +3307,137 @@ private fun TriviaBoard(vm: AppViewModel, s: UiState, g: win.tinyweb.wire.Folded
     }
 }
 
+
+/**
+ * Pictionary and charades at the table — one board, two
+ * ways to perform. The performer sees the prompt (and,
+ * for pictionary, the drawing pad); everyone else
+ * guesses in writing. Charades is acted out on the lobby
+ * video — this board carries the prompt and the guesses.
+ */
+@Composable
+private fun PromptGameBoard(vm: AppViewModel, s: UiState, g: win.tinyweb.wire.FoldedGame) {
+    val pg = g.promptGame
+    if (pg == null) {
+        Text(
+            "This game did not fold — the prompts are lost, but the company is still good.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        return
+    }
+    val isPictionary = g.gameKind == "pictionary"
+    fun nameOf(seat: Int): String {
+        val hex = g.players.getOrNull(seat) ?: return "Someone"
+        return s.members.firstOrNull { it.pubkeyHex.equals(hex, ignoreCase = true) }?.username ?: "Someone"
+    }
+    val meHex = s.identity?.memberHex()
+    val mySeat = g.players.indexOfFirst { it.equals(meHex, ignoreCase = true) }
+    var guess by remember(g.gameIdHex, pg.turn) { mutableStateOf("") }
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(
+            Modifier.fillMaxWidth()
+                .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(16.dp))
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text("Scores", fontWeight = FontWeight.SemiBold)
+            g.players.forEachIndexed { seat, _ ->
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(if (seat == mySeat) "${nameOf(seat)} (you)" else nameOf(seat))
+                    Text(pg.scores[seat].toString(), fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+        if (pg.isOver) {
+            val winner = pg.winnerSeat
+            Text(
+                if (winner != null) "🏆 ${nameOf(winner)} wins!"
+                else "A tie at the top — the glory is shared.",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+            )
+        } else {
+            val performer = pg.performerSeat
+            val iPerform = mySeat == performer
+            Text(
+                "Turn ${pg.turn + 1} of ${pg.prompts.size} — " +
+                    (if (iPerform) "you are " else "${nameOf(performer)} is ") +
+                    (if (isPictionary) "drawing" else "acting"),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (iPerform) {
+                val prompt = pg.currentPrompt
+                if (prompt != null) {
+                    Text(
+                        if (isPictionary) "Your word:" else "Your prompt — act it out on the lobby video:",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(prompt, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                }
+                if (isPictionary) {
+                    TelephoneDrawPad(
+                        onDone = { png -> vm.postPromptDrawing(g, png) },
+                        buttonText = "Show the drawing",
+                    )
+                    Text(
+                        "Post the drawing as it grows — everyone watches it take shape.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                TextButton(onClick = { vm.postPromptGiveUp(g) }) { Text("Give up this turn") }
+            } else {
+                if (isPictionary) {
+                    val blobId = pg.drawingBlobIdHex
+                    if (blobId != null) {
+                        TelephoneDrawingImage(vm, blobId)
+                    } else {
+                        Text(
+                            "The drawing will appear here as soon as it is posted.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                } else {
+                    Text(
+                        "Watch ${nameOf(performer)} on the lobby video and guess what they're acting out.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedTextField(
+                        guess, { guess = it },
+                        modifier = Modifier.weight(1f),
+                        label = { Text("Your guess…") },
+                        singleLine = true,
+                    )
+                    Button(
+                        enabled = guess.isNotBlank(),
+                        onClick = {
+                            val text = guess
+                            guess = ""
+                            vm.postPromptGuess(g, text)
+                        },
+                    ) { Text("Guess") }
+                }
+            }
+            if (pg.turnGuesses.isNotEmpty()) {
+                Text("Guesses so far", fontWeight = FontWeight.SemiBold)
+                for (tg in pg.turnGuesses) {
+                    Text("${nameOf(tg.seat)}: ${tg.text}", style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun GameMatchScreen(vm: AppViewModel, s: UiState) {
     val g = s.games.firstOrNull { it.gameIdHex == s.openGameIdHex }
@@ -3298,6 +3470,8 @@ private fun GameMatchScreen(vm: AppViewModel, s: UiState) {
                 "telephone" -> TelephoneBoard(vm, s, g)
                 "tournament" -> TournamentBoard(vm, s, g)
                 "trivia" -> TriviaBoard(vm, s, g)
+                "pictionary" -> PromptGameBoard(vm, s, g)
+                "charades" -> PromptGameBoard(vm, s, g)
                 else -> CheckersBoard(vm, s, g)
             }
             val iPlay = g.players.any { it.equals(meHex, ignoreCase = true) }
