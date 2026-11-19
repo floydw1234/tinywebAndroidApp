@@ -1513,6 +1513,61 @@ private fun GameTableRow(vm: AppViewModel, s: UiState, g: win.tinyweb.wire.Folde
     }
 }
 
+
+/**
+ * The trophy shelf: wins counted from the folded history
+ * — no records of its own, the games are the truth.
+ * Telephone books crown nobody.
+ */
+@Composable
+private fun TrophyShelf(s: UiState) {
+    val finished = s.games.filter { it.finished && it.gameKind != "telephone" }
+    if (finished.isEmpty()) return
+    val totals = mutableMapOf<String, Int>()
+    val byKind = mutableMapOf<String, MutableMap<String, Int>>()
+    for (g in finished) {
+        val w = g.winnerHex ?: continue
+        totals[w] = (totals[w] ?: 0) + 1
+        val board = byKind.getOrPut(g.gameKind) { mutableMapOf() }
+        board[w] = (board[w] ?: 0) + 1
+    }
+    fun nameOf(hex: String): String =
+        s.members.firstOrNull { it.pubkeyHex.equals(hex, ignoreCase = true) }?.username ?: "Someone"
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text("Trophy shelf", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+        val leader = totals.maxByOrNull { it.value }
+        if (leader != null && leader.value > 0) {
+            Text(
+                "🏆 ${nameOf(leader.key)} leads the family cup — ${leader.value} wins",
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
+        for ((kind, board) in byKind.toSortedMap()) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text(gameKindTitle(kind))
+                Text(
+                    board.entries.sortedByDescending { it.value }
+                        .joinToString(" · ") { "${nameOf(it.key)} ${it.value}" },
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        for (g in finished.take(3)) {
+            val w = g.winnerHex
+            Text(
+                if (w != null) {
+                    val loser = g.players.firstOrNull { !it.equals(w, ignoreCase = true) }
+                    "${gameKindTitle(g.gameKind)} — ${nameOf(w)} beat ${loser?.let { nameOf(it) } ?: "the table"}"
+                } else {
+                    "${gameKindTitle(g.gameKind)} — a draw"
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
 @Composable
 private fun GameRoomScreen(vm: AppViewModel, s: UiState) {
     var pickingFor by remember { mutableStateOf<String?>(null) }
@@ -1530,6 +1585,7 @@ private fun GameRoomScreen(vm: AppViewModel, s: UiState) {
             Text("No games yet. Set out the checkers and someone will wander over.")
         }
         s.games.forEach { g -> GameTableRow(vm, s, g) }
+        TrophyShelf(s)
         val kind = pickingFor
         if (kind == "telephone") {
             Text("Who's playing? The books need at least three pairs of hands — pick at least two.", fontWeight = FontWeight.SemiBold)
@@ -2935,6 +2991,17 @@ private fun GameMatchScreen(vm: AppViewModel, s: UiState) {
                 }
             }
             s.gameError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            // One-tap reactions for anyone watching — they
+            // ride the game chat, like anything said at the
+            // table.
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                for (emoji in listOf("👏", "😮", "😂", "🔥")) {
+                    OutlinedButton(
+                        onClick = { vm.sendGameChat(g.gameIdHex, emoji) },
+                        modifier = Modifier.weight(1f),
+                    ) { Text(emoji) }
+                }
+            }
             Text("Talk at the table", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
             if (s.gameChat.isEmpty()) {
                 Text(
