@@ -42,6 +42,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -1575,6 +1576,7 @@ private fun GameRoomScreen(vm: AppViewModel, s: UiState) {
     var pickingTournamentKind by remember { mutableStateOf(false) }
     var tournamentBracketKind by remember { mutableStateOf("chess") }
     var tournamentPicks by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var triviaPicks by remember { mutableStateOf<Set<String>>(emptySet()) }
     Column(
         Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -1634,6 +1636,37 @@ private fun GameRoomScreen(vm: AppViewModel, s: UiState) {
                 modifier = Modifier.fillMaxWidth(),
             ) { Text("Start the cup") }
             TextButton(onClick = { pickingFor = null; tournamentPicks = emptySet() }) { Text("Cancel") }
+        } else if (kind == "trivia") {
+            Text("Who's playing trivia? Pick at least one other player.", fontWeight = FontWeight.SemiBold)
+            s.members
+                .filter { !it.pubkeyHex.equals(s.identity?.memberHex(), ignoreCase = true) }
+                .forEach { m ->
+                    OutlinedButton(
+                        onClick = {
+                            triviaPicks = if (triviaPicks.contains(m.pubkeyHex)) {
+                                triviaPicks - m.pubkeyHex
+                            } else if (triviaPicks.size < 5) {
+                                triviaPicks + m.pubkeyHex
+                            } else {
+                                triviaPicks
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(if (triviaPicks.contains(m.pubkeyHex)) "✓ ${m.username}" else m.username)
+                    }
+                }
+            Button(
+                onClick = {
+                    val chosen = s.members.filter { triviaPicks.contains(it.pubkeyHex) }
+                    pickingFor = null
+                    triviaPicks = emptySet()
+                    vm.setOutTrivia(chosen)
+                },
+                enabled = triviaPicks.isNotEmpty(),
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text("Start trivia night") }
+            TextButton(onClick = { pickingFor = null; triviaPicks = emptySet() }) { Text("Cancel") }
         } else if (kind == "telephone") {
             Text("Who's playing? The books need at least three pairs of hands — pick at least two.", fontWeight = FontWeight.SemiBold)
             s.members
@@ -1699,6 +1732,7 @@ private fun GameRoomScreen(vm: AppViewModel, s: UiState) {
             OutlinedButton(onClick = { pickingFor = "crazyeights" }, modifier = Modifier.fillMaxWidth()) { Text("Set out crazy eights") }
             OutlinedButton(onClick = { pickingFor = "telephone" }, modifier = Modifier.fillMaxWidth()) { Text("Set out drawing telephone") }
             OutlinedButton(onClick = { pickingTournamentKind = true }, modifier = Modifier.fillMaxWidth()) { Text("Set out a tournament") }
+            OutlinedButton(onClick = { pickingFor = "trivia" }, modifier = Modifier.fillMaxWidth()) { Text("Set out trivia night") }
         }
         s.gameError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         Text("Voice lobby", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
@@ -1832,6 +1866,7 @@ private fun gameKindTitle(gameKind: String): String = when (gameKind) {
     "crazyeights" -> "Crazy Eights"
     "telephone" -> "Drawing Telephone"
     "tournament" -> "Family Cup"
+    "trivia" -> "Trivia Night"
     else -> gameKind.replaceFirstChar { it.uppercase() }
 }
 
@@ -3139,6 +3174,98 @@ private fun TournamentMatchRow(
     }
 }
 
+
+/**
+ * Trivia night at the table: ten questions, everyone
+ * answers on their own phone, the round closes when the
+ * last answer lands (or anyone closes it after thirty
+ * seconds). Scores are the fold's — every phone agrees.
+ */
+@Composable
+private fun TriviaBoard(vm: AppViewModel, s: UiState, g: win.tinyweb.wire.FoldedGame) {
+    val t = g.trivia
+    if (t == null) {
+        Text(
+            "This trivia game did not fold — the questions are lost, but the company is still good.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        return
+    }
+    fun nameOf(hex: String): String =
+        s.members.firstOrNull { it.pubkeyHex.equals(hex, ignoreCase = true) }?.username ?: "Someone"
+    val meHex = s.identity?.memberHex()
+    val mySeat = g.players.indexOfFirst { it.equals(meHex, ignoreCase = true) }
+    var closeEnabled by remember(g.gameIdHex, t.round) { mutableStateOf(false) }
+    LaunchedEffect(g.gameIdHex, t.round) {
+        closeEnabled = false
+        kotlinx.coroutines.delay(30_000)
+        closeEnabled = true
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(
+            Modifier.fillMaxWidth()
+                .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(16.dp))
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text("Scores", fontWeight = FontWeight.SemiBold)
+            g.players.forEachIndexed { seat, hex ->
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(if (seat == mySeat) "${nameOf(hex)} (you)" else nameOf(hex))
+                    Text(t.scores[seat].toString(), fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+        if (t.isOver) {
+            val winner = t.winnerSeat
+            Text(
+                if (winner != null) "🏆 ${nameOf(g.players[winner])} wins the night!"
+                else "A tie at the top — the night is shared.",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+            )
+        } else {
+            val question = t.currentQuestion
+            if (question != null) {
+                Text(
+                    "Question ${t.round + 1} of ${win.tinyweb.wire.Trivia.QUESTION_COUNT}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(question.q, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                val myAnswer = if (mySeat >= 0) t.answers[t.round][mySeat] else -1
+                question.choices.forEachIndexed { i, choice ->
+                    OutlinedButton(
+                        onClick = { vm.postTriviaAnswer(g, i) },
+                        enabled = myAnswer < 0,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(if (myAnswer == i) "✓ $choice" else choice)
+                    }
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(
+                        "${t.answeredCount} of ${g.players.size} answered",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    TextButton(onClick = { vm.postTriviaClose(g) }, enabled = closeEnabled) {
+                        Text("Close the round")
+                    }
+                }
+                if (!closeEnabled) {
+                    Text(
+                        "The round can be closed once thirty seconds are up — or as soon as everyone has answered.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun GameMatchScreen(vm: AppViewModel, s: UiState) {
     val g = s.games.firstOrNull { it.gameIdHex == s.openGameIdHex }
@@ -3170,6 +3297,7 @@ private fun GameMatchScreen(vm: AppViewModel, s: UiState) {
                 "crazyeights" -> CrazyEightsBoard(vm, s, g)
                 "telephone" -> TelephoneBoard(vm, s, g)
                 "tournament" -> TournamentBoard(vm, s, g)
+                "trivia" -> TriviaBoard(vm, s, g)
                 else -> CheckersBoard(vm, s, g)
             }
             val iPlay = g.players.any { it.equals(meHex, ignoreCase = true) }

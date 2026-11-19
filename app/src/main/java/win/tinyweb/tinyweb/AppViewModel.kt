@@ -2342,6 +2342,41 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         refreshGamesInternal()
     }
 
+    /** Trivia night seats 2–6 — me plus the picked
+     *  players, in pick order. Played live in the lobby. */
+    fun setOutTrivia(opponents: List<NodeUser>) = run {
+        if (opponents.size + 1 < 2) return@run
+        if (opponents.size + 1 > 6) return@run
+        val id = identity() ?: return@run
+        val gameId = win.tinyweb.wire.Crypto.randomBytes(16)
+        val record = GameRecord(
+            gameId = gameId,
+            seq = 0L,
+            kind = "setout",
+            gameKind = "trivia",
+            players = listOf(id.memberPubkey) + opponents.map { Hex.decode(it.pubkeyHex) },
+            createdAt = System.currentTimeMillis() / 1000,
+        )
+        client().submitContent(id, Games.buildRecordEnvelope(id, record))
+        _state.update { it.copy(openGameIdHex = Hex.encode(gameId), screen = Screen.GAME_MATCH) }
+        startGamePolling()
+        refreshGamesInternal()
+    }
+
+    fun postTriviaAnswer(game: win.tinyweb.wire.FoldedGame, choice: Int) = run {
+        val t = game.trivia ?: return@run
+        if (t.isOver) return@run
+        postGameRecord(game, "move", win.tinyweb.wire.Trivia.encodeAnswer(t.round, choice))
+        refreshGamesInternal()
+    }
+
+    fun postTriviaClose(game: win.tinyweb.wire.FoldedGame) = run {
+        val t = game.trivia ?: return@run
+        if (t.isOver) return@run
+        postGameRecord(game, "move", win.tinyweb.wire.Trivia.encodeClose(t.round))
+        refreshGamesInternal()
+    }
+
     /** Start a family cup: the setout names the bracket
      *  kind in its payload and the seeds in its players
      *  (me first, then the picks in pick order). */
