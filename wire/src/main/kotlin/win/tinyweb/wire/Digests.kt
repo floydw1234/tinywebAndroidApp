@@ -259,6 +259,13 @@ object Digests {
         u64le(n.createdAt), u32le(n.participantCount.toInt()), u64le(n.durationSeconds),
     )
 
+    /** TWMISS: SHA256("TWMISS\u0000" || callId raw || callerMember || callerDevice || calleeMember || created u64le || lpBytes(voiceBlobId) || duration u64le || lp(voiceFormat)). Signature excluded. */
+    fun missedNoteDigest(n: MissedCallRecord): ByteArray = Crypto.sha256(
+        "TWMISS\u0000".toByteArray(Charsets.UTF_8),
+        n.callId, n.callerMemberPubkey, n.callerDevicePubkey, n.calleeMemberPubkey,
+        u64le(n.createdAt), lpBytes(n.voiceBlobId), u64le(n.voiceDurationSeconds), lp(n.voiceFormat),
+    )
+
     /** TWEVENT: SHA256("TWEVENT\0" || eventId || lp(title) || lp(notes) || lp(location) || start i64le || end i64le || lp(tz) || allDay byte || lp(rrule) || createdBy || actorMember || actorDevice || created u64le || updated u64le || deleted byte). */
     fun calendarEventDigest(e: CalendarEvent): ByteArray = Crypto.sha256(
         "TWEVENT\u0000".toByteArray(Charsets.UTF_8),

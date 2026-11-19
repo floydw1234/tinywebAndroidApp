@@ -399,7 +399,8 @@ object ContentTypes {
     const val TV_STATE = 169
     const val COUCH_SEAT = 170
     const val COUCH_CHAT = 171
-    const val GROUP_CALL_NOTE = 172
+    const val MISSED_CALL_NOTE = 172
+    const val GROUP_CALL_NOTE = 173
 }
 
 /** MessageReaction (content.proto fields 1-8), signed-not-encrypted record. */

@@ -3,7 +3,7 @@ package win.tinyweb.wire
 /**
  * Group calls (K30, mesh v1): a group call belongs to a group
  * conversation. Starting one posts a signed [GroupCallNote] (content
- * type 172, TWGCALL) announcing the call with a fresh group call id;
+ * type 173, TWGCALL) announcing the call with a fresh group call id;
  * that note is the roster anchor. Anyone in the group can join while
  * the call stands by posting a `joined` note; leaving posts `left`;
  * the starter ending the call, or the last person leaving, posts

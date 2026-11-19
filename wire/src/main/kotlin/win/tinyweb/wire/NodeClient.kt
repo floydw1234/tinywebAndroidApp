@@ -916,6 +916,23 @@ class NodeClient(var baseUrl: String, val apiKey: String = "") {
         }
     }
 
+    data class MissedNoteRow(val callId: String, val callerMemberPubkey: String, val callerDevicePubkey: String, val calleeMemberPubkey: String, val createdAt: Long, val voiceBlobId: String, val voiceDurationSeconds: Long, val voiceFormat: String)
+
+    /** GET /missed-notes: only notes addressed to me ever come back, newest first. */
+    fun missedNotes(identity: Identity, since: Long = 0): List<MissedNoteRow> {
+        val (code, bytes) = openConnection("GET", "/missed-notes", "since=$since", identity, null, null)
+        if (!(code == 200)) throw httpFailure("missed notes", bytes, code)
+        val text = String(bytes, Charsets.UTF_8)
+        return extractJsonObjects(text, "notes").map { obj ->
+            MissedNoteRow(
+                extractJsonString(obj, "call_id") ?: "", extractJsonString(obj, "caller_member_pubkey") ?: "",
+                extractJsonString(obj, "caller_device_pubkey") ?: "", extractJsonString(obj, "callee_member_pubkey") ?: "",
+                extractJsonLong(obj, "created_at") ?: 0L, extractJsonString(obj, "voice_blob_id") ?: "",
+                extractJsonLong(obj, "voice_duration_seconds") ?: 0L, extractJsonString(obj, "voice_format") ?: "",
+            )
+        }
+    }
+
     fun events(identity: Identity): List<EventRow> {
         val (code, bytes) = openConnection("GET", "/events", "from=0&to=4102444800", identity, null, null)
         if (!(code == 200)) throw httpFailure("events", bytes, code)

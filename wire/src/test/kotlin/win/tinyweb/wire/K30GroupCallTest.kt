@@ -35,7 +35,7 @@ class K30GroupCallTest {
         assertTrue(GroupCalls.verifyNote(n))
         assertFalse(GroupCalls.verifyNote(n.copy(kind = GroupCalls.KIND_ENDED)))
         assertFalse(GroupCalls.verifyNote(n.copy(participantCount = 9)))
-        assertEquals(172, ContentTypes.GROUP_CALL_NOTE)
+        assertEquals(173, ContentTypes.GROUP_CALL_NOTE)
     }
 
     @Test fun startJoinLeaveEndLifecycleAndSummary() {

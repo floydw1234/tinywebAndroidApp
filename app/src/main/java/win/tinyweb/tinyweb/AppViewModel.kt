@@ -61,6 +61,9 @@ enum class Screen { FIRST_RUN, PENDING, HOUSE, LIVING_ROOM, KITCHEN, BEDROOM, CH
 /** A missed call left at the top of that person's bedroom (in memory; nothing about calls is stored). */
 data class MissedCallNote(val memberHex: String, val atSeconds: Long, val isVideo: Boolean)
 
+/** An offer to leave a voice note, raised when my outgoing call never connected. */
+data class VoiceNoteOffer(val callIdHex: String, val partnerHex: String)
+
 /** K30: a live group call in one group conversation, for the room banner. */
 data class GroupCallLiveUi(
     val groupIdHex: String, val groupCallIdHex: String,
@@ -130,6 +133,10 @@ data class UiState(
     // K7 calls: live call snapshot, missed-call notes per member, in-call toggles.
     val call: CallSnapshot = CallSnapshot(),
     val missedCalls: Map<String, MissedCallNote> = emptyMap(),
+    // K34: missed-call voice notes (fetched records, the offer, playback).
+    val missedNotes: List<NodeClient.MissedNoteRow> = emptyList(),
+    val voiceNoteOffer: VoiceNoteOffer? = null,
+    val playingVoiceNoteCallId: String? = null,
     val callMuted: Boolean = false,
     val callCameraOn: Boolean = true,
     val callSpeakerOn: Boolean = false,
@@ -749,6 +756,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         persist()
         startCallPolling()
         loadLocationsInternal()
+        refreshMissedNotes()
     }
 
     fun enterBedroom(member: NodeUser) {
@@ -1192,6 +1200,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private fun ensureCallMachine(): CallStateMachine? {
         callMachine?.let { return it }
         val id = identity() ?: return null
+        var outgoingRingingCall: Pair<String, String>? = null
         val machine = CallStateMachine(id.memberPubkey, id.devicePubkey, object : CallStateMachine.Listener {
             override fun sendSignal(kind: String, callId: ByteArray, toMember: ByteArray, toDevice: ByteArray, mediaFingerprint: String, payload: String) {
                 val actor = identity() ?: return
@@ -1230,6 +1239,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 lastCallEndedReason = reason
                 finishCallStats(reason)
                 closeCallEngine()
+                // An outgoing call that never connected offers a
+                // voice note for their room (mirrors the iPhone).
+                val ringing = outgoingRingingCall; outgoingRingingCall = null
+                if (ringing != null && (reason == "no-answer" || reason == "declined" || reason == "remote-ended")) {
+                    _state.update { it.copy(voiceNoteOffer = VoiceNoteOffer(ringing.first, ringing.second)) }
+                }
             }
             override fun onRequestRestart() {
                 // Hang-up is independent: an idle/closed call never restarts.
@@ -1245,7 +1260,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             override fun onSnapshot(snapshot: CallSnapshot) {
                 _state.update { it.copy(call = snapshot) }
                 if (snapshot.phase != CallPhase.IDLE && snapshot.callIdHex.isNotEmpty()) ensureCallStatsTracker(snapshot)
-                if (snapshot.phase == CallPhase.IN_CALL) startCallStatsPolling()
+                if (snapshot.phase == CallPhase.OUTGOING) outgoingRingingCall = snapshot.callIdHex to snapshot.peerMemberHex
+                if (snapshot.phase == CallPhase.IN_CALL) { outgoingRingingCall = null; startCallStatsPolling() }
                 if (snapshot.phase == CallPhase.IDLE) {
                     stopCallStatsPolling()
                     // Stats are posted from onCallEnded, which fires right
@@ -1502,6 +1518,82 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun dismissMissed(memberHex: String) =
         _state.update { it.copy(missedCalls = it.missedCalls - memberHex.lowercase()) }
+
+    // ---- K34: missed-call voice notes ----
+
+    /** Fetches the missed-call notes addressed to me (newest first). Failures are silent: the banner falls back to the plain local note. */
+    fun refreshMissedNotes() {
+        val id = identity() ?: return
+        viewModelScope.launch {
+            try {
+                val notes = withContext(Dispatchers.IO) { client().missedNotes(id) }
+                _state.update { it.copy(missedNotes = notes) }
+            } catch (e: Exception) { /* best-effort, like badges */ }
+        }
+    }
+
+    /** The voice note attached to the missed call in this person's room, if the caller left one around the time of the miss. */
+    fun voiceNoteFor(memberHex: String): NodeClient.MissedNoteRow? {
+        val missed = _state.value.missedCalls[memberHex.lowercase()] ?: return null
+        return _state.value.missedNotes.firstOrNull {
+            it.callerMemberPubkey.equals(memberHex, true) && it.voiceBlobId.isNotEmpty() &&
+                it.createdAt + 300 >= missed.atSeconds && it.createdAt <= missed.atSeconds + 3600
+        }
+    }
+
+    private var voiceNotePlayer: android.media.MediaPlayer? = null
+
+    fun toggleVoiceNotePlayback(note: NodeClient.MissedNoteRow) {
+        if (_state.value.playingVoiceNoteCallId == note.callId) { stopVoiceNotePlayback(); return }
+        val id = identity() ?: return
+        viewModelScope.launch {
+            try {
+                val bytes = withContext(Dispatchers.IO) { client().getBlob(id, note.voiceBlobId) }
+                val file = java.io.File(getApplication<android.app.Application>().cacheDir, "voice-note-play.m4a")
+                withContext(Dispatchers.IO) { file.writeBytes(bytes) }
+                stopVoiceNotePlayback()
+                val mp = android.media.MediaPlayer()
+                mp.setDataSource(file.absolutePath)
+                mp.setOnCompletionListener { stopVoiceNotePlayback() }
+                mp.prepare(); mp.start()
+                voiceNotePlayer = mp
+                _state.update { it.copy(playingVoiceNoteCallId = note.callId) }
+            } catch (e: Exception) { _state.update { it.copy(callError = HumanError.forThrowable(e)) } }
+        }
+    }
+
+    fun stopVoiceNotePlayback() {
+        try { voiceNotePlayer?.stop() } catch (e: Exception) { }
+        voiceNotePlayer?.release(); voiceNotePlayer = null
+        if (_state.value.playingVoiceNoteCallId != null) _state.update { it.copy(playingVoiceNoteCallId = null) }
+    }
+
+    /** Uploads the recording as a blob and posts the signed missed-call note that carries it. The offer clears either way. */
+    fun sendVoiceNote(offer: VoiceNoteOffer, audio: ByteArray, durationSeconds: Long) {
+        val id = identity()
+        if (id == null) { dismissVoiceNoteOffer(); return }
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    val blobId = win.tinyweb.wire.Hex.encode(win.tinyweb.wire.Crypto.sha256(audio))
+                    client().putBlob(id, blobId, audio)
+                    val env = win.tinyweb.wire.MissedNotes.buildEnvelope(id, win.tinyweb.wire.MissedCallRecord(
+                        callId = win.tinyweb.wire.Hex.decode(offer.callIdHex),
+                        calleeMemberPubkey = win.tinyweb.wire.Hex.decode(offer.partnerHex),
+                        createdAt = System.currentTimeMillis() / 1000,
+                        voiceBlobId = win.tinyweb.wire.Hex.decode(blobId),
+                        voiceDurationSeconds = durationSeconds,
+                        voiceFormat = "m4a",
+                    ))
+                    client().submitContent(id, env)
+                }
+                android.util.Log.i(CALL_LOG_TAG, "voice note left call=${offer.callIdHex.take(8)}")
+            } catch (e: Exception) { _state.update { it.copy(callError = HumanError.forThrowable(e)) } }
+            dismissVoiceNoteOffer()
+        }
+    }
+
+    fun dismissVoiceNoteOffer() = _state.update { it.copy(voiceNoteOffer = null) }
 
     fun clearCallError() = _state.update { it.copy(callError = null) }
 

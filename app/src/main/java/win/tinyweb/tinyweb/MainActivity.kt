@@ -158,6 +158,7 @@ fun TinyWebApp(vm: AppViewModel = viewModel()) {
     }
     if (s.call.phase != CallPhase.IDLE) CallOverlay(vm, s)
     if (s.inGroupCall) GroupCallOverlay(vm, s)
+    s.voiceNoteOffer?.let { VoiceNoteOfferDialog(vm, s, it) }
     }
 }
 
@@ -279,6 +280,85 @@ private fun GroupCallOverlay(vm: AppViewModel, s: UiState) {
             ) { Text(if (iAmStarter) "End call for everyone" else "Leave") }
         }
     }
+}
+
+/**
+ * K34: "leave a voice note" — shown after an outgoing call does
+ * not connect. Record, stop, send or skip. Sending uploads the
+ * .m4a as a blob and posts the signed note that carries it.
+ */
+@Composable
+private fun VoiceNoteOfferDialog(vm: AppViewModel, s: UiState, offer: VoiceNoteOffer) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var recorder by remember { mutableStateOf<android.media.MediaRecorder?>(null) }
+    var recording by remember { mutableStateOf(false) }
+    var recordedFile by remember { mutableStateOf<java.io.File?>(null) }
+    var durationSec by remember { mutableStateOf(0L) }
+    var startedAt by remember { mutableStateOf(0L) }
+    val name = s.members.firstOrNull { it.pubkeyHex.equals(offer.partnerHex, true) }?.username ?: "them"
+
+    fun cleanup() {
+        try { recorder?.stop() } catch (e: Exception) { }
+        recorder?.release(); recorder = null; recording = false
+    }
+    fun startRecording() {
+        try {
+            val file = java.io.File(context.cacheDir, "voice-note-offer.m4a")
+            val rec = if (android.os.Build.VERSION.SDK_INT >= 31) android.media.MediaRecorder(context) else @Suppress("DEPRECATION") android.media.MediaRecorder()
+            rec.setAudioSource(android.media.MediaRecorder.AudioSource.MIC)
+            rec.setOutputFormat(android.media.MediaRecorder.OutputFormat.MPEG_4)
+            rec.setAudioEncoder(android.media.MediaRecorder.AudioEncoder.AAC)
+            rec.setAudioSamplingRate(44100)
+            rec.setAudioChannels(1)
+            rec.setOutputFile(file.absolutePath)
+            rec.prepare(); rec.start()
+            recorder = rec; recordedFile = null; startedAt = System.currentTimeMillis(); recording = true
+        } catch (e: Exception) { recording = false }
+    }
+    fun stopRecording() {
+        val rec = recorder ?: return
+        durationSec = (System.currentTimeMillis() - startedAt) / 1000
+        try { rec.stop() } catch (e: Exception) { }
+        rec.release(); recorder = null; recording = false
+        recordedFile = java.io.File(context.cacheDir, "voice-note-offer.m4a")
+    }
+    val permissionLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
+    ) { granted -> if (granted) startRecording() }
+
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = { if (!recording) { cleanup(); vm.dismissVoiceNoteOffer() } },
+        title = { Text("They didn't pick up") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Leave a voice note for $name? It lands in their room, with the missed call.")
+                when {
+                    recording -> Text("Recording… tap Stop when you're done.")
+                    recordedFile != null -> Text("Recorded · ${durationSec}s — send it, or record again.")
+                }
+            }
+        },
+        confirmButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (recording) {
+                    Button(onClick = { stopRecording() }) { Text("Stop") }
+                } else {
+                    Button(onClick = {
+                        recordedFile = null
+                        if (androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED) startRecording()
+                        else permissionLauncher.launch(android.Manifest.permission.RECORD_AUDIO)
+                    }) { Text(if (recordedFile != null) "Record again" else "Record") }
+                    Button(
+                        onClick = { val f = recordedFile; if (f != null) vm.sendVoiceNote(offer, f.readBytes(), durationSec) },
+                        enabled = recordedFile != null,
+                    ) { Text("Send") }
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = { cleanup(); vm.dismissVoiceNoteOffer() }) { Text("Not now") }
+        },
+    )
 }
 
 @Composable
@@ -952,6 +1032,13 @@ private fun BedroomScreen(vm: AppViewModel, s: UiState) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(onClick = { requestCall(missed.isVideo) }) { Text("Call back") }
                     TextButton(onClick = { vm.dismissMissed(m.pubkeyHex) }) { Text("Dismiss") }
+                }
+                val voiceNote = vm.voiceNoteFor(m.pubkeyHex)
+                if (voiceNote != null) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                        Button(onClick = { vm.toggleVoiceNotePlayback(voiceNote) }) { Text(if (s.playingVoiceNoteCallId == voiceNote.callId) "Stop" else "Play voice note") }
+                        Text("${voiceNote.voiceDurationSeconds}s", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                 }
             } }
         }
