@@ -50,25 +50,34 @@ object CallWake {
      * is no longer waiting, even when it is still inside the ring
      * window.
      */
+    private fun terminatorsOf(signals: List<CallSignalRow>): List<CallSignalRow> = signals.filter {
+        it.kind == Calls.KIND_DECLINE || it.kind == Calls.KIND_END || it.kind == Calls.KIND_ACCEPT
+    }
+
+    /** True when [invite] is still waiting under the same rules [decide] applies. */
+    private fun isLiveInvite(
+        invite: CallSignalRow,
+        terminators: List<CallSignalRow>,
+        nowSeconds: Long,
+    ): Boolean {
+        if (invite.kind != Calls.KIND_INVITE) return false
+        if (invite.payload.isEmpty() || !CallFingerprint.matches(invite.mediaFingerprint, invite.payload)) return false
+        if (invite.createdAt > 0L &&
+            (nowSeconds - invite.createdAt).coerceAtLeast(0L) > CallStateMachine.RING_TIMEOUT_SECONDS
+        ) return false
+        return terminators.none { term ->
+            term.callIdHex.equals(invite.callIdHex, ignoreCase = true) && term.createdAt >= invite.createdAt
+        }
+    }
+
     fun decide(
         signals: List<CallSignalRow>,
         nowSeconds: Long,
         activeCallIdHex: String?,
     ): Decision {
-        val terminators = signals.filter {
-            it.kind == Calls.KIND_DECLINE || it.kind == Calls.KIND_END || it.kind == Calls.KIND_ACCEPT
-        }
-        fun isTerminated(invite: CallSignalRow): Boolean = terminators.any { term ->
-            term.callIdHex.equals(invite.callIdHex, ignoreCase = true) && term.createdAt >= invite.createdAt
-        }
+        val terminators = terminatorsOf(signals)
         val live = signals
-            .filter { it.kind == Calls.KIND_INVITE }
-            .filter { it.payload.isNotEmpty() && CallFingerprint.matches(it.mediaFingerprint, it.payload) }
-            .filter { row ->
-                row.createdAt <= 0L ||
-                    (nowSeconds - row.createdAt).coerceAtLeast(0L) <= CallStateMachine.RING_TIMEOUT_SECONDS
-            }
-            .filter { !isTerminated(it) }
+            .filter { isLiveInvite(it, terminators, nowSeconds) }
             .maxByOrNull { it.createdAt }
             ?: return Decision.NoLiveInvite
         val active = activeCallIdHex?.takeIf { it.isNotBlank() }
@@ -80,6 +89,39 @@ object CallWake {
             }
         }
         return Decision.Ring(live)
+    }
+
+    /**
+     * The only rows the wake-open path (notification tap / full-screen
+     * intent) may feed to the call state machine for the tapped call
+     * [callIdHex]: that call's own invite when it is still live under
+     * the [decide] rules, followed by that call's own ICE candidates
+     * in arrival order (the machine queues them until Answer). Every
+     * other row in the box's history is left out on purpose: replaying
+     * the full history lets an earlier invite claim the machine first
+     * and the machine then busy-declines this call — the K31 bug, in
+     * which tapping the ringing notification hung up the caller. An
+     * empty result means this call is no longer waiting (stale,
+     * terminated, or mismatched): show nothing and send nothing.
+     */
+    fun wakeOpenRows(
+        signals: List<CallSignalRow>,
+        callIdHex: String,
+        nowSeconds: Long,
+    ): List<CallSignalRow> {
+        if (callIdHex.isBlank()) return emptyList()
+        val terminators = terminatorsOf(signals)
+        val invite = signals
+            .filter { it.callIdHex.equals(callIdHex, ignoreCase = true) }
+            .filter { isLiveInvite(it, terminators, nowSeconds) }
+            .maxByOrNull { it.createdAt }
+            ?: return emptyList()
+        val candidates = signals
+            .filter {
+                it.kind == Calls.KIND_CANDIDATE && it.callIdHex.equals(callIdHex, ignoreCase = true)
+            }
+            .sortedBy { it.createdAt }
+        return listOf(invite) + candidates
     }
 
     /** Short decision reason for TinyWebPush logs (no caller data, counts only). */

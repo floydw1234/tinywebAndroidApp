@@ -1573,7 +1573,27 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 )
                 val m = ensureCallMachine() ?: return@launch
                 if (m.snapshot.phase != CallPhase.IDLE) return@launch
-                for (row in rows.sortedBy { it.createdAt }) m.onSignalRow(row, System.currentTimeMillis() / 1000)
+                // K31: never replay the box's full signal history into
+                // the state machine here. An earlier invite in that
+                // history can claim the machine first, and the machine
+                // then busy-declines the very call this screen was
+                // opened for — tapping the notification hung up the
+                // caller. Feed only this call's own live invite (plus
+                // its candidates); when it is no longer waiting, show
+                // nothing and send nothing.
+                val feed = CallWake.wakeOpenRows(rows, callIdHex, System.currentTimeMillis() / 1000)
+                if (feed.isEmpty()) {
+                    android.util.Log.i(
+                        PUSH_LOG_TAG,
+                        "push: wake open check found no live invite for call=${callIdHex.take(8)}; showing nothing and sending nothing",
+                    )
+                    return@launch
+                }
+                android.util.Log.i(
+                    PUSH_LOG_TAG,
+                    "push: wake open check handing call=${callIdHex.take(8)} to the incoming-call screen",
+                )
+                for (row in feed) m.onSignalRow(row, System.currentTimeMillis() / 1000)
                 m.tick(System.currentTimeMillis() / 1000)
             } catch (e: Exception) {
                 android.util.Log.w(PUSH_LOG_TAG, "push: wake could not load the waiting call: ${e.message}")

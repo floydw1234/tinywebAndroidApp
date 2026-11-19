@@ -383,6 +383,7 @@ class CallStateMachine(
         if (snapshot.phase != CallPhase.INCOMING) return
         val id = callId; val pm = peerMember; val pd = peerDevice
         goIdle()
+        logger("decline sent call=${Hex.encode(id).take(8)} reason=the user on this phone declined the ringing call")
         listener.sendSignal(Calls.KIND_DECLINE, id, pm, pd, "", "")
     }
 
@@ -642,6 +643,7 @@ class CallStateMachine(
             // Busy: decline the new invite, keep the current call.
             // A duplicate of the ringing/active call is not a new invite.
             if (!matchesActive(callIdIn)) {
+                logger("decline sent call=${Hex.encode(callIdIn).take(8)} reason=this phone is busy with another call")
                 listener.sendSignal(Calls.KIND_DECLINE, callIdIn.copyOf(), fromMember.copyOf(), fromDevice.copyOf(), "", "")
             }
             return
@@ -657,7 +659,7 @@ class CallStateMachine(
         // otherwise auto-decline without ringing.
         if (payload.isEmpty() || !CallFingerprint.matches(fingerprint, payload)) {
             logger(
-                "auto-declined invite call=${Hex.encode(callIdIn).take(8)} fingerprint mismatch: " +
+                "decline sent: auto-declined invite call=${Hex.encode(callIdIn).take(8)} reason=fingerprint mismatch: " +
                     "signed=${CallFingerprint.logPrefix(fingerprint)} sdp=${CallFingerprint.logPrefix(CallFingerprint.extractFromSdp(payload) ?: "")}",
             )
             listener.sendSignal(Calls.KIND_DECLINE, callIdIn.copyOf(), fromMember.copyOf(), fromDevice.copyOf(), "", "")
