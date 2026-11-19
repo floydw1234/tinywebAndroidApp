@@ -228,21 +228,35 @@ private fun GroupCallSection(vm: AppViewModel, s: UiState, group: win.tinyweb.wi
     }
 }
 
+/**
+ * The group call's dedicated screen — the same shape
+ * as the 1-to-1 call screen: a full-size dark surface,
+ * the group's name and headcount at the top, tiles
+ * filling the middle, and one control row plus Leave
+ * at the bottom. (Before this, the tiles sat in a
+ * scrolling column with bare text over the video and
+ * a header that always claimed a video call.)
+ */
 @Composable
 private fun GroupCallOverlay(vm: AppViewModel, s: UiState) {
     val live = s.groupCallLiveByGroup[s.groupCallGroupIdHex.lowercase()]
     val meHex = s.identity?.memberHex()?.lowercase()
     val iAmStarter = live != null && meHex != null && live.starterHex.equals(meHex, ignoreCase = true)
+    val groupName = s.groups.firstOrNull { it.groupIdHex.equals(s.groupCallGroupIdHex, ignoreCase = true) }?.name ?: "Group call"
     Surface(Modifier.fillMaxSize(), color = PlayerBackground, contentColor = PlayerOnBackground) {
         Column(Modifier.fillMaxSize().padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("Group call", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-            Text("Video call — nothing is recorded.", style = MaterialTheme.typography.bodySmall, color = PlayerOnBackground.copy(alpha = 0.7f))
-            // Simple grid of video tiles with names (two per row).
-            Column(Modifier.weight(1f).verticalScroll(androidx.compose.foundation.rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(groupName, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                Text("${s.groupCallTiles.size} in the call", style = MaterialTheme.typography.titleMedium)
+                Text("Group call \u2014 nothing is recorded.", style = MaterialTheme.typography.bodySmall, color = PlayerOnBackground.copy(alpha = 0.7f))
+                s.groupCallError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            }
+            // Tiles fill the space between the header and the controls.
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 s.groupCallTiles.chunked(2).forEach { rowTiles ->
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth().weight(1f)) {
                         rowTiles.forEach { tile ->
-                            Card(modifier = Modifier.weight(1f).aspectRatio(3f / 4f)) {
+                            Card(modifier = Modifier.weight(1f).fillMaxHeight()) {
                                 Box(Modifier.fillMaxSize()) {
                                     val egl = vm.groupCallEglContext()
                                     if (egl != null && tile.isMe) {
@@ -268,17 +282,31 @@ private fun GroupCallOverlay(vm: AppViewModel, s: UiState) {
                                             modifier = Modifier.fillMaxSize(),
                                         )
                                     }
-                                    Column(Modifier.align(androidx.compose.ui.Alignment.BottomStart).padding(8.dp)) {
-                                        Text(tile.name, fontWeight = FontWeight.SemiBold)
+                                    Box(
+                                        Modifier.align(androidx.compose.ui.Alignment.BottomStart).padding(8.dp)
+                                            .background(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.55f), androidx.compose.foundation.shape.RoundedCornerShape(50))
+                                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                                    ) {
                                         Text(
-                                            when {
-                                                tile.reconnecting -> "Reconnecting…"
-                                                tile.phase == "IN_CALL" -> "On a call"
-                                                tile.isMe -> "You"
-                                                else -> "Connecting…"
-                                            },
+                                            if (tile.isMe) "You" else tile.name,
                                             style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = androidx.compose.ui.graphics.Color.White,
                                         )
+                                    }
+                                    val tileStatus = when {
+                                        tile.reconnecting -> "Reconnecting\u2026"
+                                        tile.phase != "IN_CALL" && !tile.isMe -> "Connecting\u2026"
+                                        else -> null
+                                    }
+                                    if (tileStatus != null) {
+                                        Box(
+                                            Modifier.align(androidx.compose.ui.Alignment.Center)
+                                                .background(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.55f), androidx.compose.foundation.shape.RoundedCornerShape(50))
+                                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                                        ) {
+                                            Text(tileStatus, style = MaterialTheme.typography.bodySmall, color = androidx.compose.ui.graphics.Color.White)
+                                        }
                                     }
                                 }
                             }
@@ -286,7 +314,7 @@ private fun GroupCallOverlay(vm: AppViewModel, s: UiState) {
                         if (rowTiles.size == 1) Spacer(Modifier.weight(1f))
                     }
                 }
-                if (s.groupCallTiles.size <= 1) Text("Waiting for others to join…", color = PlayerOnBackground.copy(alpha = 0.7f))
+                if (s.groupCallTiles.size <= 1) Text("Waiting for others to join\u2026", color = PlayerOnBackground.copy(alpha = 0.7f))
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 TextButton(onClick = { vm.setGroupCallMuted(!s.callMuted) }, modifier = Modifier.weight(1f)) {
