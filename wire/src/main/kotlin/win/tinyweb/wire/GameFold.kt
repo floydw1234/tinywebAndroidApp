@@ -29,6 +29,7 @@ data class FoldedGame(
     val battleship: BattleshipState? = null,
     val crazyEights: CrazyEightsState? = null,
     val telephone: TelephoneState? = null,
+    val trivia: TriviaState? = null,
     /** The setout's time; orders games across chains. */
     val createdAt: Long = 0,
     /** Tournament only: the bracket's game kind. */
@@ -62,6 +63,18 @@ object GameFold {
             if (setout.gameKind == "crazyeights") CrazyEightsState() else null
         var telephone: TelephoneState? =
             if (setout.gameKind == "telephone") TelephoneState(players.size) else null
+        var trivia: TriviaState? =
+            if (setout.gameKind == "trivia") {
+                TriviaState(
+                    players.size,
+                    LivePack.pickIndices(
+                        Hex.decode(gameIdHex), LivePack.trivia.size, Trivia.QUESTION_COUNT,
+                    ),
+                    setout.createdAt,
+                )
+            } else {
+                null
+            }
         var backgammon: BackgammonState? =
             if (setout.gameKind == "backgammon") Backgammon.initialState(Hex.decode(gameIdHex)) else null
         var domino: DominoState? = null
@@ -296,6 +309,17 @@ object GameFold {
                                     lastMoveActorHex = rec.actorMemberPubkey
                                 }
                             }
+                        } else if (trivia != null) {
+                            val t = trivia!!
+                            val actorSeat = players.indexOfFirst { it.equals(rec.actorMemberPubkey, ignoreCase = true) }
+                            val payloadBytes = Hex.decode(rec.payload)
+                            if (actorSeat >= 0) {
+                                val next = t.applyAction(payloadBytes, actorSeat, rec.createdAt)
+                                if (next != null) {
+                                    trivia = next
+                                    lastMoveActorHex = rec.actorMemberPubkey
+                                }
+                            }
                         } else if (d != null && players.size == 2) {
                             val actorSeat = players.indexOfFirst { it.equals(rec.actorMemberPubkey, ignoreCase = true) }
                             val mv = Dominoes.decodeMove(Hex.decode(rec.payload))
@@ -375,6 +399,16 @@ object GameFold {
                 } else if (bs.hitsScored(1) >= Battleship.TOTAL_HITS) {
                     decided = players[1]
                 }
+            } else if (trivia != null) {
+                val t = trivia!!
+                if (t.isOver) {
+                    val seat = t.winnerSeat
+                    if (seat != null) {
+                        decided = players[seat]
+                    } else {
+                        decidedDraw = true
+                    }
+                }
             } else if (telephone != null) {
                 if (telephone!!.isComplete) {
                     // No winner — the books are full. The
@@ -424,6 +458,7 @@ object GameFold {
             battleship = battleship,
             crazyEights = crazyEights,
             telephone = telephone,
+            trivia = trivia,
             createdAt = setout.createdAt,
             tournamentKind = if (setout.gameKind == "tournament") {
                 String(Hex.decode(setout.payload), Charsets.UTF_8)
