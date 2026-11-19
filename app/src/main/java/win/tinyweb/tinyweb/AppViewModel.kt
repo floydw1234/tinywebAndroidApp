@@ -2366,6 +2366,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Callback form of the drawing fetch, for composables. */
+    fun loadTelephoneDrawing(blobIdHex: String, onLoaded: (ByteArray?) -> Unit) = run {
+        val id = identity() ?: return@run
+        val bytes = try {
+            client().getBlob(id, blobIdHex)
+        } catch (e: Exception) {
+            null
+        }
+        onLoaded(bytes)
+    }
+
     // ---- Crazy Eights salts and automatic reveals ----
 
     private fun eightsPrefs() =
