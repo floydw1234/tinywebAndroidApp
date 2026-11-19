@@ -121,6 +121,8 @@ class SystemBackTest {
             Screen.FAMILY_MAP to BackAction.OpenKitchen,
             Screen.WATCH_PLAYER to BackAction.ClosePlayer,
             Screen.TV_PLAYER to BackAction.CloseTvPlayer,
+            Screen.GAME_ROOM to BackAction.GoHouse,
+            Screen.GAME_MATCH to BackAction.OpenGameRoom,
         )
         assertEquals(Screen.entries.toSet(), expected.keys)
         for ((screen, action) in expected) {

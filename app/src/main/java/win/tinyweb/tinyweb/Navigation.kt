@@ -16,6 +16,7 @@ enum class BackAction {
     CloseScanner,
     AbandonJoin,
     ClearEntryRoute,
+    OpenGameRoom,
 }
 
 /**
@@ -36,7 +37,7 @@ enum class BackAction {
  */
 fun backActionFor(state: UiState): BackAction {
     if (state.call.phase != CallPhase.IDLE) return BackAction.Ignore
-    if (state.inGroupCall) return BackAction.Ignore
+    if (state.inGroupCall && !state.groupCallMinimized) return BackAction.Ignore
     return when (state.screen) {
         Screen.HOUSE -> BackAction.Exit
         Screen.FIRST_RUN ->
@@ -52,6 +53,8 @@ fun backActionFor(state: UiState): BackAction {
         Screen.SETTINGS -> BackAction.GoHouse
         Screen.SCAN_ENTRY -> BackAction.CloseScanner
         Screen.FAMILY_MAP -> BackAction.OpenKitchen
+        Screen.GAME_ROOM -> BackAction.GoHouse
+        Screen.GAME_MATCH -> BackAction.OpenGameRoom
         Screen.WATCH_PLAYER -> BackAction.ClosePlayer
         Screen.TV_PLAYER -> BackAction.CloseTvPlayer
     }

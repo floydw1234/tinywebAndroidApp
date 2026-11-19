@@ -45,6 +45,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CardDefaults
@@ -154,10 +158,12 @@ fun TinyWebApp(vm: AppViewModel = viewModel()) {
             Screen.FAMILY_MAP -> FamilyMapScreen(vm, s)
             Screen.WATCH_PLAYER -> WatchPlayerScreen(vm, s)
             Screen.TV_PLAYER -> TvPlayerScreen(vm, s)
+            Screen.GAME_ROOM -> GameRoomScreen(vm, s)
+            Screen.GAME_MATCH -> GameMatchScreen(vm, s)
         }
     }
     if (s.call.phase != CallPhase.IDLE) CallOverlay(vm, s)
-    if (s.inGroupCall) GroupCallOverlay(vm, s)
+    if (s.inGroupCall && !s.groupCallMinimized) GroupCallOverlay(vm, s)
     s.voiceNoteOffer?.let { VoiceNoteOfferDialog(vm, s, it) }
     }
 }
@@ -271,6 +277,9 @@ private fun GroupCallOverlay(vm: AppViewModel, s: UiState) {
                 }
                 TextButton(onClick = { vm.setGroupCallCameraOn(!s.callCameraOn) }, modifier = Modifier.weight(1f)) {
                     Text(if (s.callCameraOn) "Camera off" else "Camera on")
+                }
+                TextButton(onClick = { vm.setGroupCallMinimized(true) }, modifier = Modifier.weight(1f)) {
+                    Text("Hide")
                 }
             }
             Button(
@@ -594,6 +603,13 @@ private fun HouseScreen(vm: AppViewModel, s: UiState) {
         } }
         if (appOn("calendar")) Card(onClick = { vm.openKitchen() }, modifier = Modifier.fillMaxWidth()) { Column(Modifier.padding(14.dp)) {
             Text("Kitchen", fontWeight = FontWeight.SemiBold); Text("Family calendar")
+        } }
+        Card(onClick = { vm.openGameRoom() }, modifier = Modifier.fillMaxWidth()) { Column(Modifier.padding(14.dp)) {
+            Text("Game Room", fontWeight = FontWeight.SemiBold); Text("Checkers at the table — talk while you play")
+            val lobby = s.bulletin?.let { s.groupCallLiveByGroup[it.groupIdHex.lowercase()] }
+            if (lobby != null) Text("Voice lobby is live", color = MaterialTheme.colorScheme.primary)
+            val open = s.games.count { !it.finished }
+            if (open > 0) Text("$open game${if (open == 1) "" else "s"} on the table", color = MaterialTheme.colorScheme.primary)
         } }
         Button(onClick = { vm.loadHouse() }, enabled = !s.busy) { Text("Refresh") }
     }
@@ -1416,5 +1432,271 @@ private fun ChatScreen(vm: AppViewModel, s: UiState) {
         }
         OutlinedTextField(draft, { draft = it }, label = { Text("Message") }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(24.dp))
         Button(onClick = { vm.sendMessage(draft); draft = "" }, enabled = !s.busy && draft.isNotBlank(), modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(50)) { Text("Send") }
+    }
+}
+
+/**
+ * K36: the game room — a table with the family's games on it,
+ * a standing voice lobby (the bulletin group call, which never
+ * rings anyone), and the checkers board. Playing, typing, and
+ * talking all happen in this one room.
+ */
+@Composable
+private fun LobbyBar(vm: AppViewModel, s: UiState) {
+    Card(Modifier.fillMaxWidth()) {
+        Row(
+            Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+        ) {
+            Text("In the voice lobby", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+            TextButton(onClick = { vm.setGroupCallMuted(!s.callMuted) }) { Text(if (s.callMuted) "Unmute" else "Mute") }
+            TextButton(onClick = { vm.setGroupCallMinimized(false) }) { Text("Show") }
+            TextButton(onClick = { vm.leaveGroupCall() }) { Text("Leave") }
+        }
+    }
+}
+
+private fun gameStatusText(s: UiState, g: win.tinyweb.wire.FoldedGame): String {
+    val meHex = s.identity?.memberHex()
+    fun nameOf(hex: String?): String =
+        hex?.let { h -> s.members.firstOrNull { it.pubkeyHex.equals(h, true) }?.username } ?: "Someone"
+    val winner = g.winnerHex ?: g.decidedWinnerHex
+    return when {
+        g.finished || winner != null ->
+            if (winner == null) "A draw." else "${nameOf(winner)} won."
+        g.gap -> "Waiting for moves to arrive from the box…"
+        g.players.getOrNull(g.seatToMove).equals(meHex, ignoreCase = true) -> "Your move."
+        else -> "Waiting for ${nameOf(g.players.getOrNull(g.seatToMove))}…"
+    }
+}
+
+@Composable
+private fun GameTableRow(vm: AppViewModel, s: UiState, g: win.tinyweb.wire.FoldedGame) {
+    val names = g.players.map { hex ->
+        s.members.firstOrNull { it.pubkeyHex.equals(hex, true) }?.username ?: "Someone"
+    }
+    Card(onClick = { vm.openGame(g.gameIdHex) }, modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(14.dp)) {
+            Text("Checkers — ${names.joinToString(" vs ")}", fontWeight = FontWeight.SemiBold)
+            Text(gameStatusText(s, g), color = MaterialTheme.colorScheme.primary)
+        }
+    }
+}
+
+@Composable
+private fun GameRoomScreen(vm: AppViewModel, s: UiState) {
+    var pickingOpponent by remember { mutableStateOf(false) }
+    Column(
+        Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text("Game Room", style = MaterialTheme.typography.titleLarge)
+            TextButton(onClick = { vm.goHouse() }) { Text("House") }
+        }
+        Text("The table", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+        if (s.games.isEmpty()) {
+            Text("No games yet. Set out the checkers and someone will wander over.")
+        }
+        s.games.forEach { g -> GameTableRow(vm, s, g) }
+        if (pickingOpponent) {
+            Text("Who are you playing?", fontWeight = FontWeight.SemiBold)
+            s.members
+                .filter { !it.pubkeyHex.equals(s.identity?.memberHex(), ignoreCase = true) }
+                .forEach { m ->
+                    Button(onClick = { pickingOpponent = false; vm.setOutCheckers(m) }, modifier = Modifier.fillMaxWidth()) {
+                        Text(m.username)
+                    }
+                }
+            TextButton(onClick = { pickingOpponent = false }) { Text("Cancel") }
+        } else {
+            Button(onClick = { pickingOpponent = true }, modifier = Modifier.fillMaxWidth()) { Text("Set out checkers") }
+        }
+        s.gameError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        Text("Voice lobby", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+        Text(
+            "The lobby is the room's standing call — join it and talk while you play. It never rings anyone.",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        if (s.inGroupCall && s.groupCallMinimized) LobbyBar(vm, s)
+        val bulletin = s.bulletin
+        if (bulletin != null) {
+            GroupCallSection(vm, s, bulletin)
+        } else {
+            Text("The lobby rides on the family bulletin — open the Living Room once and it will be ready here.")
+        }
+    }
+}
+
+@Composable
+private fun CheckersBoard(vm: AppViewModel, s: UiState, g: win.tinyweb.wire.FoldedGame) {
+    val board = g.board ?: return
+    val meHex = s.identity?.memberHex()
+    val mySeat = g.players.indexOfFirst { it.equals(meHex, ignoreCase = true) }
+    val myTurn = !g.finished && mySeat >= 0 && g.seatToMove == mySeat
+    val legal = remember(g.gameIdHex, g.lastSeq, myTurn) {
+        if (myTurn) win.tinyweb.wire.Checkers.legalMoves(board, mySeat) else emptyList()
+    }
+    var path by remember(g.gameIdHex, g.lastSeq) { mutableStateOf<List<Int>>(emptyList()) }
+    val nextSquares = remember(path, legal) {
+        if (path.isEmpty()) legal.map { it.first() }.toSet()
+        else legal.filter { it.size > path.size && it.subList(0, path.size) == path }
+            .map { it[path.size] }.toSet()
+    }
+    fun tap(sq: Int) {
+        if (!myTurn || sq < 0) return
+        if (path.isNotEmpty() && sq == path.first()) { path = emptyList(); return }
+        val candidate = path + sq
+        val completions = legal.filter {
+            it.size >= candidate.size && it.subList(0, candidate.size) == candidate
+        }
+        if (completions.isEmpty()) {
+            if (legal.any { it.first() == sq }) path = listOf(sq)
+            return
+        }
+        path = candidate
+        val isComplete = legal.any { it == path } &&
+            legal.none { it.size > path.size && it.subList(0, path.size) == path }
+        if (isComplete) {
+            vm.makeGameMove(g, path)
+            path = emptyList()
+        }
+    }
+    // My pieces sit at the bottom; spectators see seat 0 at the bottom.
+    val flip = mySeat == 1
+    Column(Modifier.fillMaxWidth().border(2.dp, MaterialTheme.colorScheme.outline)) {
+        for (displayRow in 0..7) {
+            val row = if (flip) 7 - displayRow else displayRow
+            Row(Modifier.fillMaxWidth()) {
+                for (displayCol in 0..7) {
+                    val col = if (flip) 7 - displayCol else displayCol
+                    val sq = win.tinyweb.wire.Checkers.squareAt(row, col)
+                    val inPath = sq >= 0 && path.contains(sq)
+                    val isNext = sq >= 0 && nextSquares.contains(sq)
+                    val bg = when {
+                        inPath -> Color(0xFF8BC34A)
+                        sq >= 0 -> Color(0xFFB58863)
+                        else -> Color(0xFFF0D9B5)
+                    }
+                    Box(
+                        Modifier.weight(1f).aspectRatio(1f).background(bg)
+                            .clickable(enabled = myTurn && sq >= 0) { tap(sq) },
+                        contentAlignment = androidx.compose.ui.Alignment.Center,
+                    ) {
+                        if (isNext && !inPath) {
+                            Box(
+                                Modifier.size(10.dp).background(
+                                    Color(0xFF33691E).copy(alpha = 0.55f), CircleShape,
+                                ),
+                            )
+                        }
+                        if (sq >= 0) {
+                            val piece = board[sq]
+                            if (piece != win.tinyweb.wire.Checkers.EMPTY) {
+                                val seat = win.tinyweb.wire.Checkers.seatOf(piece)
+                                val king = win.tinyweb.wire.Checkers.isKing(piece)
+                                Box(
+                                    Modifier.size(34.dp)
+                                        .background(
+                                            if (seat == 0) Color(0xFF3E2723) else Color(0xFFFFF8E1),
+                                            CircleShape,
+                                        )
+                                        .border(
+                                            2.dp,
+                                            if (seat == 0) Color(0xFF1B100D) else Color(0xFFBCAAA4),
+                                            CircleShape,
+                                        ),
+                                    contentAlignment = androidx.compose.ui.Alignment.Center,
+                                ) {
+                                    if (king) {
+                                        Text(
+                                            "K",
+                                            color = if (seat == 0) Color(0xFFFFD54F) else Color(0xFF8D6E63),
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if (myTurn) {
+        Text(
+            if (path.isEmpty()) "Your move — tap one of your pieces."
+            else "Keep tapping the squares your piece lands on.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
+private fun GameMatchScreen(vm: AppViewModel, s: UiState) {
+    val g = s.games.firstOrNull { it.gameIdHex == s.openGameIdHex }
+    var chatText by remember { mutableStateOf("") }
+    var confirmResign by remember { mutableStateOf(false) }
+    Column(
+        Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text("Checkers", style = MaterialTheme.typography.titleLarge)
+            TextButton(onClick = { vm.backToGameRoom() }) { Text("Game Room") }
+        }
+        if (g == null) {
+            Text("This game is not on the box yet — head back to the Game Room and it will catch up.")
+        } else {
+            val meHex = s.identity?.memberHex()
+            val names = g.players.map { hex ->
+                s.members.firstOrNull { it.pubkeyHex.equals(hex, true) }?.username ?: "Someone"
+            }
+            Text(names.joinToString("  vs  "), fontWeight = FontWeight.SemiBold)
+            Text(gameStatusText(s, g), color = MaterialTheme.colorScheme.primary)
+            CheckersBoard(vm, s, g)
+            val iPlay = g.players.any { it.equals(meHex, ignoreCase = true) }
+            if (iPlay && !g.finished) {
+                if (confirmResign) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = { confirmResign = false; vm.resignGame(g) }) { Text("Yes, resign") }
+                        TextButton(onClick = { confirmResign = false }) { Text("Keep playing") }
+                    }
+                } else {
+                    TextButton(onClick = { confirmResign = true }) { Text("Resign") }
+                }
+            }
+            s.gameError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            Text("Talk at the table", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            if (s.gameChat.isEmpty()) {
+                Text(
+                    "Nothing yet — say good game.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            s.gameChat.forEach { line ->
+                val who = s.members.firstOrNull { it.pubkeyHex.equals(line.memberPubkey, true) }?.username ?: "Someone"
+                val mine = line.memberPubkey.equals(meHex, ignoreCase = true)
+                Text("${if (mine) "You" else who}: ${line.text}")
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    chatText, { chatText = it },
+                    label = { Text("Message") },
+                    modifier = Modifier.weight(1f), singleLine = true,
+                )
+                Button(
+                    onClick = { val t = chatText; chatText = ""; vm.sendGameChat(g.gameIdHex, t) },
+                    enabled = chatText.isNotBlank(),
+                ) { Text("Send") }
+            }
+            Text("Voice lobby", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            if (s.inGroupCall && s.groupCallMinimized) LobbyBar(vm, s)
+            val bulletin = s.bulletin
+            if (bulletin != null) GroupCallSection(vm, s, bulletin)
+        }
     }
 }

@@ -46,6 +46,11 @@ import win.tinyweb.wire.GroupCallNote
 import win.tinyweb.wire.GroupCallRoster
 import win.tinyweb.wire.GroupCalls
 import win.tinyweb.wire.joinCheck
+import win.tinyweb.wire.Checkers
+import win.tinyweb.wire.GameChat
+import win.tinyweb.wire.GameFold
+import win.tinyweb.wire.GameRecord
+import win.tinyweb.wire.Games
 
 data class ReactionBadge(val emoji: String, val count: Int, val mine: Boolean, val actors: List<String>)
 
@@ -56,7 +61,7 @@ data class ChatLine(
     val replyToId: String? = null, val replyPreview: String? = null,
 )
 
-enum class Screen { FIRST_RUN, PENDING, HOUSE, LIVING_ROOM, KITCHEN, BEDROOM, CHAT, SETTINGS, ADD_FAMILY, SCAN_ENTRY, FAMILY_MAP, WATCH_PLAYER, TV_PLAYER }
+enum class Screen { FIRST_RUN, PENDING, HOUSE, LIVING_ROOM, KITCHEN, BEDROOM, CHAT, SETTINGS, ADD_FAMILY, SCAN_ENTRY, FAMILY_MAP, WATCH_PLAYER, TV_PLAYER, GAME_ROOM, GAME_MATCH }
 
 /** A missed call left at the top of that person's bedroom (in memory; nothing about calls is stored). */
 data class MissedCallNote(val memberHex: String, val atSeconds: Long, val isVideo: Boolean)
@@ -151,6 +156,13 @@ data class UiState(
     val groupCallGroupIdHex: String = "",
     val groupCallTiles: List<GroupCallTileUi> = emptyList(),
     val groupCallError: String? = null,
+    // K36 games: the folded table, the open match, its chat, and the
+    // lobby shown without taking over the screen.
+    val games: List<win.tinyweb.wire.FoldedGame> = emptyList(),
+    val openGameIdHex: String = "",
+    val gameChat: List<NodeClient.GameChatRow> = emptyList(),
+    val gameError: String? = null,
+    val groupCallMinimized: Boolean = false,
 ) {
     val identity: Identity? get() = families.getOrNull(activeFamily)?.identity
 }
@@ -757,6 +769,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         startCallPolling()
         loadLocationsInternal()
         refreshMissedNotes()
+        try { refreshGamesInternal() } catch (e: Exception) { /* the table is best-effort on house load */ }
     }
 
     fun enterBedroom(member: NodeUser) {
@@ -1840,7 +1853,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 postGroupCallNote(group.groupIdHex, GroupCalls.KIND_STARTED, callId)
                 myGroupCallGroupHex = group.groupIdHex.lowercase()
                 groupPairEndedPeers.clear()
-                _state.update { it.copy(inGroupCall = true, groupCallGroupIdHex = group.groupIdHex.lowercase(), callSpeakerOn = true) }
+                _state.update { it.copy(inGroupCall = true, groupCallGroupIdHex = group.groupIdHex.lowercase(), callSpeakerOn = true, groupCallMinimized = false) }
                 publishGroupCallUi()
                 reconcileGroupMesh()
             } catch (e: Exception) {
@@ -1872,7 +1885,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 groupCallRelayServers = fetchRelayServers()
                 myGroupCallGroupHex = group.groupIdHex.lowercase()
                 groupPairEndedPeers.clear()
-                _state.update { it.copy(inGroupCall = true, groupCallGroupIdHex = group.groupIdHex.lowercase(), callSpeakerOn = true) }
+                _state.update { it.copy(inGroupCall = true, groupCallGroupIdHex = group.groupIdHex.lowercase(), callSpeakerOn = true, groupCallMinimized = false) }
                 publishGroupCallUi()
                 reconcileGroupMesh()
             } catch (e: Exception) {
@@ -1947,7 +1960,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
         myGroupCallGroupHex = null
         groupPairEndedPeers.clear()
-        _state.update { it.copy(inGroupCall = false, groupCallGroupIdHex = "", groupCallTiles = emptyList(), callMuted = false, callCameraOn = true) }
+        _state.update { it.copy(inGroupCall = false, groupCallGroupIdHex = "", groupCallTiles = emptyList(), callMuted = false, callCameraOn = true, groupCallMinimized = false) }
         publishGroupCallUi()
     }
 
@@ -2175,9 +2188,139 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun clearGroupCallError() = _state.update { it.copy(groupCallError = null) }
 
+    // ---- K36: games — checkers at the table, the lobby alongside ----
+
+    private var gamePollJob: kotlinx.coroutines.Job? = null
+
+    fun openGameRoom() {
+        _state.update { it.copy(screen = Screen.GAME_ROOM, gameError = null) }
+        refreshGames()
+        refreshGroupCallNotes()
+        startGamePolling()
+    }
+
+    fun backToGameRoom() {
+        _state.update { it.copy(screen = Screen.GAME_ROOM) }
+        refreshGames()
+        startGamePolling()
+    }
+
+    fun openGame(gameIdHex: String) {
+        _state.update { it.copy(screen = Screen.GAME_MATCH, openGameIdHex = gameIdHex.lowercase(), gameError = null) }
+        refreshGames()
+        startGamePolling()
+        // Sitting down at the table while in the lobby keeps the call
+        // but hands the screen back to the board.
+        if (_state.value.inGroupCall) setGroupCallMinimized(true)
+    }
+
+    fun setGroupCallMinimized(minimized: Boolean) = _state.update { it.copy(groupCallMinimized = minimized) }
+
+    fun startGamePolling() {
+        if (gamePollJob?.isActive == true) return
+        gamePollJob = viewModelScope.launch {
+            while (true) {
+                kotlinx.coroutines.delay(3000)
+                try { withContext(Dispatchers.IO) { refreshGamesInternal() } } catch (e: Exception) { /* next tick retries */ }
+            }
+        }
+    }
+
+    fun stopGamePolling() { gamePollJob?.cancel(); gamePollJob = null }
+
+    fun refreshGames() {
+        viewModelScope.launch {
+            try { withContext(Dispatchers.IO) { refreshGamesInternal() } }
+            catch (e: Exception) { _state.update { it.copy(gameError = HumanError.forThrowable(e)) } }
+        }
+    }
+
+    private suspend fun refreshGamesInternal() {
+        val id = identity() ?: return; if (!id.enrolled) return
+        val c = client()
+        val folded = GameFold.foldAll(c.games(id))
+        val openId = _state.value.openGameIdHex
+        val chat = if (openId.isNotEmpty()) {
+            try { c.gameChat(id, openId, 0L) } catch (e: Exception) { _state.value.gameChat }
+        } else emptyList()
+        _state.update { it.copy(games = folded, gameChat = chat) }
+        maybePostFinish()
+    }
+
+    /**
+     * When the open game's board has decided a winner but no finish
+     * record exists yet, the winner's phone posts it — one rule, so
+     * the two phones never race to close the game. The room shows
+     * the decided board either way.
+     */
+    private suspend fun maybePostFinish() {
+        val s = _state.value
+        if (s.screen != Screen.GAME_MATCH && s.screen != Screen.GAME_ROOM) return
+        val meHex = identity()?.memberHex() ?: return
+        val g = s.games.firstOrNull { it.gameIdHex == s.openGameIdHex } ?: return
+        if (g.finished || g.gap) return
+        val winner = g.decidedWinnerHex ?: return
+        if (!winner.equals(meHex, ignoreCase = true)) return
+        try { postGameRecord(g, "finish", Hex.decode(winner)) } catch (e: Exception) { /* retried on the next refresh */ }
+    }
+
+    private suspend fun postGameRecord(game: win.tinyweb.wire.FoldedGame, kind: String, payload: ByteArray) {
+        val id = identity() ?: return
+        val record = GameRecord(
+            gameId = Hex.decode(game.gameIdHex),
+            seq = game.lastSeq + 1,
+            kind = kind,
+            payload = payload,
+            createdAt = System.currentTimeMillis() / 1000,
+        )
+        client().submitContent(id, Games.buildRecordEnvelope(id, record))
+    }
+
+    /** Set out a new checkers game: I sit at seat 0 (bottom, first move). */
+    fun setOutCheckers(opponent: NodeUser) = run {
+        val id = identity() ?: return@run
+        val gameId = Crypto.randomBytes(16)
+        val record = GameRecord(
+            gameId = gameId,
+            seq = 0L,
+            kind = "setout",
+            gameKind = "checkers",
+            players = listOf(id.memberPubkey, Hex.decode(opponent.pubkeyHex)),
+            createdAt = System.currentTimeMillis() / 1000,
+        )
+        client().submitContent(id, Games.buildRecordEnvelope(id, record))
+        _state.update { it.copy(openGameIdHex = Hex.encode(gameId), screen = Screen.GAME_MATCH) }
+        startGamePolling()
+        refreshGamesInternal()
+    }
+
+    fun makeGameMove(game: win.tinyweb.wire.FoldedGame, path: List<Int>) = run {
+        postGameRecord(game, "move", Checkers.encodeMove(path))
+        refreshGamesInternal()
+    }
+
+    fun resignGame(game: win.tinyweb.wire.FoldedGame) = run {
+        postGameRecord(game, "resign", ByteArray(0))
+        refreshGamesInternal()
+    }
+
+    fun sendGameChat(gameIdHex: String, text: String) = run {
+        val id = identity() ?: return@run
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return@run
+        val chat = GameChat(
+            gameId = Hex.decode(gameIdHex),
+            chatId = Crypto.randomBytes(16),
+            createdAt = System.currentTimeMillis() / 1000,
+            text = trimmed,
+        )
+        client().submitContent(id, Games.buildChatEnvelope(id, chat))
+        refreshGamesInternal()
+    }
+
     fun openKitchen() { _state.update { it.copy(screen = Screen.KITCHEN) }; loadEvents(); loadLocations() }
     fun openSettings() { _state.update { it.copy(screen = Screen.SETTINGS) }; loadHouse() }
-    fun goHouse() { stopTvPolling(); _state.update { it.copy(screen = Screen.HOUSE, replyTo = null) }; loadHouse() }
+    fun goHouse() { stopTvPolling(); stopGamePolling(); _state.update { it.copy(screen = Screen.HOUSE, replyTo = null) }; loadHouse() }
 
     /**
      * One system-back press, routed by [backActionFor] through the same
@@ -2191,6 +2334,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             BackAction.GoHouse -> goHouse()
             BackAction.OpenLivingRoom -> openLivingRoom()
             BackAction.OpenKitchen -> openKitchen()
+            BackAction.OpenGameRoom -> backToGameRoom()
             BackAction.ClosePlayer -> closePlayer()
             BackAction.CloseTvPlayer -> closeTvPlayer()
             BackAction.CloseScanner -> closeScanner()
