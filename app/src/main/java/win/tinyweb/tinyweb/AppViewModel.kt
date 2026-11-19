@@ -752,7 +752,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun enterBedroom(member: NodeUser) {
-        markEntered(member.pubkeyHex)
+        // K33: entering the room no longer clears the unread badge.
+        // The badge lives on the room's Message button and clears when
+        // the chat itself is opened (openDirectChat marks entered),
+        // matching the iPhone room.
         _state.update { it.copy(bedroomMember = member, screen = Screen.BEDROOM) }
         loadLocations()
     }
