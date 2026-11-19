@@ -310,10 +310,10 @@ class WebRtcCallEngine(
                 Log.i(CALL_LOG_TAG, "audio: local offer created direction=${directionLabel()} iceRestart=$iceRestart hasAudio=${CallFingerprint.sdpHasAudio(local.description)} audioDirection=${CallFingerprint.sdpAudioDirection(local.description).ifEmpty { "unspecified" }} hasVideo=${CallFingerprint.sdpHasVideo(local.description)} opusFecDtx=${local.description.contains("useinbandfec=1") && local.description.contains("usedtx=1")}")
                 pc.setLocalDescription(object : SimpleSdpObserver() {
                     override fun onSetSuccess() { if (!closed) listener.onLocalDescription(local.description, true) }
-                    override fun onSetFailure(error: String?) { if (!closed) listener.onMediaFailure("Could not set up the call: ${error ?: "unknown error"}") }
+                    override fun onSetFailure(error: String?) { if (!closed) Log.e(CALL_LOG_TAG, "call setup failed: $error"); listener.onMediaFailure("Could not set up the call. Try again.") }
                 }, local)
             }
-            override fun onCreateFailure(error: String?) { if (!closed) listener.onMediaFailure("Could not start the call: ${error ?: "unknown error"}") }
+            override fun onCreateFailure(error: String?) { if (!closed) Log.e(CALL_LOG_TAG, "call start failed: $error"); listener.onMediaFailure("Could not start the call. Try again.") }
         }, constraints)
     }
 
@@ -417,13 +417,13 @@ class WebRtcCallEngine(
                         Log.i(CALL_LOG_TAG, "audio: local answer created direction=${directionLabel()} hasAudio=${CallFingerprint.sdpHasAudio(local.description)} audioDirection=${CallFingerprint.sdpAudioDirection(local.description).ifEmpty { "unspecified" }} hasVideo=${CallFingerprint.sdpHasVideo(local.description)} opusFecDtx=${local.description.contains("useinbandfec=1") && local.description.contains("usedtx=1")}")
                         pc.setLocalDescription(object : SimpleSdpObserver() {
                             override fun onSetSuccess() { if (!closed) listener.onLocalDescription(local.description, false) }
-                            override fun onSetFailure(error: String?) { if (!closed) listener.onMediaFailure("Could not set up the answer: ${error ?: "unknown error"}") }
+                            override fun onSetFailure(error: String?) { if (!closed) Log.e(CALL_LOG_TAG, "answer setup failed: $error"); listener.onMediaFailure("Could not set up the answer. Try again.") }
                         }, local)
                     }
-                    override fun onCreateFailure(error: String?) { if (!closed) listener.onMediaFailure("Could not answer the call: ${error ?: "unknown error"}") }
+                    override fun onCreateFailure(error: String?) { if (!closed) Log.e(CALL_LOG_TAG, "call answer failed: $error"); listener.onMediaFailure("Could not answer the call. Try again.") }
                 }, MediaConstraints())
             }
-            override fun onSetFailure(error: String?) { if (!closed) listener.onMediaFailure("Could not accept the other phone's call setup: ${error ?: "unknown error"}") }
+            override fun onSetFailure(error: String?) { if (!closed) Log.e(CALL_LOG_TAG, "remote setup failed: $error"); listener.onMediaFailure("Could not accept the other phone's call setup. Try again.") }
         }, offer)
     }
 

@@ -460,7 +460,7 @@ class PresenceAdvertiser(private val context: Context) {
             startExtendedAdvertising()
         } else {
             machine.onFail()
-            onError?.invoke("Bluetooth could not start advertising (error $errorCode). Try again.")
+            onError?.invoke("Bluetooth could not start advertising. Try again.")
         }
     }
 
@@ -486,7 +486,7 @@ class PresenceAdvertiser(private val context: Context) {
                 Log.e(BLE_LOG_TAG, "advertising start failure (extended fallback): onAdvertisingSetStarted status=$status errorCode=$status")
                 usingExtendedAdvertising = false
                 machine.onFail()
-                onError?.invoke("Bluetooth could not start advertising (error $status). Try again.")
+                onError?.invoke("Bluetooth could not start advertising. Try again.")
             }
         }
         override fun onAdvertisingSetStopped(advertisingSet: AdvertisingSet?) {
@@ -591,7 +591,7 @@ class PresenceScanner(private val context: Context) {
         override fun onScanFailed(errorCode: Int) {
             Log.e(BLE_LOG_TAG, "parent scan failure: onScanFailed errorCode=$errorCode")
             scanning = false
-            onError("Bluetooth scanning could not start (error $errorCode). Try again.")
+            onError("Bluetooth scanning could not start. Try again.")
         }
     }
 

@@ -48,6 +48,15 @@ data class PendingInfo(
 
 data class FetchedEnvelope(val contentType: Int, val timestamp: Long, val envelope: Envelope)
 
+/** An HTTP failure from the family box: status plus raw body, for the log. The screen only ever sees [HumanError]. */
+class NodeHttpException(
+    val operation: String,
+    val statusCode: Int,
+    val responseBody: String,
+) : Exception("$operation failed (HTTP $statusCode)") {
+    val serverError: String? get() = NodeClient.extractJsonString(responseBody, "error")
+}
+
 /**
  * Node HTTP client. Pure JVM (HttpURLConnection) so JVM tests and the
  * live-check harness use exactly the code the app ships.
@@ -92,10 +101,8 @@ class NodeClient(var baseUrl: String, val apiKey: String = "") {
         .replace("\\", "\\\\").replace("\"", "\\\"")
         .replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")
 
-    private fun errorMessage(bytes: ByteArray, code: Int): String {
-        val text = String(bytes, Charsets.UTF_8)
-        return extractJsonString(text, "error") ?: "HTTP $code: ${text.take(200)}"
-    }
+    private fun httpFailure(operation: String, bytes: ByteArray, code: Int): NodeHttpException =
+        NodeHttpException(operation, code, String(bytes, Charsets.UTF_8))
 
     // Minimal JSON parsing: enough for the node's flat response shapes.
     companion object {
@@ -347,7 +354,7 @@ class NodeClient(var baseUrl: String, val apiKey: String = "") {
 
     fun setupStatus(): Pair<Boolean, Int> {
         val (code, bytes) = openConnection("GET", "/setup/status", "", null, null, null)
-        check(code == 200) { "setup/status failed: ${errorMessage(bytes, code)}" }
+        if (!(code == 200)) throw httpFailure("setup/status", bytes, code)
         val text = String(bytes, Charsets.UTF_8)
         return (extractJsonBool(text, "fresh") ?: false) to (extractJsonLong(text, "member_count") ?: 0).toInt()
     }
@@ -369,7 +376,7 @@ class NodeClient(var baseUrl: String, val apiKey: String = "") {
             "POST", "/setup/founder", "", null,
             body.toByteArray(Charsets.UTF_8), "application/json",
         )
-        check(code == 200) { "founder setup failed: ${errorMessage(bytes, code)}" }
+        if (!(code == 200)) throw httpFailure("founder setup", bytes, code)
         return String(bytes, Charsets.UTF_8)
     }
 
@@ -383,17 +390,17 @@ class NodeClient(var baseUrl: String, val apiKey: String = "") {
             "POST", "/enroll/begin", "", null,
             body.toByteArray(Charsets.UTF_8), "application/json",
         )
-        check(code == 200) { "enroll begin failed: ${errorMessage(bytes, code)}" }
+        if (!(code == 200)) throw httpFailure("enroll begin", bytes, code)
         val text = String(bytes, Charsets.UTF_8)
         val pairingCode = extractJsonString(text, "code")
-            ?: throw IllegalStateException("enroll begin returned no code: $text")
+            ?: throw IllegalStateException("The family box sent an incomplete reply. Try again.")
         return BeginResult(pairingCode, extractJsonLong(text, "expires_at") ?: 0L, extractJsonString(text, "status") ?: "pending", Hex.encode(cert.serialize()))
     }
 
     fun enrollStatus(code: String): EnrollStatusResult {
         val q = "code=${URLEncoder.encode(code, "UTF-8")}"
         val (http, bytes) = openConnection("GET", "/enroll/status", q, null, null, null)
-        check(http == 200) { "enroll status failed: ${errorMessage(bytes, http)}" }
+        if (!(http == 200)) throw httpFailure("enroll status", bytes, http)
         val text = String(bytes, Charsets.UTF_8)
         return EnrollStatusResult(
             status = extractJsonString(text, "status") ?: "unknown",
@@ -406,14 +413,14 @@ class NodeClient(var baseUrl: String, val apiKey: String = "") {
     fun enrollPending(approver: Identity, code: String): PendingInfo {
         val q = "code=${URLEncoder.encode(code, "UTF-8")}"
         val (http, bytes) = openConnection("GET", "/enroll/pending", q, approver, null, null)
-        check(http == 200) { "enroll pending failed: ${errorMessage(bytes, http)}" }
+        if (!(http == 200)) throw httpFailure("enroll pending", bytes, http)
         return parsePendingInfo(String(bytes, Charsets.UTF_8))
     }
 
     /** GET /enroll/pending with no code: every pending enrollment, invite_id included when present. */
     fun enrollPendingList(approver: Identity): List<PendingInfo> {
         val (http, bytes) = openConnection("GET", "/enroll/pending", "", approver, null, null)
-        check(http == 200) { "enroll pending list failed: ${errorMessage(bytes, http)}" }
+        if (!(http == 200)) throw httpFailure("enroll pending list", bytes, http)
         return parsePendingList(String(bytes, Charsets.UTF_8))
     }
 
@@ -427,10 +434,10 @@ class NodeClient(var baseUrl: String, val apiKey: String = "") {
             "POST", "/enroll/presence-challenge", "", approver,
             body.toByteArray(Charsets.UTF_8), "application/json",
         )
-        check(http == 200) { "presence challenge failed: ${errorMessage(bytes, http)}" }
+        if (!(http == 200)) throw httpFailure("presence challenge", bytes, http)
         val text = String(bytes, Charsets.UTF_8)
         val nonce = extractJsonString(text, "nonce")
-            ?: throw IllegalStateException("no nonce in challenge response: $text")
+            ?: throw IllegalStateException("The family box sent an incomplete reply. Try again.")
         return nonce to (extractJsonLong(text, "expires_at") ?: 0L)
     }
 
@@ -473,7 +480,7 @@ class NodeClient(var baseUrl: String, val apiKey: String = "") {
             "POST", "/enroll/approve", "", null,
             body.toByteArray(Charsets.UTF_8), "application/json",
         )
-        check(http == 200) { "enroll approve failed: ${errorMessage(bytes, http)}" }
+        if (!(http == 200)) throw httpFailure("enroll approve", bytes, http)
         return String(bytes, Charsets.UTF_8)
     }
 
@@ -525,7 +532,7 @@ class NodeClient(var baseUrl: String, val apiKey: String = "") {
 
     fun users(identity: Identity): List<NodeUser> {
         val (code, bytes) = openConnection("GET", "/users", "", identity, null, null)
-        check(code == 200) { "users failed: ${errorMessage(bytes, code)}" }
+        if (!(code == 200)) throw httpFailure("users", bytes, code)
         val text = String(bytes, Charsets.UTF_8)
         return extractJsonObjects(text, "users").mapNotNull { obj ->
             val pk = extractJsonString(obj, "pubkey") ?: return@mapNotNull null
@@ -535,7 +542,7 @@ class NodeClient(var baseUrl: String, val apiKey: String = "") {
 
     fun groups(identity: Identity): List<NodeGroup> {
         val (code, bytes) = openConnection("GET", "/groups", "", identity, null, null)
-        check(code == 200) { "groups failed: ${errorMessage(bytes, code)}" }
+        if (!(code == 200)) throw httpFailure("groups", bytes, code)
         val text = String(bytes, Charsets.UTF_8)
         return extractJsonObjects(text, "groups").mapNotNull { obj ->
             val id = extractJsonString(obj, "group_id") ?: extractJsonString(obj, "id")
@@ -556,10 +563,10 @@ class NodeClient(var baseUrl: String, val apiKey: String = "") {
             "POST", "/groups", "", identity,
             body.toByteArray(Charsets.UTF_8), "application/json",
         )
-        check(code == 200) { "create group failed: ${errorMessage(bytes, code)}" }
+        if (!(code == 200)) throw httpFailure("create group", bytes, code)
         val text = String(bytes, Charsets.UTF_8)
         val id = extractJsonString(text, "group_id") ?: extractJsonString(text, "id")
-            ?: throw IllegalStateException("create group returned no id: $text")
+            ?: throw IllegalStateException("The family box sent an incomplete reply. Try again.")
         return NodeGroup(id, extractJsonString(text, "name") ?: name, identity.memberHex(), extractJsonStringArray(text, "members"))
     }
 
@@ -567,7 +574,7 @@ class NodeClient(var baseUrl: String, val apiKey: String = "") {
     fun groupShareRecipients(identity: Identity, groupIdHex: String): List<Pair<String, String>> {
         val q = "sender_device=${identity.deviceHex()}"
         val (code, bytes) = openConnection("GET", "/groups/$groupIdHex/share-recipients", q, identity, null, null)
-        check(code == 200) { "share-recipients failed: ${errorMessage(bytes, code)}" }
+        if (!(code == 200)) throw httpFailure("share-recipients", bytes, code)
         val text = String(bytes, Charsets.UTF_8)
         val out = mutableListOf<Pair<String, String>>()
         // Shape: {"recipients":[{"member_pubkey":..,"device_pubkey":..},...]} (fallbacks handled in caller).
@@ -593,7 +600,7 @@ class NodeClient(var baseUrl: String, val apiKey: String = "") {
             "POST", "/content/submit", "", identity,
             envelope.serialize(), "application/octet-stream",
         )
-        check(code == 202 || code == 200) { "content submit failed: ${errorMessage(bytes, code)}" }
+        if (!(code == 202 || code == 200)) throw httpFailure("content submit", bytes, code)
         return String(bytes, Charsets.UTF_8)
     }
 
@@ -616,7 +623,7 @@ class NodeClient(var baseUrl: String, val apiKey: String = "") {
     /** GET /locations: only members currently sharing; absent means not sharing. */
     fun locations(identity: Identity): List<LocationRow> {
         val (code, bytes) = openConnection("GET", "/locations", "", identity, null, null)
-        check(code == 200) { "locations failed: ${errorMessage(bytes, code)}" }
+        if (!(code == 200)) throw httpFailure("locations", bytes, code)
         val text = String(bytes, Charsets.UTF_8)
         return extractJsonObjects(text, "locations").mapNotNull { obj ->
             val pk = extractJsonString(obj, "member_pubkey") ?: return@mapNotNull null
@@ -635,7 +642,7 @@ class NodeClient(var baseUrl: String, val apiKey: String = "") {
     /** GET /watch/items: whole library, ordered by created_at then item_id. */
     fun watchItems(identity: Identity): List<WatchItem> {
         val (code, bytes) = openConnection("GET", "/watch/items", "", identity, null, null)
-        check(code == 200) { "watch items failed: ${errorMessage(bytes, code)}" }
+        if (!(code == 200)) throw httpFailure("watch items", bytes, code)
         val text = String(bytes, Charsets.UTF_8)
         return extractJsonObjects(text, "items").mapNotNull { obj ->
             val id = extractJsonString(obj, "item_id") ?: return@mapNotNull null
@@ -660,7 +667,7 @@ class NodeClient(var baseUrl: String, val apiKey: String = "") {
     /** GET /watch/progress: ONLY the caller's own progress rows. */
     fun watchProgress(identity: Identity): List<WatchProgressRow> {
         val (code, bytes) = openConnection("GET", "/watch/progress", "", identity, null, null)
-        check(code == 200) { "watch progress failed: ${errorMessage(bytes, code)}" }
+        if (!(code == 200)) throw httpFailure("watch progress", bytes, code)
         val text = String(bytes, Charsets.UTF_8)
         return extractJsonObjects(text, "progress").mapNotNull { obj ->
             val id = extractJsonString(obj, "item_id") ?: return@mapNotNull null
@@ -678,10 +685,10 @@ class NodeClient(var baseUrl: String, val apiKey: String = "") {
     fun streamToken(identity: Identity, blobIdHex: String): Pair<String, Long> {
         val body = "{\"blob_id\":\"$blobIdHex\"}"
         val (code, bytes) = openConnection("POST", "/watch/stream-token", "", identity, body.toByteArray(Charsets.UTF_8), "application/json")
-        check(code == 200) { "stream token failed: ${errorMessage(bytes, code)}" }
+        if (!(code == 200)) throw httpFailure("stream token", bytes, code)
         val text = String(bytes, Charsets.UTF_8)
         val token = extractJsonString(text, "stream_token")
-            ?: throw IllegalStateException("stream token returned no token: $text")
+            ?: throw IllegalStateException("The family box sent an incomplete reply. Try again.")
         return token to (extractJsonLong(text, "expires_at") ?: 0L)
     }
 
@@ -716,13 +723,13 @@ class NodeClient(var baseUrl: String, val apiKey: String = "") {
         }
         val code = conn.responseCode
         val resp = try { (if (code in 200..299) conn.inputStream else conn.errorStream)?.readBytes() ?: ByteArray(0) } catch (e: Exception) { ByteArray(0) }
-        check(code in 200..299) { "blob upload failed: ${errorMessage(resp, code)}" }
+        if (!(code in 200..299)) throw httpFailure("blob upload", resp, code)
     }
 
     /** GET /blobs/:id (signed): the raw bytes, e.g. a poster image. */
     fun getBlob(identity: Identity, blobIdHex: String): ByteArray {
         val (code, bytes) = openConnection("GET", "/blobs/$blobIdHex", "", identity, null, null)
-        check(code == 200) { "blob download failed: ${errorMessage(bytes, code)}" }
+        if (!(code == 200)) throw httpFailure("blob download", bytes, code)
         return bytes
     }
 
@@ -747,7 +754,7 @@ class NodeClient(var baseUrl: String, val apiKey: String = "") {
     /** GET /watch/tv: the held TV state, or the documented off shape. */
     fun watchTv(identity: Identity): TvStateRow {
         val (code, bytes) = openConnection("GET", "/watch/tv", "", identity, null, null)
-        check(code == 200) { "watch tv failed: ${errorMessage(bytes, code)}" }
+        if (!(code == 200)) throw httpFailure("watch tv", bytes, code)
         val text = String(bytes, Charsets.UTF_8)
         return TvStateRow(
             itemIdHex = extractJsonString(text, "item_id") ?: "",
@@ -766,7 +773,7 @@ class NodeClient(var baseUrl: String, val apiKey: String = "") {
     /** GET /watch/couch: current-session seats fresh within 120 seconds. */
     fun watchCouch(identity: Identity): List<CouchSeatRow> {
         val (code, bytes) = openConnection("GET", "/watch/couch", "", identity, null, null)
-        check(code == 200) { "watch couch failed: ${errorMessage(bytes, code)}" }
+        if (!(code == 200)) throw httpFailure("watch couch", bytes, code)
         val text = String(bytes, Charsets.UTF_8)
         return extractJsonObjects(text, "seats").mapNotNull { obj ->
             val pk = extractJsonString(obj, "member_pubkey") ?: return@mapNotNull null
@@ -778,7 +785,7 @@ class NodeClient(var baseUrl: String, val apiKey: String = "") {
     fun watchChat(identity: Identity, sessionIdHex: String, since: Long = 0L): List<CouchChatRow> {
         val q = "session=${URLEncoder.encode(sessionIdHex, "UTF-8")}&since=$since"
         val (code, bytes) = openConnection("GET", "/watch/chat", q, identity, null, null)
-        check(code == 200) { "watch chat failed: ${errorMessage(bytes, code)}" }
+        if (!(code == 200)) throw httpFailure("watch chat", bytes, code)
         val text = String(bytes, Charsets.UTF_8)
         return extractJsonObjects(text, "lines").mapNotNull { obj ->
             val id = extractJsonString(obj, "message_id") ?: return@mapNotNull null
@@ -801,7 +808,7 @@ class NodeClient(var baseUrl: String, val apiKey: String = "") {
      */
     fun callSignals(identity: Identity, since: Long = 0L): List<CallSignalRow> {
         val (code, bytes) = openConnection("GET", "/calls/signals", "since=$since", identity, null, null)
-        check(code == 200) { "call signals failed: ${errorMessage(bytes, code)}" }
+        if (!(code == 200)) throw httpFailure("call signals", bytes, code)
         val text = String(bytes, Charsets.UTF_8)
         return extractJsonObjects(text, "signals").mapNotNull { obj ->
             val id = extractJsonString(obj, "call_id") ?: return@mapNotNull null
@@ -824,7 +831,7 @@ class NodeClient(var baseUrl: String, val apiKey: String = "") {
      */
     fun turnCredentials(identity: Identity): TurnCredentials {
         val (code, bytes) = openConnection("GET", "/calls/turn-credentials", "", identity, null, null)
-        check(code == 200) { "turn credentials failed: ${errorMessage(bytes, code)}" }
+        if (!(code == 200)) throw httpFailure("turn credentials", bytes, code)
         return parseTurnCredentials(String(bytes, Charsets.UTF_8))
     }
 
@@ -834,7 +841,7 @@ class NodeClient(var baseUrl: String, val apiKey: String = "") {
             "POST", "/calls/stats", "", identity,
             summary.toJson().toByteArray(Charsets.UTF_8), "application/json",
         )
-        check(code in 200..299) { "call stats failed: ${errorMessage(bytes, code)}" }
+        if (!(code in 200..299)) throw httpFailure("call stats", bytes, code)
     }
 
     // ---- Push (K24): FCM token registration for call wake-ups ----
@@ -845,7 +852,7 @@ class NodeClient(var baseUrl: String, val apiKey: String = "") {
             "POST", "/push/register", "", identity,
             pushRegisterBody(token).toByteArray(Charsets.UTF_8), "application/json",
         )
-        check(code in 200..299) { "push register failed: ${errorMessage(bytes, code)}" }
+        if (!(code in 200..299)) throw httpFailure("push register", bytes, code)
     }
 
     /** POST /push/unregister (signed): the box stops waking this device. */
@@ -854,13 +861,13 @@ class NodeClient(var baseUrl: String, val apiKey: String = "") {
             "POST", "/push/unregister", "", identity,
             pushUnregisterBody().toByteArray(Charsets.UTF_8), "application/json",
         )
-        check(code in 200..299) { "push unregister failed: ${errorMessage(bytes, code)}" }
+        if (!(code in 200..299)) throw httpFailure("push unregister", bytes, code)
     }
 
     fun contentRecent(identity: Identity, forHex: String, contentType: Int, limit: Int = 100): List<FetchedEnvelope> {
         val q = "for=$forHex&content_type=$contentType&limit=$limit"
         val (code, bytes) = openConnection("GET", "/content/recent", q, identity, null, null)
-        check(code == 200) { "content recent failed: ${errorMessage(bytes, code)}" }
+        if (!(code == 200)) throw httpFailure("content recent", bytes, code)
         val text = String(bytes, Charsets.UTF_8)
         return extractJsonObjects(text, "envelopes").map { obj ->
             val envHex = extractJsonString(obj, "envelope") ?: ""
@@ -879,13 +886,13 @@ class NodeClient(var baseUrl: String, val apiKey: String = "") {
             "POST", "/messages/submit", "", identity,
             message.serialize(), "application/x-protobuf",
         )
-        check(code == 202 || code == 200) { "message submit failed: ${errorMessage(bytes, code)}" }
+        if (!(code == 202 || code == 200)) throw httpFailure("message submit", bytes, code)
     }
 
     fun conversation(identity: Identity, userHex: String, withHex: String): List<TinyMessage> {
         val q = "user=$userHex&with=$withHex"
         val (code, bytes) = openConnection("GET", "/messages/conversation", q, identity, null, null)
-        check(code == 200) { "conversation failed: ${errorMessage(bytes, code)}" }
+        if (!(code == 200)) throw httpFailure("conversation", bytes, code)
         return TinyMessage.parseList(bytes)
     }
 
@@ -898,7 +905,7 @@ class NodeClient(var baseUrl: String, val apiKey: String = "") {
         var q = "context=${URLEncoder.encode(context, "UTF-8")}"
         if (targetId != null) q += "&target_id=${URLEncoder.encode(targetId, "UTF-8")}"
         val (code, bytes) = openConnection("GET", "/reactions", q, identity, null, null)
-        check(code == 200) { "reactions failed: ${errorMessage(bytes, code)}" }
+        if (!(code == 200)) throw httpFailure("reactions", bytes, code)
         val text = String(bytes, Charsets.UTF_8)
         return extractJsonObjects(text, "reactions").map { obj ->
             ReactionRow(
@@ -911,7 +918,7 @@ class NodeClient(var baseUrl: String, val apiKey: String = "") {
 
     fun events(identity: Identity): List<EventRow> {
         val (code, bytes) = openConnection("GET", "/events", "from=0&to=4102444800", identity, null, null)
-        check(code == 200) { "events failed: ${errorMessage(bytes, code)}" }
+        if (!(code == 200)) throw httpFailure("events", bytes, code)
         val text = String(bytes, Charsets.UTF_8)
         return extractJsonObjects(text, "events").map { obj ->
             EventRow(
@@ -943,7 +950,7 @@ class NodeClient(var baseUrl: String, val apiKey: String = "") {
     fun recentMessages(identity: Identity, userHex: String, limit: Int = 50): List<TinyMessage> {
         val q = "user=$userHex&limit=$limit"
         val (code, bytes) = openConnection("GET", "/messages/recent", q, identity, null, null)
-        check(code == 200) { "recent messages failed: ${errorMessage(bytes, code)}" }
+        if (!(code == 200)) throw httpFailure("recent messages", bytes, code)
         return TinyMessage.parseList(bytes)
     }
 }

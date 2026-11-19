@@ -136,7 +136,7 @@ fun TinyWebApp(vm: AppViewModel = viewModel()) {
             Text("TinyWeb", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
             if (s.identity?.enrolled == true && s.screen != Screen.SETTINGS) TextButton(onClick = { vm.openSettings() }) { Text("Settings") }
         }
-        s.error?.let { Text("Error: $it", color = MaterialTheme.colorScheme.error) }
+        s.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         s.notice?.let { Text(it, color = MaterialTheme.colorScheme.primary) }
         s.configRefusal?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         if (s.configWarning && s.identity?.enrolled == true) Text("Could not load household config — showing all sections.", color = MaterialTheme.colorScheme.error)

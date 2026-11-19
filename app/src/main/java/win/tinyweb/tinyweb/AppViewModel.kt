@@ -16,6 +16,7 @@ import win.tinyweb.wire.GroupSessions
 import win.tinyweb.wire.Hex
 import win.tinyweb.wire.Identity
 import win.tinyweb.wire.NodeClient
+import win.tinyweb.wire.HumanError
 import win.tinyweb.wire.NodeGroup
 import win.tinyweb.wire.NodeUser
 import win.tinyweb.wire.PayloadV2
@@ -193,7 +194,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(busy = true, error = null) }
         viewModelScope.launch {
             try { withContext(Dispatchers.IO) { block() } }
-            catch (e: Exception) { _state.update { it.copy(error = e.message ?: e.toString()) } }
+            catch (e: Exception) { android.util.Log.e("TinyWeb", "action failed: ${HumanError.detail(e)}", e); _state.update { it.copy(error = HumanError.forThrowable(e)) } }
             finally { _state.update { it.copy(busy = false) } }
         }
     }
@@ -524,21 +525,21 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 android.util.Log.i(BLE_LOG_TAG, "join flow: approve succeeded address=$address name=${nearby.displayName}")
             } catch (e: Exception) {
                 // Stale challenge: fetch a fresh one automatically, once.
-                val msg = e.message ?: ""
-                android.util.Log.e(BLE_LOG_TAG, "join flow: approve attempt 1 failed address=$address error=$msg", e)
+                val msg = HumanError.serverText(e)
+                android.util.Log.e(BLE_LOG_TAG, "join flow: approve attempt 1 failed address=$address error=${HumanError.detail(e)}", e)
                 if (PresenceFailure.isStaleChallenge(msg)) {
                     android.util.Log.i(BLE_LOG_TAG, "join flow: approve failure was a stale challenge, fetching a fresh challenge and retrying once address=$address")
                     try {
                         withContext(Dispatchers.IO) { presenceApproveAttempt(approver, nearby) }
                         android.util.Log.i(BLE_LOG_TAG, "join flow: approve retry (fresh challenge) succeeded address=$address name=${nearby.displayName}")
                     } catch (e2: Exception) {
-                        val plain = PresenceFailure.message(e2.message ?: "") ?: e2.message ?: "That did not work. Try again."
-                        android.util.Log.e(BLE_LOG_TAG, "join flow: approve retry failed address=$address error=$plain rawError=${e2.message}", e2)
+                        val plain = HumanError.forThrowable(e2)
+                        android.util.Log.e(BLE_LOG_TAG, "join flow: approve retry failed address=$address error=$plain detail=${HumanError.detail(e2)}", e2)
                         _state.update { it.copy(nearbyJoiners = it.nearbyJoiners.withApprovalError(address, plain)) }
                     }
                 } else {
-                    val plain = PresenceFailure.message(msg) ?: msg.ifBlank { "That did not work. Try again." }
-                    android.util.Log.e(BLE_LOG_TAG, "join flow: approve failed (not retrying) address=$address error=$plain rawError=$msg")
+                    val plain = HumanError.forThrowable(e)
+                    android.util.Log.e(BLE_LOG_TAG, "join flow: approve failed (not retrying) address=$address error=$plain detail=${HumanError.detail(e)}")
                     _state.update { it.copy(nearbyJoiners = it.nearbyJoiners.withApprovalError(address, plain)) }
                 }
             } finally {
@@ -792,7 +793,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 }
             } catch (e: Exception) {
                 // Library-load failures may warn (progress-save failures stay quiet).
-                _state.update { it.copy(watchWarning = "Could not load the video library: ${e.message ?: "the family box did not answer"}") }
+                android.util.Log.e("TinyWebWatch", "watch: library load failed: ${HumanError.detail(e)}", e); _state.update { it.copy(watchWarning = HumanError.forThrowable(e)) }
             }
         }
     }
@@ -809,7 +810,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 val (token, _) = withContext(Dispatchers.IO) { client().streamToken(id, item.mediaBlobHex) }
                 _state.update { it.copy(playerUrl = client().blobStreamUrl(item.mediaBlobHex, token)) }
             } catch (e: Exception) {
-                _state.update { it.copy(watchWarning = "Could not start playback: ${e.message ?: "the family box did not answer"}", screen = Screen.LIVING_ROOM, playerItem = null) }
+                android.util.Log.e("TinyWebWatch", "watch: playback start failed: ${HumanError.detail(e)}", e); _state.update { it.copy(watchWarning = HumanError.forThrowable(e), screen = Screen.LIVING_ROOM, playerItem = null) }
             }
         }
     }
@@ -892,7 +893,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun stopTvPolling() { tvPollJob?.cancel(); tvPollJob = null }
 
-    fun loadTv() { viewModelScope.launch { try { withContext(Dispatchers.IO) { loadTvInternal() } } catch (e: Exception) { _state.update { it.copy(tvRefusal = "Could not load the TV: ${e.message ?: "the family box did not answer"}") } } } }
+    fun loadTv() { viewModelScope.launch { try { withContext(Dispatchers.IO) { loadTvInternal() } } catch (e: Exception) { android.util.Log.e("TinyWebTV", "tv: load failed: ${HumanError.detail(e)}", e); _state.update { it.copy(tvRefusal = HumanError.forThrowable(e)) } } } }
 
     private suspend fun loadTvInternal() {
         val id = identity() ?: return; if (!id.enrolled) return
@@ -983,19 +984,22 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private suspend fun publishTvEnvelope(id: Identity, envelope: win.tinyweb.wire.Envelope): Boolean {
         val (code, body) = client().submitContentRaw(id, envelope)
         if (code == 202 || code == 200) { _state.update { it.copy(tvRefusal = null) }; return true }
-        val reason = NodeClient.extractJsonString(body, "error") ?: "the family box refused that (HTTP $code)"
-        _state.update { it.copy(tvRefusal = plainTvRefusal(reason)) }
+        android.util.Log.w("TinyWebTV", "tv: publish refused: ${HumanError.detail(code, body)}")
+        _state.update { it.copy(tvRefusal = plainTvRefusal(code, body)) }
         return false
     }
 
-    private fun plainTvRefusal(serverError: String): String = when {
-        serverError.contains("remote holder", ignoreCase = true) ->
-            "Only the person holding the remote (or a parent) can control the TV right now. Ask for the remote below."
-        serverError.contains("stale", ignoreCase = true) ->
-            "That change arrived too late — the TV has already moved on. We have refreshed what is on; try again."
-        serverError.contains("not enrolled", ignoreCase = true) || serverError.contains("not registered", ignoreCase = true) ->
-            "That person's phone is not part of this family box, so the remote cannot go to them."
-        else -> "The family box refused that: $serverError"
+    private fun plainTvRefusal(code: Int, body: String): String {
+        val reason = HumanError.safeServerReason(body) ?: ""
+        return when {
+            reason.contains("remote holder", ignoreCase = true) ->
+                "Only the person holding the remote (or a parent) can control the TV right now. Ask for the remote below."
+            reason.contains("stale", ignoreCase = true) ->
+                "That change arrived too late — the TV has already moved on. We have refreshed what is on; try again."
+            reason.contains("not enrolled", ignoreCase = true) || reason.contains("not registered", ignoreCase = true) ->
+                "That person's phone is not part of this family box, so the remote cannot go to them."
+            else -> HumanError.forHttp(code, body)
+        }
     }
 
     fun turnOnTv(item: win.tinyweb.wire.WatchItem) {
@@ -1160,7 +1164,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 val (token, _) = withContext(Dispatchers.IO) { client().streamToken(id, item.mediaBlobHex) }
                 _state.update { it.copy(tvPlayerUrl = client().blobStreamUrl(item.mediaBlobHex, token)) }
             } catch (e: Exception) {
-                _state.update { it.copy(tvRefusal = "Could not join the TV: ${e.message ?: "the family box did not answer"}", screen = Screen.LIVING_ROOM, tvPlayerItem = null) }
+                android.util.Log.e("TinyWebTV", "tv: join failed: ${HumanError.detail(e)}", e); _state.update { it.copy(tvRefusal = HumanError.forThrowable(e), screen = Screen.LIVING_ROOM, tvPlayerItem = null) }
             }
         }
     }
@@ -1200,7 +1204,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         }
                     } catch (e: Exception) {
                         android.util.Log.w(CALL_LOG_TAG, "signal $kind failed: ${e.message}")
-                        if (kind == Calls.KIND_INVITE) _state.update { it.copy(callError = "That call could not be sent: ${e.message ?: "the family box did not answer"}") }
+                        if (kind == Calls.KIND_INVITE) _state.update { it.copy(callError = HumanError.forThrowable(e)) }
                     }
                 }
             }
@@ -1437,7 +1441,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 _state.update { it.copy(callSpeakerOn = video) }
                 engine.createOffer()
             } catch (e: Exception) {
-                _state.update { it.copy(callError = "That call could not start: ${e.message ?: "something went wrong"}") }
+                android.util.Log.e(CALL_LOG_TAG, "call start failed: ${HumanError.detail(e)}", e); _state.update { it.copy(callError = HumanError.forThrowable(e)) }
                 closeCallEngine()
             }
         }
@@ -1468,7 +1472,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 _state.update { it.copy(callSpeakerOn = snapshot.isVideo) }
                 engine.setRemoteOfferAndAnswer(snapshot.remoteSdp)
             } catch (e: Exception) {
-                _state.update { it.copy(callError = "That call could not be answered: ${e.message ?: "something went wrong"}") }
+                android.util.Log.e(CALL_LOG_TAG, "call answer failed: ${HumanError.detail(e)}", e); _state.update { it.copy(callError = HumanError.forThrowable(e)) }
                 closeCallEngine()
             }
         }
@@ -1745,7 +1749,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 publishGroupCallUi()
                 reconcileGroupMesh()
             } catch (e: Exception) {
-                _state.update { it.copy(groupCallError = "That group call could not start: ${e.message ?: "the family box did not answer"}") }
+                android.util.Log.e(CALL_LOG_TAG, "group call start failed: ${HumanError.detail(e)}", e); _state.update { it.copy(groupCallError = HumanError.forThrowable(e)) }
             }
         }
     }
@@ -1777,7 +1781,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 publishGroupCallUi()
                 reconcileGroupMesh()
             } catch (e: Exception) {
-                _state.update { it.copy(groupCallError = "You could not join that group call: ${e.message ?: "the family box did not answer"}") }
+                android.util.Log.e(CALL_LOG_TAG, "group call join failed: ${HumanError.detail(e)}", e); _state.update { it.copy(groupCallError = HumanError.forThrowable(e)) }
             }
         }
     }
@@ -2256,8 +2260,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 _state.update { it.copy(enabledApps = apps, configRefusal = null, notice = "Household sections updated.") }
             } else if (!configRefusalShown) {
                 configRefusalShown = true
-                val msg = NodeClient.extractJsonString(body, "error") ?: "The node refused that change (HTTP $code)."
-                _state.update { it.copy(configRefusal = msg) }
+                android.util.Log.w("TinyWeb", "settings: household config refused: ${HumanError.detail(code, body)}")
+                _state.update { it.copy(configRefusal = HumanError.forHttp(code, body)) }
             }
         }
     }
