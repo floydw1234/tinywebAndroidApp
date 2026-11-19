@@ -2296,6 +2296,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      *  The deal comes from the game id, the same on both phones. */
     fun setOutDominoes(opponent: NodeUser) = setOut("dominoes", opponent)
 
+    /** Set out a new backgammon game: I sit at seat 0 and take
+     *  the first turn. The dice come from the game id, the same
+     *  on both phones. */
+    fun setOutBackgammon(opponent: NodeUser) = setOut("backgammon", opponent)
+
     private fun setOut(gameKind: String, opponent: NodeUser) = run {
         val id = identity() ?: return@run
         val gameId = Crypto.randomBytes(16)
@@ -2330,6 +2335,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun makeDominoMove(game: win.tinyweb.wire.FoldedGame, move: win.tinyweb.wire.Dominoes.Move) = run {
         postGameRecord(game, "move", win.tinyweb.wire.Dominoes.encodeMove(move))
+        refreshGamesInternal()
+    }
+
+    fun makeBackgammonMove(game: win.tinyweb.wire.FoldedGame, move: win.tinyweb.wire.Backgammon.Move) = run {
+        postGameRecord(game, "move", win.tinyweb.wire.Backgammon.encodeMove(move))
+        refreshGamesInternal()
+    }
+
+    fun endBackgammonTurn(game: win.tinyweb.wire.FoldedGame) = run {
+        postGameRecord(game, "move", win.tinyweb.wire.Backgammon.encodeEndTurn())
         refreshGamesInternal()
     }
 

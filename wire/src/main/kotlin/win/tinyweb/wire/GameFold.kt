@@ -25,6 +25,7 @@ data class FoldedGame(
     val decidedDraw: Boolean = false,
     val lastMoveActorHex: String? = null,
     val domino: DominoState? = null,
+    val backgammon: BackgammonState? = null,
 )
 
 object GameFold {
@@ -40,6 +41,8 @@ object GameFold {
             else -> null
         }
         var chess: ChessState? = if (setout.gameKind == "chess") ChessState.initial() else null
+        var backgammon: BackgammonState? =
+            if (setout.gameKind == "backgammon") Backgammon.initialState(Hex.decode(gameIdHex)) else null
         var domino: DominoState? = null
         if (setout.gameKind == "dominoes") {
             val deal = Dominoes.deal(Hex.decode(gameIdHex))
@@ -82,7 +85,29 @@ object GameFold {
                     } else {
                         val b = board
                         val d = domino
-                        if (b != null && players.size == 2) {
+                        val bg = backgammon
+                        if (bg != null && players.size == 2) {
+                            val actorSeat = players.indexOfFirst { it.equals(rec.actorMemberPubkey, ignoreCase = true) }
+                            val payloadBytes = Hex.decode(rec.payload)
+                            if (actorSeat == seatToMove && Backgammon.winner(bg) == null) {
+                                if (Backgammon.isEndTurn(payloadBytes)) {
+                                    val next = Backgammon.endTurn(bg)
+                                    if (next != null) {
+                                        backgammon = next
+                                        seatToMove = next.seatToMove
+                                        lastMoveActorHex = rec.actorMemberPubkey
+                                    }
+                                } else {
+                                    val mv = Backgammon.decodeMove(payloadBytes)
+                                    val next = if (mv != null) Backgammon.apply(bg, mv) else null
+                                    if (next != null) {
+                                        backgammon = next
+                                        seatToMove = next.seatToMove
+                                        lastMoveActorHex = rec.actorMemberPubkey
+                                    }
+                                }
+                            }
+                        } else if (b != null && players.size == 2) {
                             val actorSeat = players.indexOfFirst { it.equals(rec.actorMemberPubkey, ignoreCase = true) }
                             if (actorSeat == seatToMove) {
                                 if (setout.gameKind == "connectfour") {
@@ -165,6 +190,11 @@ object GameFold {
                 } else if (d.isBlockedDraw) {
                     decidedDraw = true
                 }
+            } else if (backgammon != null) {
+                val w = Backgammon.winner(backgammon!!)
+                if (w != null) {
+                    decided = players[w]
+                }
             }
         }
         return FoldedGame(
@@ -182,6 +212,7 @@ object GameFold {
             decidedDraw = decidedDraw,
             lastMoveActorHex = lastMoveActorHex,
             domino = domino,
+            backgammon = backgammon,
         )
     }
 
