@@ -2244,7 +2244,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             try { c.gameChat(id, openId, 0L) } catch (e: Exception) { _state.value.gameChat }
         } else emptyList()
         _state.update { it.copy(games = folded, gameChat = chat) }
-        maybePostFinish()
+        val openGame = folded.firstOrNull { it.gameIdHex == openId }
+        var acted = false
+        if (openGame != null && openGame.gameKind == "battleship") {
+            acted = maybeBattleshipDuties(openGame)
+        }
+        if (!acted) maybePostFinish()
     }
 
     /**
@@ -2356,6 +2361,94 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         postGameRecord(game, "move", payload)
         refreshGamesInternal()
     }
+
+    // ---- Battleship local fleets and automatic answers ----
+
+    private fun battleshipPrefs() =
+        getApplication<Application>().getSharedPreferences("battleship", android.content.Context.MODE_PRIVATE)
+
+    /** The fleet and salt live only on this phone, under the
+     *  game id, until the end-of-game reveal. */
+    fun battleshipLocalFleet(gameIdHex: String): Pair<ByteArray, List<win.tinyweb.wire.Battleship.Ship>>? {
+        val prefs = battleshipPrefs()
+        val saltHex = prefs.getString("salt.$gameIdHex", null) ?: return null
+        val fleetHex = prefs.getString("fleet.$gameIdHex", null) ?: return null
+        val fleet = win.tinyweb.wire.Battleship.decodeFleet(Hex.decode(fleetHex)) ?: return null
+        return Hex.decode(saltHex) to fleet
+    }
+
+    fun saveBattleshipLocal(
+        gameIdHex: String,
+        salt: ByteArray,
+        fleet: List<win.tinyweb.wire.Battleship.Ship>,
+    ) {
+        battleshipPrefs().edit()
+            .putString("salt.$gameIdHex", Hex.encode(salt))
+            .putString("fleet.$gameIdHex", Hex.encode(win.tinyweb.wire.Battleship.fleetBytes(fleet)))
+            .apply()
+    }
+
+    /** Commit the drafted fleet: store it locally, then post
+     *  the commitment hash as a game action. */
+    fun commitBattleship(
+        game: win.tinyweb.wire.FoldedGame,
+        salt: ByteArray,
+        fleet: List<win.tinyweb.wire.Battleship.Ship>,
+    ) = run {
+        val id = identity() ?: return@run
+        saveBattleshipLocal(game.gameIdHex, salt, fleet)
+        val hash = win.tinyweb.wire.Battleship.commitment(
+            Hex.decode(game.gameIdHex), id.memberPubkey, salt, fleet,
+        )
+        postGameRecord(game, "move", win.tinyweb.wire.Battleship.encodeCommit(hash))
+        refreshGamesInternal()
+    }
+
+    fun shootBattleship(game: win.tinyweb.wire.FoldedGame, cell: Int) = run {
+        postGameRecord(game, "move", win.tinyweb.wire.Battleship.encodeShot(cell))
+        refreshGamesInternal()
+    }
+
+    /**
+     * When a shot is waiting on me, my phone answers it
+     * truthfully from the local fleet — by construction it
+     * cannot lie, and the reveal would catch it if it did.
+     * When the game is decided, my phone reveals its fleet
+     * so the answers can be checked. Returns true when it
+     * posted a record — the caller then leaves the finish
+     * record for the next refresh, so two posts never spend
+     * the same seq.
+     */
+    private suspend fun maybeBattleshipDuties(game: win.tinyweb.wire.FoldedGame): Boolean {
+        val bs = game.battleship ?: return false
+        val meHex = identity()?.memberHex() ?: return false
+        val mySeat = game.players.indexOfFirst { it.equals(meHex, ignoreCase = true) }
+        if (mySeat < 0) return false
+        val local = battleshipLocalFleet(game.gameIdHex) ?: return false
+        val pending = bs.pendingShot
+        if (pending != null && pending.first != mySeat) {
+            val priorHits = bs.shotsBy[pending.first]
+                .filter { (it.result ?: 0) > 0 }
+                .map { it.cell }
+                .toSet()
+            val truth = win.tinyweb.wire.Battleship.trueResult(local.second, pending.second.cell, priorHits)
+            postGameRecord(
+                game, "move",
+                win.tinyweb.wire.Battleship.encodeAnswer(pending.second.cell, truth.first, truth.second),
+            )
+            return true
+        }
+        val decided = game.finished || game.decidedWinnerHex != null
+        if (decided && bs.commits[mySeat] != null && bs.reveals[mySeat] == null) {
+            postGameRecord(
+                game, "move",
+                win.tinyweb.wire.Battleship.encodeReveal(local.first, local.second),
+            )
+            return true
+        }
+        return false
+    }
+
 
     fun resignGame(game: win.tinyweb.wire.FoldedGame) = run {
         postGameRecord(game, "resign", ByteArray(0))
