@@ -157,6 +157,127 @@ fun TinyWebApp(vm: AppViewModel = viewModel()) {
         }
     }
     if (s.call.phase != CallPhase.IDLE) CallOverlay(vm, s)
+    if (s.inGroupCall) GroupCallOverlay(vm, s)
+    }
+}
+
+@Composable
+private fun GroupCallSection(vm: AppViewModel, s: UiState, group: win.tinyweb.wire.NodeGroup) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var pendingAction by remember { mutableStateOf<String?>(null) }
+    val launcher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        val action = pendingAction; pendingAction = null
+        if (action != null && results.values.all { it }) {
+            if (action == "join") vm.joinGroupCall(group) else vm.startGroupCall(group)
+        }
+    }
+    fun request(action: String) {
+        val needed = arrayOf(android.Manifest.permission.RECORD_AUDIO, android.Manifest.permission.CAMERA)
+        val missing = needed.filter {
+            androidx.core.content.ContextCompat.checkSelfPermission(context, it) != android.content.pm.PackageManager.PERMISSION_GRANTED
+        }
+        if (missing.isEmpty()) {
+            if (action == "join") vm.joinGroupCall(group) else vm.startGroupCall(group)
+        } else { pendingAction = action; launcher.launch(missing.toTypedArray()) }
+    }
+    val live = s.groupCallLiveByGroup[group.groupIdHex.lowercase()]
+    val summary = s.groupCallSummaries[group.groupIdHex.lowercase()]
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (s.inGroupCall && s.groupCallGroupIdHex.equals(group.groupIdHex, ignoreCase = true)) {
+            Text("You're in the group call", fontWeight = FontWeight.SemiBold)
+        } else if (live != null) {
+            // Group calls do not ring phones: the room shows this instead.
+            Text("Group call going on — Join", fontWeight = FontWeight.SemiBold)
+            Text("${live.participantHexes.size} ${if (live.participantHexes.size == 1) "person" else "people"} in the call", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (live.isFull) {
+                Text(win.tinyweb.wire.GroupCalls.FULL_MESSAGE, color = MaterialTheme.colorScheme.error)
+            } else {
+                Button(onClick = { request("join") }, modifier = Modifier.fillMaxWidth()) { Text("Join") }
+            }
+        } else {
+            Button(onClick = { request("start") }, modifier = Modifier.fillMaxWidth()) { Text("Start group call") }
+        }
+        summary?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        s.groupCallError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+    }
+}
+
+@Composable
+private fun GroupCallOverlay(vm: AppViewModel, s: UiState) {
+    val live = s.groupCallLiveByGroup[s.groupCallGroupIdHex.lowercase()]
+    val meHex = s.identity?.memberHex()?.lowercase()
+    val iAmStarter = live != null && meHex != null && live.starterHex.equals(meHex, ignoreCase = true)
+    Surface(Modifier.fillMaxSize(), color = PlayerBackground, contentColor = PlayerOnBackground) {
+        Column(Modifier.fillMaxSize().padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("Group call", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+            Text("Video call — nothing is recorded.", style = MaterialTheme.typography.bodySmall, color = PlayerOnBackground.copy(alpha = 0.7f))
+            // Simple grid of video tiles with names (two per row).
+            Column(Modifier.weight(1f).verticalScroll(androidx.compose.foundation.rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                s.groupCallTiles.chunked(2).forEach { rowTiles ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        rowTiles.forEach { tile ->
+                            Card(modifier = Modifier.weight(1f).aspectRatio(3f / 4f)) {
+                                Box(Modifier.fillMaxSize()) {
+                                    val egl = vm.groupCallEglContext()
+                                    if (egl != null && tile.isMe) {
+                                        androidx.compose.ui.viewinterop.AndroidView(
+                                            factory = { ctx ->
+                                                org.webrtc.SurfaceViewRenderer(ctx).apply {
+                                                    init(egl, null); setMirror(true); setEnableHardwareScaler(true)
+                                                    vm.bindGroupCallLocalRenderer(this)
+                                                }
+                                            },
+                                            onRelease = { renderer -> vm.bindGroupCallLocalRenderer(null); try { renderer.release() } catch (e: Exception) { } },
+                                            modifier = Modifier.fillMaxSize(),
+                                        )
+                                    } else if (egl != null) {
+                                        androidx.compose.ui.viewinterop.AndroidView(
+                                            factory = { ctx ->
+                                                org.webrtc.SurfaceViewRenderer(ctx).apply {
+                                                    init(egl, null); setEnableHardwareScaler(true)
+                                                    vm.bindGroupCallRemoteRenderer(tile.memberHex, this)
+                                                }
+                                            },
+                                            onRelease = { renderer -> vm.bindGroupCallRemoteRenderer(tile.memberHex, null); try { renderer.release() } catch (e: Exception) { } },
+                                            modifier = Modifier.fillMaxSize(),
+                                        )
+                                    }
+                                    Column(Modifier.align(androidx.compose.ui.Alignment.BottomStart).padding(8.dp)) {
+                                        Text(tile.name, fontWeight = FontWeight.SemiBold)
+                                        Text(
+                                            when {
+                                                tile.reconnecting -> "Reconnecting…"
+                                                tile.phase == "IN_CALL" -> "On a call"
+                                                tile.isMe -> "You"
+                                                else -> "Connecting…"
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        if (rowTiles.size == 1) Spacer(Modifier.weight(1f))
+                    }
+                }
+                if (s.groupCallTiles.size <= 1) Text("Waiting for others to join…", color = PlayerOnBackground.copy(alpha = 0.7f))
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(onClick = { vm.setGroupCallMuted(!s.callMuted) }, modifier = Modifier.weight(1f)) {
+                    Text(if (s.callMuted) "Unmute" else "Mute")
+                }
+                TextButton(onClick = { vm.setGroupCallCameraOn(!s.callCameraOn) }, modifier = Modifier.weight(1f)) {
+                    Text(if (s.callCameraOn) "Camera off" else "Camera on")
+                }
+            }
+            Button(
+                onClick = { vm.leaveGroupCall() },
+                modifier = Modifier.fillMaxWidth(),
+                colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+            ) { Text(if (iAmStarter) "End call for everyone" else "Leave") }
+        }
     }
 }
 
@@ -781,11 +902,14 @@ private fun LivingRoomScreen(vm: AppViewModel, s: UiState) {
             Card(onClick = { vm.openGroupChat(b) }, modifier = Modifier.fillMaxWidth()) { Column(Modifier.padding(14.dp)) {
                 Text("📋 Family bulletin — ${b.name}", fontWeight = FontWeight.SemiBold); Text("Everyone in the family")
             } }
+            GroupCallSection(vm, s, b)
         } ?: Text("No bulletin yet — it is created once a second member joins.")
         Text("Groups", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
         s.groups.filter { it.groupIdHex != s.bulletin?.groupIdHex }.forEach { g ->
             Card(onClick = { vm.openGroupChat(g) }, modifier = Modifier.fillMaxWidth()) { Column(Modifier.padding(14.dp)) {
                 Text(g.name, fontWeight = FontWeight.SemiBold); Text("${g.membersHex.size} members")
+                s.groupCallLiveByGroup[g.groupIdHex.lowercase()]?.let { Text("Group call going on — Join", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold) }
+                s.groupCallSummaries[g.groupIdHex.lowercase()]?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
             } }
         }
         if (s.groups.isEmpty()) Text("No group conversations yet.")
@@ -1142,6 +1266,7 @@ private fun ChatScreen(vm: AppViewModel, s: UiState) {
                 TextButton(onClick = { requestChatCall(true) }, modifier = Modifier.weight(1f)) { Text("🎥 Video call") }
             }
         }
+        s.chatGroup?.let { g -> GroupCallSection(vm, s, g) }
         Text("Oldest at top · drag left to ${if (showTimes) "hide" else "show"} times · long-press a message for reactions/reply", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Box(Modifier.weight(1f).fillMaxWidth().pointerInput(Unit) {
             detectHorizontalDragGestures { change, drag ->

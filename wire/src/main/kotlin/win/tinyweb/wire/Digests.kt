@@ -251,6 +251,14 @@ object Digests {
         )
     }
 
+    /** TWGCALL: SHA256("TWGCALL\0" || group || call || lp(kind) || actorMember || actorDevice || created u64le || count u32le || duration u64le). Signature excluded. */
+    fun groupCallDigest(n: GroupCallNote): ByteArray = Crypto.sha256(
+        "TWGCALL\u0000".toByteArray(Charsets.UTF_8),
+        n.groupId, n.groupCallId, lp(n.kind),
+        n.actorMemberPubkey, n.actorDevicePubkey,
+        u64le(n.createdAt), u32le(n.participantCount.toInt()), u64le(n.durationSeconds),
+    )
+
     /** TWEVENT: SHA256("TWEVENT\0" || eventId || lp(title) || lp(notes) || lp(location) || start i64le || end i64le || lp(tz) || allDay byte || lp(rrule) || createdBy || actorMember || actorDevice || created u64le || updated u64le || deleted byte). */
     fun calendarEventDigest(e: CalendarEvent): ByteArray = Crypto.sha256(
         "TWEVENT\u0000".toByteArray(Charsets.UTF_8),

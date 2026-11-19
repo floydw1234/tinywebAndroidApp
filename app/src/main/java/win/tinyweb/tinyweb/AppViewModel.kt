@@ -39,6 +39,12 @@ import win.tinyweb.wire.Calls
 import win.tinyweb.wire.TurnCredentialsCache
 import win.tinyweb.wire.TurnCredentialsFetch
 import win.tinyweb.wire.TurnIceServer
+import win.tinyweb.wire.GroupCallJoinCheck
+import win.tinyweb.wire.GroupCallMesh
+import win.tinyweb.wire.GroupCallNote
+import win.tinyweb.wire.GroupCallRoster
+import win.tinyweb.wire.GroupCalls
+import win.tinyweb.wire.joinCheck
 
 data class ReactionBadge(val emoji: String, val count: Int, val mine: Boolean, val actors: List<String>)
 
@@ -53,6 +59,18 @@ enum class Screen { FIRST_RUN, PENDING, HOUSE, LIVING_ROOM, KITCHEN, BEDROOM, CH
 
 /** A missed call left at the top of that person's bedroom (in memory; nothing about calls is stored). */
 data class MissedCallNote(val memberHex: String, val atSeconds: Long, val isVideo: Boolean)
+
+/** K30: a live group call in one group conversation, for the room banner. */
+data class GroupCallLiveUi(
+    val groupIdHex: String, val groupCallIdHex: String,
+    val participantHexes: List<String>, val starterHex: String, val isFull: Boolean,
+)
+
+/** K30: one video tile in the group-call grid. */
+data class GroupCallTileUi(
+    val memberHex: String, val name: String, val isMe: Boolean,
+    val phase: String, val reconnecting: Boolean,
+)
 
 data class NearbyJoinerUi(
     val address: String, val code: String? = null, val displayName: String,
@@ -118,6 +136,13 @@ data class UiState(
     // K29: small quality label + winning path while in a call.
     val callQualityLabel: String = "",
     val callPath: String = "",
+    // K30 group calls: live banner per group, ended summary per group, in-call grid.
+    val groupCallLiveByGroup: Map<String, GroupCallLiveUi> = emptyMap(),
+    val groupCallSummaries: Map<String, String> = emptyMap(),
+    val inGroupCall: Boolean = false,
+    val groupCallGroupIdHex: String = "",
+    val groupCallTiles: List<GroupCallTileUi> = emptyList(),
+    val groupCallError: String? = null,
 ) {
     val identity: Identity? get() = families.getOrNull(activeFamily)?.identity
 }
@@ -1493,10 +1518,20 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     if (machine != null) {
                         val now = System.currentTimeMillis() / 1000
                         for (row in rows) {
-                            machine.onSignalRow(row, now)
+                            // Group pair signals go to their pair machine only:
+                            // they must never ring (or be missed-noted) as 1:1 calls.
+                            if (!routeGroupSignalRow(row, now)) machine.onSignalRow(row, now)
                             if (row.createdAt > callSince) callSince = row.createdAt
                         }
                         machine.tick(now)
+                        groupPairs.values.forEach { pair -> try { pair.machine.tick(now) } catch (e: Exception) { } }
+                    }
+                    try { refreshGroupCallNotesSuspending() } catch (e: Exception) { }
+                    val myGroup = myGroupCallGroupHex
+                    if (_state.value.inGroupCall && myGroup != null) {
+                        val roster = groupRosters[myGroup.lowercase()]
+                        if (roster != null && (roster.ended || !roster.isLive)) teardownGroupCallLocal()
+                        else if (roster != null) reconcileGroupMesh()
                     }
                 } catch (e: Exception) { /* next tick retries; calls are best-effort while open */ }
                 kotlinx.coroutines.delay(2000)
@@ -1546,6 +1581,481 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    // ---- K30: group calls (mesh v1) ----
+
+    private val groupRosters = mutableMapOf<String, GroupCallRoster>()
+    private val groupCallNotesSeen = mutableSetOf<String>()
+    private var myGroupCallGroupHex: String? = null
+    private val groupPairs = mutableMapOf<String, GroupPair>()
+    private val groupPairPeerByCallId = mutableMapOf<String, String>()
+    private val groupPairIds = mutableSetOf<String>()
+    private val groupPairEndedPeers = mutableSetOf<String>()
+    private var groupCallRelayServers: List<TurnIceServer> = emptyList()
+
+    private class GroupPair(
+        val peerMemberHex: String,
+        var peerDeviceHex: String,
+        val machine: CallStateMachine,
+        var engine: WebRtcCallEngine? = null,
+        val pendingCandidates: MutableList<String> = mutableListOf(),
+    )
+
+    private fun rosterFor(groupIdHex: String): GroupCallRoster =
+        groupRosters.getOrPut(groupIdHex.lowercase()) { GroupCallRoster(groupIdHex.lowercase()) }
+
+    /** Live group call for [group] (for the room banner), or null. */
+    fun groupCallLiveFor(group: NodeGroup): GroupCallLiveUi? =
+        _state.value.groupCallLiveByGroup[group.groupIdHex.lowercase()]
+
+    private fun publishGroupCallUi() {
+        val live = mutableMapOf<String, GroupCallLiveUi>()
+        val summaries = mutableMapOf<String, String>()
+        for ((groupHex, roster) in groupRosters) {
+            if (roster.isLive) {
+                live[groupHex] = GroupCallLiveUi(
+                    groupHex, roster.groupCallIdHex, roster.participants.toList(), roster.starterMemberHex,
+                    roster.participants.size >= GroupCalls.MAX_PARTICIPANTS,
+                )
+            }
+            roster.summaryLine()?.let { summaries[groupHex] = it }
+        }
+        _state.update { it.copy(groupCallLiveByGroup = live, groupCallSummaries = summaries) }
+        updateGroupCallTiles()
+    }
+
+    private fun updateGroupCallTiles() {
+        val meHex = identity()?.memberHex()?.lowercase()
+        if (!_state.value.inGroupCall || meHex == null) {
+            if (_state.value.groupCallTiles.isNotEmpty()) _state.update { it.copy(groupCallTiles = emptyList()) }
+            return
+        }
+        val roster = myGroupCallGroupHex?.let { groupRosters[it.lowercase()] }
+        val names = _state.value.members.associate { it.pubkeyHex.lowercase() to it.username }
+        val tiles = mutableListOf(GroupCallTileUi(meHex, "You", true, CallPhase.IN_CALL.name, false))
+        val others = (roster?.participants ?: emptySet()).filter { it != meHex }.sorted()
+        for (peer in others) {
+            val pair = groupPairs[peer]
+            tiles.add(
+                GroupCallTileUi(
+                    peer, names[peer] ?: "Family member", false,
+                    pair?.machine?.snapshot?.phase?.name ?: "CONNECTING",
+                    pair?.machine?.snapshot?.reconnecting ?: false,
+                ),
+            )
+        }
+        _state.update { it.copy(groupCallTiles = tiles) }
+    }
+
+    private suspend fun postGroupCallNote(groupIdHex: String, kind: String, groupCallId: ByteArray, participantCount: Long = 0, durationSeconds: Long = 0): GroupCallNote? {
+        val id = identity() ?: return null
+        val now = System.currentTimeMillis() / 1000
+        val envelope = GroupCalls.buildNoteEnvelope(
+            id,
+            GroupCallNote(Hex.decode(groupIdHex), groupCallId, kind, createdAt = now, participantCount = participantCount, durationSeconds = durationSeconds),
+        )
+        val record = GroupCallNote.parse(envelope.payloadCiphertext)
+        withContext(Dispatchers.IO) { client().submitContent(id, envelope) }
+        groupCallNotesSeen.add(noteKey(record))
+        rosterFor(groupIdHex).apply(record)
+        publishGroupCallUi()
+        return record
+    }
+
+    private fun noteKey(note: GroupCallNote): String =
+        "${Hex.encode(note.groupCallId)}|${note.kind}|${Hex.encode(note.actorMemberPubkey)}|${note.createdAt}"
+
+    /** Fetch and replay group-call notes for every known group; drives banners, summaries and the mesh. */
+    fun refreshGroupCallNotes() {
+        val id = identity() ?: return
+        if (!id.enrolled) return
+        viewModelScope.launch {
+            try {
+                val fetched = withContext(Dispatchers.IO) {
+                    client().contentRecent(id, id.deviceHex(), win.tinyweb.wire.ContentTypes.GROUP_CALL_NOTE, 200)
+                }
+                var changed = false
+                val fresh = mutableListOf<GroupCallNote>()
+                for (row in fetched) {
+                    val note = try { GroupCallNote.parse(row.envelope.payloadCiphertext) } catch (e: Exception) { continue }
+                    if (!GroupCalls.verifyNote(note)) continue
+                    if (!groupCallNotesSeen.add(noteKey(note))) continue
+                    fresh.add(note)
+                    changed = true
+                }
+                if (fresh.isNotEmpty()) {
+                    val byGroup = fresh.groupBy { Hex.encode(it.groupId).lowercase() }
+                    for ((groupHex, notes) in byGroup) {
+                        val roster = rosterFor(groupHex)
+                        GroupCalls.sortNotes(notes).forEach { roster.apply(it) }
+                    }
+                }
+                if (changed) publishGroupCallUi()
+                // The starter ending the call (or the last leave) ends it for me too.
+                val myGroup = myGroupCallGroupHex
+                if (_state.value.inGroupCall && myGroup != null) {
+                    val roster = groupRosters[myGroup.lowercase()]
+                    if (roster != null && (roster.ended || !roster.isLive)) {
+                        teardownGroupCallLocal()
+                    } else if (roster != null) {
+                        reconcileGroupMesh()
+                    }
+                }
+            } catch (e: Exception) { /* next poll retries; banners are best-effort while open */ }
+        }
+    }
+
+    /** Start a group call in [group]: posts the started note (the roster anchor), then waits in the grid. */
+    fun startGroupCall(group: NodeGroup) {
+        val id = identity() ?: return
+        if (_state.value.inGroupCall) { _state.update { it.copy(groupCallError = "You are already in a group call.") }; return }
+        if (callMachine?.snapshot?.phase != null && callMachine?.snapshot?.phase != CallPhase.IDLE) {
+            _state.update { it.copy(groupCallError = "Finish your current call before starting a group call.") }; return
+        }
+        val roster = rosterFor(group.groupIdHex)
+        if (roster.isLive) { joinGroupCall(group); return }
+        _state.update { it.copy(groupCallError = null) }
+        viewModelScope.launch {
+            try {
+                groupCallRelayServers = fetchRelayServers()
+                val callId = GroupCalls.newGroupCallId()
+                postGroupCallNote(group.groupIdHex, GroupCalls.KIND_STARTED, callId)
+                myGroupCallGroupHex = group.groupIdHex.lowercase()
+                groupPairEndedPeers.clear()
+                _state.update { it.copy(inGroupCall = true, groupCallGroupIdHex = group.groupIdHex.lowercase(), callSpeakerOn = true) }
+                publishGroupCallUi()
+                reconcileGroupMesh()
+            } catch (e: Exception) {
+                _state.update { it.copy(groupCallError = "That group call could not start: ${e.message ?: "the family box did not answer"}") }
+            }
+        }
+    }
+
+    /** Join the live group call in [group]; at the 6-person cap this explains plainly instead. */
+    fun joinGroupCall(group: NodeGroup) {
+        val id = identity() ?: return
+        if (_state.value.inGroupCall) return
+        if (callMachine?.snapshot?.phase != null && callMachine?.snapshot?.phase != CallPhase.IDLE) {
+            _state.update { it.copy(groupCallError = "Finish your current call before joining a group call.") }; return
+        }
+        _state.update { it.copy(groupCallError = null) }
+        viewModelScope.launch {
+            try {
+                try { refreshGroupCallNotesSuspending() } catch (e: Exception) { }
+                val roster = rosterFor(group.groupIdHex)
+                when (roster.joinCheck(id.memberHex())) {
+                    GroupCallJoinCheck.FULL -> { _state.update { it.copy(groupCallError = GroupCalls.FULL_MESSAGE) }; return@launch }
+                    GroupCallJoinCheck.ENDED -> { _state.update { it.copy(groupCallError = "That group call has ended.") }; return@launch }
+                    GroupCallJoinCheck.NOT_LIVE -> { _state.update { it.copy(groupCallError = "That group call is no longer going on.") }; return@launch }
+                    GroupCallJoinCheck.JOINABLE ->
+                        postGroupCallNote(group.groupIdHex, GroupCalls.KIND_JOINED, Hex.decode(roster.groupCallIdHex))
+                    GroupCallJoinCheck.ALREADY_IN -> Unit
+                }
+                groupCallRelayServers = fetchRelayServers()
+                myGroupCallGroupHex = group.groupIdHex.lowercase()
+                groupPairEndedPeers.clear()
+                _state.update { it.copy(inGroupCall = true, groupCallGroupIdHex = group.groupIdHex.lowercase(), callSpeakerOn = true) }
+                publishGroupCallUi()
+                reconcileGroupMesh()
+            } catch (e: Exception) {
+                _state.update { it.copy(groupCallError = "You could not join that group call: ${e.message ?: "the family box did not answer"}") }
+            }
+        }
+    }
+
+    private suspend fun refreshGroupCallNotesSuspending() {
+        val id = identity() ?: return
+        val fetched = withContext(Dispatchers.IO) {
+            client().contentRecent(id, id.deviceHex(), win.tinyweb.wire.ContentTypes.GROUP_CALL_NOTE, 200)
+        }
+        val fresh = mutableListOf<GroupCallNote>()
+        for (row in fetched) {
+            val note = try { GroupCallNote.parse(row.envelope.payloadCiphertext) } catch (e: Exception) { continue }
+            if (!GroupCalls.verifyNote(note)) continue
+            if (!groupCallNotesSeen.add(noteKey(note))) continue
+            fresh.add(note)
+        }
+        for ((groupHex, notes) in fresh.groupBy { Hex.encode(it.groupId).lowercase() }) {
+            val roster = rosterFor(groupHex)
+            GroupCalls.sortNotes(notes).forEach { roster.apply(it) }
+        }
+        if (fresh.isNotEmpty()) publishGroupCallUi()
+    }
+
+    /**
+     * Leave the group call. The starter leaving ends the call for
+     * everyone (posts `ended`); anyone else posts `left`, and the last
+     * person out also posts `ended` so the room keeps the summary.
+     */
+    fun leaveGroupCall() {
+        val groupHex: String? = myGroupCallGroupHex
+        if (groupHex == null) {
+            teardownGroupCallLocal()
+            return
+        }
+        val roster = groupRosters[groupHex]
+        val meHex = identity()?.memberHex()?.lowercase()
+        viewModelScope.launch {
+            try {
+                if (roster != null && meHex != null && roster.groupCallIdHex.isNotEmpty()) {
+                    val callId = Hex.decode(roster.groupCallIdHex)
+                    val now = System.currentTimeMillis() / 1000
+                    val duration = roster.endedNoteDuration(now)
+                    when {
+                        roster.starterMemberHex == meHex ->
+                            postGroupCallNote(groupHex, GroupCalls.KIND_ENDED, callId, roster.peakParticipants.toLong(), duration)
+                        roster.participants.size <= 1 -> {
+                            postGroupCallNote(groupHex, GroupCalls.KIND_LEFT, callId)
+                            postGroupCallNote(groupHex, GroupCalls.KIND_ENDED, callId, roster.peakParticipants.toLong(), duration)
+                        }
+                        else -> postGroupCallNote(groupHex, GroupCalls.KIND_LEFT, callId)
+                    }
+                }
+            } catch (e: Exception) {
+                android.util.Log.w(CALL_LOG_TAG, "group call leave note failed: ${e.message}")
+            } finally {
+                teardownGroupCallLocal()
+            }
+        }
+    }
+
+    private fun teardownGroupCallLocal() {
+        val pairs = groupPairs.values.toList()
+        groupPairs.clear()
+        groupPairPeerByCallId.clear()
+        for (pair in pairs) {
+            try { pair.machine.endCall() } catch (e: Exception) { }
+            try { pair.engine?.close() } catch (e: Exception) { }
+        }
+        myGroupCallGroupHex = null
+        groupPairEndedPeers.clear()
+        _state.update { it.copy(inGroupCall = false, groupCallGroupIdHex = "", groupCallTiles = emptyList(), callMuted = false, callCameraOn = true) }
+        publishGroupCallUi()
+    }
+
+    /** Connect/disconnect pair machines so my pairs match the roster: joining connects to everyone in the call. */
+    private fun reconcileGroupMesh() {
+        val me = identity() ?: return
+        if (!_state.value.inGroupCall) return
+        val groupHex = myGroupCallGroupHex ?: return
+        val roster = groupRosters[groupHex] ?: return
+        if (!roster.isLive || !roster.participants.contains(me.memberHex().lowercase())) return
+        val desired = GroupCallMesh.desiredPairs(me.memberHex(), roster.groupCallIdHex, roster.participants)
+            .filter { it.peerMemberHex !in groupPairEndedPeers }
+        // Every desired pair id is a known group pair: never let it ring the 1:1 machine.
+        for (plan in desired) groupPairIds.add(plan.pairCallIdHex.lowercase())
+        val diff = GroupCallMesh.diff(desired, groupPairs.keys)
+        for (peerHex in diff.toDisconnect) disconnectGroupPair(peerHex)
+        for (plan in diff.toConnect) connectGroupPair(groupHex, plan)
+        updateGroupCallTiles()
+    }
+
+    private fun disconnectGroupPair(peerHex: String) {
+        val pair = groupPairs.remove(peerHex.lowercase()) ?: return
+        groupPairPeerByCallId.entries.removeAll { it.value == peerHex.lowercase() }
+        try { pair.machine.endCall() } catch (e: Exception) { }
+        try { pair.engine?.close() } catch (e: Exception) { }
+        updateGroupCallTiles()
+    }
+
+    private fun connectGroupPair(groupHex: String, plan: GroupCallMesh.PairPlan) {
+        val me = identity() ?: return
+        if (groupPairs.containsKey(plan.peerMemberHex)) return
+        val machine = CallStateMachine(me.memberPubkey, me.devicePubkey, object : CallStateMachine.Listener {
+            override fun sendSignal(kind: String, callId: ByteArray, toMember: ByteArray, toDevice: ByteArray, mediaFingerprint: String, payload: String) {
+                val actor = identity() ?: return
+                val now = System.currentTimeMillis() / 1000
+                viewModelScope.launch {
+                    try {
+                        withContext(Dispatchers.IO) {
+                            client().submitContent(actor, Calls.buildCallSignalEnvelope(actor, CallSignal(
+                                callId = callId, kind = kind,
+                                toMemberPubkey = toMember, toDevicePubkey = toDevice,
+                                mediaFingerprint = mediaFingerprint, payload = payload, createdAt = now,
+                            )))
+                        }
+                    } catch (e: Exception) {
+                        android.util.Log.w(CALL_LOG_TAG, "group signal $kind failed: ${e.message}")
+                    }
+                }
+            }
+            override fun onIncomingCall(snapshot: CallSnapshot) {
+                // Group calls never ring: a pair invite while I am in the
+                // group call is answered straight away.
+                val pair = groupPairs[plan.peerMemberHex] ?: return
+                answerGroupPair(pair, snapshot.remoteSdp)
+            }
+            override fun onRemoteAnswer(sdp: String) {
+                val pair = groupPairs[plan.peerMemberHex] ?: return
+                try { pair.engine?.setRemoteAnswer(sdp) } catch (e: Exception) { }
+                flushGroupPairCandidates(pair)
+            }
+            override fun onRemoteCandidate(payloadJson: String) {
+                val pair = groupPairs[plan.peerMemberHex] ?: return
+                val engine = pair.engine
+                if (engine == null) synchronized(pair.pendingCandidates) { pair.pendingCandidates.add(payloadJson) }
+                else try { engine.addRemoteCandidate(payloadJson) } catch (e: Exception) { }
+            }
+            override fun onMissedCall(peerMemberHex: String, callIdHex: String, isVideo: Boolean) {
+                // No missed-call notes for group calls: the room summary is the record.
+            }
+            override fun onCallEnded(reason: String) {
+                val pair = groupPairs.remove(plan.peerMemberHex) ?: return
+                groupPairEndedPeers.add(plan.peerMemberHex)
+                groupPairPeerByCallId.entries.removeAll { it.value == plan.peerMemberHex }
+                try { pair.engine?.close() } catch (e: Exception) { }
+                updateGroupCallTiles()
+            }
+            override fun onRequestRestart() {
+                val pair = groupPairs[plan.peerMemberHex] ?: return
+                try { pair.engine?.createRestartOffer() } catch (e: Exception) { }
+            }
+            override fun onRemoteRestart(sdp: String) {
+                val pair = groupPairs[plan.peerMemberHex] ?: return
+                try { pair.engine?.setRemoteOfferAndAnswer(sdp) } catch (e: Exception) { }
+            }
+            override fun onSnapshot(snapshot: CallSnapshot) { updateGroupCallTiles() }
+        }, logger = { msg -> android.util.Log.i(CALL_LOG_TAG, msg) })
+        val pair = GroupPair(plan.peerMemberHex, "", machine)
+        groupPairs[plan.peerMemberHex] = pair
+        groupPairPeerByCallId[plan.pairCallIdHex.lowercase()] = plan.peerMemberHex
+        updateGroupCallTiles()
+        viewModelScope.launch {
+            try {
+                val deviceHex = withContext(Dispatchers.IO) {
+                    client().groupShareRecipients(me, groupHex)
+                        .firstOrNull { it.first.equals(plan.peerMemberHex, ignoreCase = true) }?.second
+                }
+                if (deviceHex == null) {
+                    android.util.Log.w(CALL_LOG_TAG, "group call: no phone found for a participant; pair not started")
+                    return@launch
+                }
+                pair.peerDeviceHex = deviceHex
+                if (plan.iInitiate) {
+                    val engine = newGroupPairEngine(pair) { sdp, isOffer ->
+                        if (!isOffer) return@newGroupPairEngine
+                        val fp = CallFingerprint.extractFromSdp(sdp) ?: ""
+                        if (fp.isEmpty()) return@newGroupPairEngine
+                        if (pair.machine.snapshot.phase == CallPhase.IDLE) {
+                            pair.machine.startOutgoing(Hex.decode(plan.pairCallIdHex), Hex.decode(plan.peerMemberHex), Hex.decode(deviceHex), true, sdp, fp, System.currentTimeMillis() / 1000)
+                        } else {
+                            pair.machine.sendRestartOffer(sdp, fp, System.currentTimeMillis() / 1000)
+                        }
+                    }
+                    pair.engine = engine
+                    withContext(Dispatchers.Main) { engine.start(true, answering = false, iceServers = groupCallRelayServers) }
+                    applyGroupCallToggles(pair)
+                    engine.createOffer()
+                }
+                // Non-initiators wait for the pair invite and auto-answer it.
+            } catch (e: Exception) {
+                android.util.Log.w(CALL_LOG_TAG, "group call pair connect failed: ${e.message}")
+            }
+        }
+    }
+
+    private fun answerGroupPair(pair: GroupPair, remoteSdp: String) {
+        if (pair.engine != null || remoteSdp.isEmpty()) return
+        viewModelScope.launch {
+            try {
+                val engine = newGroupPairEngine(pair) { sdp, isOffer ->
+                    if (isOffer) return@newGroupPairEngine
+                    val fp = CallFingerprint.extractFromSdp(sdp) ?: ""
+                    if (fp.isEmpty()) return@newGroupPairEngine
+                    if (pair.machine.snapshot.phase == CallPhase.INCOMING) {
+                        pair.machine.acceptIncoming(sdp, fp, System.currentTimeMillis() / 1000)
+                    } else {
+                        pair.machine.sendRestartAnswer(sdp, fp, System.currentTimeMillis() / 1000)
+                    }
+                    flushGroupPairCandidates(pair)
+                }
+                pair.engine = engine
+                withContext(Dispatchers.Main) { engine.start(true, answering = true, iceServers = groupCallRelayServers) }
+                applyGroupCallToggles(pair)
+                engine.setRemoteOfferAndAnswer(remoteSdp)
+            } catch (e: Exception) {
+                android.util.Log.w(CALL_LOG_TAG, "group call pair answer failed: ${e.message}")
+            }
+        }
+    }
+
+    private fun newGroupPairEngine(pair: GroupPair, onLocal: (sdp: String, isOffer: Boolean) -> Unit): WebRtcCallEngine {
+        try { pair.engine?.close() } catch (e: Exception) { }
+        val engine = WebRtcCallEngine(getApplication(), object : WebRtcCallEngine.Listener {
+            override fun onLocalDescription(sdp: String, isOffer: Boolean) = onLocal(sdp, isOffer)
+            override fun onLocalCandidate(payloadJson: String) { pair.machine.onLocalCandidate(payloadJson) }
+            override fun onMediaConnected() { pair.machine.onMediaConnected(System.currentTimeMillis() / 1000) }
+            override fun onMediaDisconnected() { pair.machine.onMediaDisconnected(System.currentTimeMillis() / 1000) }
+            override fun onMediaFailed() { pair.machine.onMediaFailed(System.currentTimeMillis() / 1000) }
+            override fun onMediaFailure(message: String) {
+                android.util.Log.w(CALL_LOG_TAG, "group call media failure: $message")
+                try { pair.machine.endCall() } catch (e: Exception) { }
+            }
+        })
+        pair.engine = engine
+        return engine
+    }
+
+    private fun flushGroupPairCandidates(pair: GroupPair) {
+        val engine = pair.engine ?: return
+        val queued = synchronized(pair.pendingCandidates) { pair.pendingCandidates.toList().also { pair.pendingCandidates.clear() } }
+        queued.forEach { try { engine.addRemoteCandidate(it) } catch (e: Exception) { } }
+    }
+
+    private fun applyGroupCallToggles(pair: GroupPair) {
+        try { pair.engine?.setMuted(_state.value.callMuted) } catch (e: Exception) { }
+        try { pair.engine?.setCameraOn(_state.value.callCameraOn) } catch (e: Exception) { }
+    }
+
+    /** Route one polled signal row to a group pair. True when it was a group-call signal. */
+    private fun routeGroupSignalRow(row: win.tinyweb.wire.CallSignalRow, nowSeconds: Long): Boolean {
+        val callHex = row.callIdHex.lowercase()
+        val peerHex = groupPairPeerByCallId[callHex]
+        if (peerHex != null) {
+            groupPairs[peerHex]?.machine?.onSignalRow(row, nowSeconds)
+            return true
+        }
+        if (callHex !in groupPairIds) return false
+        // First signal for a pair not yet built (for example the initiator's
+        // invite landed before my roster poll): build the pair, then feed it.
+        if (!_state.value.inGroupCall) return true
+        val groupHex = myGroupCallGroupHex ?: return true
+        val roster = groupRosters[groupHex] ?: return true
+        val meHex = identity()?.memberHex() ?: return true
+        val plan = GroupCallMesh.desiredPairs(meHex, roster.groupCallIdHex, roster.participants)
+            .firstOrNull { it.pairCallIdHex.equals(callHex, ignoreCase = true) } ?: return true
+        connectGroupPair(groupHex, plan)
+        groupPairs[plan.peerMemberHex]?.let { pair ->
+            if (pair.peerDeviceHex.isEmpty()) pair.peerDeviceHex = row.fromDeviceHex
+            pair.machine.onSignalRow(row, nowSeconds)
+        }
+        return true
+    }
+
+    /** Mute for the group call: flips my audio track on every pair; remote audio is never degraded. */
+    fun setGroupCallMuted(muted: Boolean) {
+        _state.update { it.copy(callMuted = muted) }
+        groupPairs.values.forEach { try { it.engine?.setMuted(muted) } catch (e: Exception) { } }
+    }
+
+    fun setGroupCallCameraOn(on: Boolean) {
+        _state.update { it.copy(callCameraOn = on) }
+        groupPairs.values.forEach { try { it.engine?.setCameraOn(on) } catch (e: Exception) { } }
+    }
+
+    fun bindGroupCallRemoteRenderer(memberHex: String, renderer: org.webrtc.SurfaceViewRenderer?) {
+        try { groupPairs[memberHex.lowercase()]?.engine?.setRemoteRenderer(renderer) } catch (e: Exception) { }
+    }
+
+    fun bindGroupCallLocalRenderer(renderer: org.webrtc.SurfaceViewRenderer?) {
+        // One local preview, bound to the first pair engine that has local video.
+        try { groupPairs.values.firstOrNull()?.engine?.setLocalRenderer(renderer) } catch (e: Exception) { }
+    }
+
+    fun groupCallEglContext(): org.webrtc.EglBase.Context? =
+        groupPairs.values.firstOrNull { it.engine != null }?.engine?.eglContext
+
+    fun clearGroupCallError() = _state.update { it.copy(groupCallError = null) }
+
     fun openKitchen() { _state.update { it.copy(screen = Screen.KITCHEN) }; loadEvents(); loadLocations() }
     fun openSettings() { _state.update { it.copy(screen = Screen.SETTINGS) }; loadHouse() }
     fun goHouse() { stopTvPolling(); _state.update { it.copy(screen = Screen.HOUSE, replyTo = null) }; loadHouse() }
@@ -1588,6 +2098,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         markEntered(group.groupIdHex)
         _state.update { it.copy(chatGroup = group, chatPartner = null, chatTitle = group.name, chatContext = ThreadIds.groupContext(group.groupIdHex), screen = Screen.CHAT, replyTo = null) }
         loadChat()
+        refreshGroupCallNotes()
     }
 
     fun setReply(line: ChatLine?) = _state.update { it.copy(replyTo = line) }
@@ -1705,6 +2216,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun switchFamily(index: Int) {
         if (index == _state.value.activeFamily) return
+        teardownGroupCallLocal(); groupRosters.clear(); groupCallNotesSeen.clear(); groupPairIds.clear()
         groupSessions = null; configRefusalShown = false
         val fams = _state.value.families; val id = fams.getOrNull(index)?.identity
         stopJoinerPresence(); stopPolling(); stopTvPolling(); cancelTvAutoOff(); stopCallPolling()
@@ -1730,5 +2242,5 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun resetAll() { PushRegistrar.unregister(getApplication(), _state.value.families); ActiveCallRegistry.clear(); stopPolling(); stopCallPolling(); cancelTvAutoOff(); callMachine = null; closeCallEngine(); stopJoinerPresence(); stopParentPresence(); unregisterWhileListener(); try { LocationService.sync(getApplication()) } catch (e: Exception) { }; knownPending.clear(); sightings = emptyList(); store.clear(); try { getApplication<Application>().stopService(android.content.Intent(getApplication(), LocationService::class.java)) } catch (e: Exception) { }; groupSessions = null; _state.update { UiState(nodeUrl = it.nodeUrl) } }
+    fun resetAll() { PushRegistrar.unregister(getApplication(), _state.value.families); ActiveCallRegistry.clear(); stopPolling(); stopCallPolling(); teardownGroupCallLocal(); groupRosters.clear(); groupCallNotesSeen.clear(); groupPairIds.clear(); cancelTvAutoOff(); callMachine = null; closeCallEngine(); stopJoinerPresence(); stopParentPresence(); unregisterWhileListener(); try { LocationService.sync(getApplication()) } catch (e: Exception) { }; knownPending.clear(); sightings = emptyList(); store.clear(); try { getApplication<Application>().stopService(android.content.Intent(getApplication(), LocationService::class.java)) } catch (e: Exception) { }; groupSessions = null; _state.update { UiState(nodeUrl = it.nodeUrl) } }
 }

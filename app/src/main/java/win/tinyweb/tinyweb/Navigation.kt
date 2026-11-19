@@ -36,6 +36,7 @@ enum class BackAction {
  */
 fun backActionFor(state: UiState): BackAction {
     if (state.call.phase != CallPhase.IDLE) return BackAction.Ignore
+    if (state.inGroupCall) return BackAction.Ignore
     return when (state.screen) {
         Screen.HOUSE -> BackAction.Exit
         Screen.FIRST_RUN ->
