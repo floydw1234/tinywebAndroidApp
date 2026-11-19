@@ -31,16 +31,19 @@ import org.webrtc.audio.JavaAudioDeviceModule
 import win.tinyweb.wire.CALL_LOG_TAG
 import win.tinyweb.wire.CallFingerprint
 import win.tinyweb.wire.CallIce
+import win.tinyweb.wire.CallQualitySample
+import win.tinyweb.wire.SdpAudioProtection
+import win.tinyweb.wire.TurnIceServer
 
 /**
  * WebRTC media for one call, on Stream's Android WebRTC (the
  * maintained org.webrtc fork; see app/build.gradle.kts). Media is
  * direct phone-to-phone over DTLS-SRTP; this class never talks to
  * the family box — SDP/ICE leave and arrive through the signed
- * signaling in the view model. A public STUN server is listed only
- * so the two phones can find a path to each other across home
- * routers; it carries no media and no family data. There is no
- * TURN relay and nothing is recorded.
+ * signaling in the view model. A public STUN server is listed so
+ * the two phones can find a path to each other across home routers;
+ * relay (TURN) servers fetched from the family box at call setup
+ * are added alongside it when available (K29). Nothing is recorded.
  *
  * Device audio path (K26): before the peer connection is built the
  * phone is put into MODE_IN_COMMUNICATION with audio focus held
@@ -62,6 +65,7 @@ class WebRtcCallEngine(
         fun onLocalCandidate(payloadJson: String)
         fun onMediaConnected()
         fun onMediaDisconnected()
+        fun onMediaFailed()
         fun onMediaFailure(message: String)
     }
 
@@ -127,7 +131,7 @@ class WebRtcCallEngine(
     }
 
     /** Open local media and the peer connection. Video capture only starts for a video call. */
-    fun start(video: Boolean, answering: Boolean = false) {
+    fun start(video: Boolean, answering: Boolean = false, iceServers: List<TurnIceServer> = emptyList()) {
         check(!closed) { "engine already closed" }
         isVideo = video
         answeringCall = answering
@@ -156,9 +160,22 @@ class WebRtcCallEngine(
 
         if (video) startVideoCapture(f)
 
-        val config = PeerConnection.RTCConfiguration(
-            listOf(PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer())
-        ).apply {
+        val iceServerList = mutableListOf(
+            PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer()
+        )
+        for (relay in iceServers) {
+            if (relay.urls.isEmpty()) continue
+            try {
+                val builder = PeerConnection.IceServer.builder(relay.urls)
+                if (relay.username.isNotEmpty()) builder.setUsername(relay.username)
+                if (relay.credential.isNotEmpty()) builder.setPassword(relay.credential)
+                iceServerList.add(builder.createIceServer())
+            } catch (e: Exception) {
+                Log.e(CALL_LOG_TAG, "relay: building a relay ICE server failed: ${e.message}", e)
+            }
+        }
+        Log.i(CALL_LOG_TAG, "relay: peer connection ICE servers stun=1 relay=${iceServerList.size - 1} total=${iceServerList.size}")
+        val config = PeerConnection.RTCConfiguration(iceServerList).apply {
             sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
             continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
         }
@@ -276,18 +293,94 @@ class WebRtcCallEngine(
         localRenderer?.let { track.addSink(it) }
     }
 
-    fun createOffer() {
+    private fun protected(desc: SessionDescription): SessionDescription =
+        SessionDescription(desc.type, SdpAudioProtection.apply(desc.description))
+
+    fun createOffer() = createOffer(iceRestart = false)
+
+    fun createRestartOffer() = createOffer(iceRestart = true)
+
+    fun createOffer(iceRestart: Boolean) {
         val pc = peer ?: return
+        val constraints = MediaConstraints()
+        if (iceRestart) constraints.mandatory.add(MediaConstraints.KeyValuePair("IceRestart", "true"))
         pc.createOffer(object : SimpleSdpObserver() {
             override fun onCreateSuccess(desc: SessionDescription) {
-                Log.i(CALL_LOG_TAG, "audio: local offer created direction=${directionLabel()} hasAudio=${CallFingerprint.sdpHasAudio(desc.description)} audioDirection=${CallFingerprint.sdpAudioDirection(desc.description).ifEmpty { "unspecified" }} hasVideo=${CallFingerprint.sdpHasVideo(desc.description)}")
+                val local = protected(desc)
+                Log.i(CALL_LOG_TAG, "audio: local offer created direction=${directionLabel()} iceRestart=$iceRestart hasAudio=${CallFingerprint.sdpHasAudio(local.description)} audioDirection=${CallFingerprint.sdpAudioDirection(local.description).ifEmpty { "unspecified" }} hasVideo=${CallFingerprint.sdpHasVideo(local.description)} opusFecDtx=${local.description.contains("useinbandfec=1") && local.description.contains("usedtx=1")}")
                 pc.setLocalDescription(object : SimpleSdpObserver() {
-                    override fun onSetSuccess() { if (!closed) listener.onLocalDescription(desc.description, true) }
+                    override fun onSetSuccess() { if (!closed) listener.onLocalDescription(local.description, true) }
                     override fun onSetFailure(error: String?) { if (!closed) listener.onMediaFailure("Could not set up the call: ${error ?: "unknown error"}") }
-                }, desc)
+                }, local)
             }
             override fun onCreateFailure(error: String?) { if (!closed) listener.onMediaFailure("Could not start the call: ${error ?: "unknown error"}") }
-        }, MediaConstraints())
+        }, constraints)
+    }
+
+    /** Sample PeerConnection.getStats once and deliver a pure quality sample. */
+    fun requestStats(onSample: (CallQualitySample) -> Unit) {
+        val pc = peer ?: return
+        try {
+            pc.getStats { report ->
+                if (closed) return@getStats
+                try {
+                    val sample = parseStats(report)
+                    if (sample != null) onSample(sample)
+                } catch (e: Exception) {
+                    Log.e(CALL_LOG_TAG, "stats: parsing getStats report failed: ${e.message}", e)
+                }
+            }
+        } catch (e: Exception) {
+            Log.e(CALL_LOG_TAG, "stats: getStats failed: ${e.message}", e)
+        }
+    }
+
+    private fun parseStats(report: org.webrtc.RTCStatsReport): CallQualitySample? {
+        val byId = report.statsMap
+        var jitterMs: Double? = null
+        var lossPct: Double? = null
+        var rttMs: Double? = null
+        var candidateType: String? = null
+        var winningLocalId: String? = null
+        var winningRemoteId: String? = null
+        for (stats in byId.values) {
+            val m = stats.members
+            fun num(key: String): Double? = (m[key] as? Number)?.toDouble()
+            fun str(key: String): String? = m[key]?.toString()
+            fun bool(key: String): Boolean? = m[key] as? Boolean
+            when (stats.type) {
+                "candidate-pair" -> {
+                    val state = str("state")
+                    if (state == "succeeded" && (bool("nominated") == true || bool("selected") == true || bool("nominated") != false)) {
+                        winningLocalId = str("localCandidateId") ?: winningLocalId
+                        winningRemoteId = str("remoteCandidateId") ?: winningRemoteId
+                        num("currentRoundTripTime")?.let { rttMs = it * 1000.0 }
+                    }
+                }
+                "inbound-rtp" -> {
+                    val kind = str("kind") ?: str("mediaType")
+                    if (kind == null || kind == "audio") {
+                        num("jitter")?.let { jitterMs = it * 1000.0 }
+                        val lost = num("packetsLost")
+                        val received = num("packetsReceived")
+                        if (lost != null && received != null && lost + received > 0) {
+                            lossPct = lost / (lost + received) * 100.0
+                        }
+                    }
+                }
+                "remote-inbound-rtp" -> {
+                    num("roundTripTime")?.let { rttMs = it * 1000.0 }
+                    num("fractionLost")?.let { if (lossPct == null) lossPct = it * 100.0 }
+                }
+            }
+        }
+        for (id in listOfNotNull(winningLocalId, winningRemoteId)) {
+            val cand = byId[id] ?: continue
+            val type = cand.members["candidateType"]?.toString()
+            if (!type.isNullOrEmpty()) { candidateType = type; break }
+        }
+        if (jitterMs == null && lossPct == null && rttMs == null && candidateType == null) return null
+        return CallQualitySample(jitterMs, lossPct, rttMs, candidateType)
     }
 
     /** Set the remote offer, then produce an answer through [Listener.onLocalDescription]. */
@@ -320,11 +413,12 @@ class WebRtcCallEngine(
                 Log.i(CALL_LOG_TAG, "audio: answer local audio track enabled=${audioTrack?.enabled()} mode/focus/speaker re-asserted speakerOn=$speakerOn focusHeld=$audioFocusHeld")
                 pc.createAnswer(object : SimpleSdpObserver() {
                     override fun onCreateSuccess(desc: SessionDescription) {
-                        Log.i(CALL_LOG_TAG, "audio: local answer created direction=${directionLabel()} hasAudio=${CallFingerprint.sdpHasAudio(desc.description)} audioDirection=${CallFingerprint.sdpAudioDirection(desc.description).ifEmpty { "unspecified" }} hasVideo=${CallFingerprint.sdpHasVideo(desc.description)}")
+                        val local = protected(desc)
+                        Log.i(CALL_LOG_TAG, "audio: local answer created direction=${directionLabel()} hasAudio=${CallFingerprint.sdpHasAudio(local.description)} audioDirection=${CallFingerprint.sdpAudioDirection(local.description).ifEmpty { "unspecified" }} hasVideo=${CallFingerprint.sdpHasVideo(local.description)} opusFecDtx=${local.description.contains("useinbandfec=1") && local.description.contains("usedtx=1")}")
                         pc.setLocalDescription(object : SimpleSdpObserver() {
-                            override fun onSetSuccess() { if (!closed) listener.onLocalDescription(desc.description, false) }
+                            override fun onSetSuccess() { if (!closed) listener.onLocalDescription(local.description, false) }
                             override fun onSetFailure(error: String?) { if (!closed) listener.onMediaFailure("Could not set up the answer: ${error ?: "unknown error"}") }
-                        }, desc)
+                        }, local)
                     }
                     override fun onCreateFailure(error: String?) { if (!closed) listener.onMediaFailure("Could not answer the call: ${error ?: "unknown error"}") }
                 }, MediaConstraints())
@@ -457,9 +551,9 @@ class WebRtcCallEngine(
             if (closed) return
             when (newState) {
                 PeerConnection.PeerConnectionState.CONNECTED -> listener.onMediaConnected()
-                PeerConnection.PeerConnectionState.DISCONNECTED,
+                PeerConnection.PeerConnectionState.DISCONNECTED -> listener.onMediaDisconnected()
                 PeerConnection.PeerConnectionState.FAILED,
-                PeerConnection.PeerConnectionState.CLOSED -> listener.onMediaDisconnected()
+                PeerConnection.PeerConnectionState.CLOSED -> listener.onMediaFailed()
                 else -> {}
             }
         }

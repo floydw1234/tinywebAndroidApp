@@ -180,12 +180,13 @@ private fun CallOverlay(vm: AppViewModel, s: UiState) {
         }
         if (missing.isEmpty()) vm.acceptCall() else { acceptPending = true; permissionLauncher.launch(missing.toTypedArray()) }
     }
-    val statusText = when (call.phase) {
-        CallPhase.OUTGOING -> "Calling…"
-        CallPhase.INCOMING -> if (video) "Incoming video call" else "Incoming voice call"
-        CallPhase.CONNECTING -> "Connecting…"
-        CallPhase.IN_CALL -> "On a call"
-        CallPhase.IDLE -> ""
+    val statusText = when {
+        call.reconnecting -> "Reconnecting…"
+        call.phase == CallPhase.OUTGOING -> "Calling…"
+        call.phase == CallPhase.INCOMING -> if (video) "Incoming video call" else "Incoming voice call"
+        call.phase == CallPhase.CONNECTING -> "Connecting…"
+        call.phase == CallPhase.IN_CALL -> "On a call"
+        else -> ""
     }
     Surface(Modifier.fillMaxSize(), color = PlayerBackground, contentColor = PlayerOnBackground) {
         Box(Modifier.fillMaxSize()) {
@@ -230,6 +231,13 @@ private fun CallOverlay(vm: AppViewModel, s: UiState) {
                     Text(vm.callPeerName(), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
                     Text(statusText, style = MaterialTheme.typography.titleMedium)
                     Text(if (video) "Video call — nothing is recorded." else "Voice call — nothing is recorded.", style = MaterialTheme.typography.bodySmall, color = PlayerOnBackground.copy(alpha = 0.7f))
+                    if (s.callQualityLabel.isNotEmpty()) {
+                        Text(
+                            if (s.callPath.isNotEmpty()) "${s.callQualityLabel} · ${s.callPath}" else s.callQualityLabel,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = PlayerOnBackground.copy(alpha = 0.7f),
+                        )
+                    }
                     s.callError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 }
                 if (call.phase == CallPhase.INCOMING) {

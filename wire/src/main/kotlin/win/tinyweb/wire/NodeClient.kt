@@ -283,6 +283,54 @@ class NodeClient(var baseUrl: String, val apiKey: String = "") {
         /** POST /push/unregister body: drop this device's FCM registration (K24). */
         fun pushUnregisterBody(): String = "{\"platform\":\"fcm\"}"
 
+        /** Generic string array under [key] (values may contain ':' '/' etc, unlike hex arrays). */
+        fun extractJsonStringArrayGeneric(json: String, key: String): List<String> {
+            val needle = "\"$key\""
+            val idx = json.indexOf(needle)
+            if (idx < 0) return emptyList()
+            val arrStart = json.indexOf('[', idx)
+            if (arrStart < 0) return emptyList()
+            val out = mutableListOf<String>()
+            var i = arrStart + 1
+            while (i < json.length) {
+                val c = json[i]
+                if (c == ']') break
+                if (c == '"') {
+                    val sb = StringBuilder(); i++
+                    while (i < json.length) {
+                        val ch = json[i]
+                        if (ch == '\\' && i + 1 < json.length) {
+                            when (json[i + 1]) {
+                                'n' -> sb.append('\n'); 'r' -> sb.append('\r'); 't' -> sb.append('\t')
+                                else -> sb.append(json[i + 1])
+                            }
+                            i += 2; continue
+                        }
+                        if (ch == '"') { i++; break }
+                        sb.append(ch); i++
+                    }
+                    out.add(sb.toString())
+                    continue
+                }
+                i++
+            }
+            return out
+        }
+
+        /** Parse GET /calls/turn-credentials: {"ice_servers":[{urls,username,credential}],"fetched_at":...}. */
+        fun parseTurnCredentials(json: String): TurnCredentials {
+            val servers = extractJsonObjects(json, "ice_servers").mapNotNull { obj ->
+                val urls = extractJsonStringArrayGeneric(obj, "urls")
+                if (urls.isEmpty()) return@mapNotNull null
+                TurnIceServer(
+                    urls = urls,
+                    username = extractJsonString(obj, "username") ?: "",
+                    credential = extractJsonString(obj, "credential") ?: "",
+                )
+            }
+            return TurnCredentials(servers, extractJsonLong(json, "fetched_at") ?: 0L)
+        }
+
         fun extractJsonStringArray(json: String, key: String): List<String> {
             val needle = "\"$key\""
             val idx = json.indexOf(needle)
@@ -767,6 +815,26 @@ class NodeClient(var baseUrl: String, val apiKey: String = "") {
                 createdAt = extractJsonLong(obj, "created_at") ?: 0L,
             )
         }
+    }
+
+    /**
+     * GET /calls/turn-credentials (signed member auth): relay servers for
+     * one call. Throws on any non-200 (including 503) so callers fall back
+     * to STUN only; credential values are never logged here.
+     */
+    fun turnCredentials(identity: Identity): TurnCredentials {
+        val (code, bytes) = openConnection("GET", "/calls/turn-credentials", "", identity, null, null)
+        check(code == 200) { "turn credentials failed: ${errorMessage(bytes, code)}" }
+        return parseTurnCredentials(String(bytes, Charsets.UTF_8))
+    }
+
+    /** POST /calls/stats (signed): one end-of-call summary. Callers treat this as best-effort. */
+    fun postCallStats(identity: Identity, summary: CallStatsSummary) {
+        val (code, bytes) = openConnection(
+            "POST", "/calls/stats", "", identity,
+            summary.toJson().toByteArray(Charsets.UTF_8), "application/json",
+        )
+        check(code in 200..299) { "call stats failed: ${errorMessage(bytes, code)}" }
     }
 
     // ---- Push (K24): FCM token registration for call wake-ups ----

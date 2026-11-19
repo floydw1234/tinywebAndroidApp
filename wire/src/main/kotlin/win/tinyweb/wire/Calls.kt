@@ -87,7 +87,8 @@ object Calls {
     const val KIND_DECLINE: String = "decline"
     const val KIND_END: String = "end"
     const val KIND_CANDIDATE: String = "candidate"
-    val KINDS: Set<String> = setOf(KIND_INVITE, KIND_ACCEPT, KIND_DECLINE, KIND_END, KIND_CANDIDATE)
+    const val KIND_RESTART: String = "restart"
+    val KINDS: Set<String> = setOf(KIND_INVITE, KIND_ACCEPT, KIND_DECLINE, KIND_END, KIND_CANDIDATE, KIND_RESTART)
 
     /** Signals are relay traffic only; the node prunes past this horizon. */
     const val RETENTION_SECONDS: Long = 3600L
@@ -101,7 +102,7 @@ object Calls {
     fun buildCallSignalEnvelope(actor: Identity, signal: CallSignal): Envelope {
         require(signal.callId.size == 16) { "call_id must be 16 bytes" }
         require(signal.kind in KINDS) { "unknown call signal kind: ${signal.kind}" }
-        if (signal.kind == KIND_INVITE || signal.kind == KIND_ACCEPT || signal.kind == KIND_CANDIDATE) {
+        if (signal.kind == KIND_INVITE || signal.kind == KIND_ACCEPT || signal.kind == KIND_CANDIDATE || signal.kind == KIND_RESTART) {
             require(signal.payload.isNotEmpty()) { "${signal.kind} signal must carry a non-empty payload" }
         }
         // One wire format from now on: hex only, no "SHA-256" prefix
@@ -280,6 +281,8 @@ data class CallSnapshot(
     val isVideo: Boolean = false,
     val remoteSdp: String = "",
     val phaseSince: Long = 0L,
+    val reconnecting: Boolean = false,
+    val restartAttempts: Int = 0,
 )
 
 /**
@@ -310,6 +313,10 @@ class CallStateMachine(
         fun onMissedCall(peerMemberHex: String, callIdHex: String, isVideo: Boolean)
         fun onCallEnded(reason: String)
         fun onSnapshot(snapshot: CallSnapshot)
+        /** The original caller should create a fresh iceRestart offer and hand it to [sendRestartOffer]. */
+        fun onRequestRestart() {}
+        /** A peer restart offer for the active call; apply it and answer via [sendRestartAnswer]. */
+        fun onRemoteRestart(sdp: String) {}
     }
 
     var snapshot: CallSnapshot = CallSnapshot()
@@ -320,6 +327,12 @@ class CallStateMachine(
     private var peerDevice: ByteArray = ByteArray(0)
     private var deadline: Long = 0L
     private val queuedCandidates = mutableListOf<String>()
+    private var isCaller: Boolean = false
+    private var disconnectSince: Long = 0L
+    private var restartInFlight: Boolean = false
+
+    /** True when this side placed the original call (only that side initiates ICE restarts). */
+    val isOriginalCaller: Boolean get() = isCaller
 
     private fun publish() = listener.onSnapshot(snapshot)
 
@@ -327,6 +340,7 @@ class CallStateMachine(
         val wasActive = snapshot.phase != CallPhase.IDLE
         callId = ByteArray(0); peerMember = ByteArray(0); peerDevice = ByteArray(0)
         deadline = 0L; queuedCandidates.clear()
+        isCaller = false; disconnectSince = 0L; restartInFlight = false
         snapshot = CallSnapshot()
         publish()
         if (wasActive && reason != null) listener.onCallEnded(reason)
@@ -344,6 +358,7 @@ class CallStateMachine(
         require(newCallId.size == 16 && toMember.size == 32 && toDevice.size == 32)
         if (sdp.isEmpty()) return false
         callId = newCallId.copyOf(); peerMember = toMember.copyOf(); peerDevice = toDevice.copyOf()
+        isCaller = true; disconnectSince = 0L; restartInFlight = false
         deadline = nowSeconds + RING_TIMEOUT_SECONDS
         snapshot = CallSnapshot(CallPhase.OUTGOING, Hex.encode(callId), Hex.encode(peerMember), Hex.encode(peerDevice), isVideo, "", nowSeconds)
         publish()
@@ -390,15 +405,102 @@ class CallStateMachine(
         listener.sendSignal(Calls.KIND_CANDIDATE, callId, peerMember, peerDevice, "", payloadJson)
     }
 
-    /** Media reports it is connected: CONNECTING -> IN_CALL. */
+    /** Media reports it is connected: CONNECTING -> IN_CALL; recovery clears Reconnecting. */
     fun onMediaConnected(nowSeconds: Long) {
-        if (snapshot.phase != CallPhase.CONNECTING) return
-        snapshot = snapshot.copy(phase = CallPhase.IN_CALL, phaseSince = nowSeconds)
+        when (snapshot.phase) {
+            CallPhase.CONNECTING -> {
+                snapshot = snapshot.copy(phase = CallPhase.IN_CALL, phaseSince = nowSeconds, reconnecting = false, restartAttempts = 0)
+                disconnectSince = 0L; restartInFlight = false
+                publish()
+            }
+            CallPhase.IN_CALL -> {
+                if (!snapshot.reconnecting && !restartInFlight) return
+                snapshot = snapshot.copy(reconnecting = false, restartAttempts = 0)
+                disconnectSince = 0L; restartInFlight = false
+                publish()
+            }
+            else -> {}
+        }
+    }
+
+    /** Media dropped to DISCONNECTED: show Reconnecting, do not end the call. */
+    fun onMediaDisconnected(nowSeconds: Long) {
+        if (snapshot.phase != CallPhase.IN_CALL && snapshot.phase != CallPhase.CONNECTING) return
+        if (snapshot.reconnecting) return
+        disconnectSince = nowSeconds
+        snapshot = snapshot.copy(reconnecting = true)
         publish()
     }
 
-    /** Ring / no-answer timeouts. Call periodically (the app polls signals anyway). */
+    /** Media reached FAILED: restart immediately (or end when attempts are exhausted). */
+    fun onMediaFailed(nowSeconds: Long) {
+        if (snapshot.phase != CallPhase.IN_CALL && snapshot.phase != CallPhase.CONNECTING) return
+        if (!snapshot.reconnecting) {
+            disconnectSince = nowSeconds
+            snapshot = snapshot.copy(reconnecting = true)
+            publish()
+        }
+        attemptRestart(nowSeconds)
+    }
+
+    private fun attemptRestart(nowSeconds: Long) {
+        if (snapshot.phase != CallPhase.IN_CALL && snapshot.phase != CallPhase.CONNECTING) return
+        if (restartInFlight) return
+        if (snapshot.restartAttempts >= MAX_RESTART_ATTEMPTS) {
+            val id = callId; val pm = peerMember; val pd = peerDevice
+            goIdle("connection-lost")
+            listener.sendSignal(Calls.KIND_END, id, pm, pd, "", "")
+            return
+        }
+        val attempts = snapshot.restartAttempts + 1
+        snapshot = snapshot.copy(reconnecting = true, restartAttempts = attempts)
+        disconnectSince = nowSeconds
+        publish()
+        if (isCaller) {
+            restartInFlight = true
+            logger("restart attempt $attempts/$MAX_RESTART_ATTEMPTS call=${snapshot.callIdHex.take(8)}")
+            listener.onRequestRestart()
+        } else {
+            logger("reconnecting (callee waiting for peer restart) attempt $attempts/$MAX_RESTART_ATTEMPTS call=${snapshot.callIdHex.take(8)}")
+        }
+    }
+
+    /** Send a restart offer created by the engine (original caller only). */
+    fun sendRestartOffer(sdp: String, fingerprint: String, nowSeconds: Long): Boolean {
+        if (!isCaller || sdp.isEmpty()) return false
+        if (snapshot.phase != CallPhase.IN_CALL && snapshot.phase != CallPhase.CONNECTING) return false
+        listener.sendSignal(Calls.KIND_RESTART, callId, peerMember, peerDevice, CallFingerprint.hexOnly(fingerprint), sdp)
+        return true
+    }
+
+    /** Send the answer to a restart offer (kind accept, as usual). */
+    fun sendRestartAnswer(sdp: String, fingerprint: String, nowSeconds: Long): Boolean {
+        if (sdp.isEmpty()) return false
+        if (snapshot.phase != CallPhase.IN_CALL && snapshot.phase != CallPhase.CONNECTING) return false
+        listener.sendSignal(Calls.KIND_ACCEPT, callId, peerMember, peerDevice, CallFingerprint.hexOnly(fingerprint), sdp)
+        val queued = queuedCandidates.toList(); queuedCandidates.clear()
+        queued.forEach { listener.onRemoteCandidate(it) }
+        return true
+    }
+
+    /** Ring / no-answer timeouts and reconnect grace. Call periodically (the app polls signals anyway). */
     fun tick(nowSeconds: Long) {
+        // Reconnect grace runs first so a dropped in-call connection is not
+        // mistaken for a ring timeout.
+        if (snapshot.reconnecting && (snapshot.phase == CallPhase.IN_CALL || snapshot.phase == CallPhase.CONNECTING)) {
+            if (restartInFlight) {
+                // An offer is already out; give it a fresh grace window
+                // counted from the next disconnect/failure, but bound the
+                // total wait so a lost restart still ends the call.
+                if (disconnectSince > 0 && nowSeconds - disconnectSince >= RECONNECT_GRACE_SECONDS) {
+                    restartInFlight = false
+                    attemptRestart(nowSeconds)
+                }
+            } else if (disconnectSince > 0 && nowSeconds - disconnectSince >= RECONNECT_GRACE_SECONDS) {
+                attemptRestart(nowSeconds)
+            }
+            return
+        }
         when (snapshot.phase) {
             CallPhase.INCOMING -> if (deadline > 0 && nowSeconds > deadline) {
                 val peer = snapshot.peerMemberHex; val id = snapshot.callIdHex; val video = snapshot.isVideo
@@ -455,7 +557,9 @@ class CallStateMachine(
         when (kind) {
             Calls.KIND_INVITE -> onInvite(callIdIn, fromMember, fromDevice, fingerprint, payload, createdAt, nowSeconds)
             Calls.KIND_ACCEPT -> {
-                if (snapshot.phase != CallPhase.OUTGOING || !matchesActive(callIdIn)) return
+                val isInitialAccept = snapshot.phase == CallPhase.OUTGOING
+                val isRestartAnswer = (snapshot.phase == CallPhase.IN_CALL || snapshot.phase == CallPhase.CONNECTING) && snapshot.reconnecting
+                if ((!isInitialAccept && !isRestartAnswer) || !matchesActive(callIdIn)) return
                 if (payload.isEmpty() || !CallFingerprint.matches(fingerprint, payload)) {
                     // Signed fingerprint does not match the SDP text: end it.
                     logger(
@@ -467,12 +571,41 @@ class CallStateMachine(
                     listener.sendSignal(Calls.KIND_END, id, pm, pd, "", "")
                     return
                 }
-                snapshot = snapshot.copy(phase = CallPhase.CONNECTING, remoteSdp = payload, phaseSince = nowSeconds)
-                deadline = 0L
+                if (isInitialAccept) {
+                    snapshot = snapshot.copy(phase = CallPhase.CONNECTING, remoteSdp = payload, phaseSince = nowSeconds)
+                    deadline = 0L
+                } else {
+                    // Restart answer: stay in the call, keep Reconnecting
+                    // until media reports CONNECTED again. Give the new
+                    // path a fresh grace window.
+                    restartInFlight = false
+                    disconnectSince = nowSeconds
+                    snapshot = snapshot.copy(remoteSdp = payload)
+                }
                 publish()
                 listener.onRemoteAnswer(payload)
                 val queued = queuedCandidates.toList(); queuedCandidates.clear()
                 queued.forEach { listener.onRemoteCandidate(it) }
+            }
+            Calls.KIND_RESTART -> {
+                if (!matchesActive(callIdIn)) return
+                if (snapshot.phase != CallPhase.IN_CALL && snapshot.phase != CallPhase.CONNECTING) return
+                if (payload.isEmpty() || !CallFingerprint.matches(fingerprint, payload)) {
+                    logger(
+                        "ending call call=${Hex.encode(callIdIn).take(8)} restart fingerprint mismatch: " +
+                            "signed=${CallFingerprint.logPrefix(fingerprint)} sdp=${CallFingerprint.logPrefix(CallFingerprint.extractFromSdp(payload) ?: "")}",
+                    )
+                    val id = callId; val pm = peerMember; val pd = peerDevice
+                    goIdle("fingerprint-mismatch")
+                    listener.sendSignal(Calls.KIND_END, id, pm, pd, "", "")
+                    return
+                }
+                if (!snapshot.reconnecting) {
+                    snapshot = snapshot.copy(reconnecting = true)
+                    publish()
+                }
+                disconnectSince = nowSeconds
+                listener.onRemoteRestart(payload)
             }
             Calls.KIND_DECLINE -> {
                 if (!matchesActive(callIdIn)) return
@@ -531,6 +664,7 @@ class CallStateMachine(
             return
         }
         callId = callIdIn.copyOf(); peerMember = fromMember.copyOf(); peerDevice = fromDevice.copyOf()
+        isCaller = false; disconnectSince = 0L; restartInFlight = false
         deadline = (if (createdAt > 0) createdAt else nowSeconds) + RING_TIMEOUT_SECONDS
         snapshot = CallSnapshot(
             CallPhase.INCOMING, Hex.encode(callId), Hex.encode(peerMember), Hex.encode(peerDevice),
@@ -543,5 +677,8 @@ class CallStateMachine(
     companion object {
         /** In-app ringing window: about 30 seconds, then the call counts as missed. */
         const val RING_TIMEOUT_SECONDS: Long = 30L
+        /** Grace after DISCONNECTED before an ICE restart is attempted. */
+        const val RECONNECT_GRACE_SECONDS: Long = 3L
+        const val MAX_RESTART_ATTEMPTS: Int = 3
     }
 }

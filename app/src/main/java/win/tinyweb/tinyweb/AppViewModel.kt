@@ -34,7 +34,11 @@ import win.tinyweb.wire.CallPhase
 import win.tinyweb.wire.CallSignal
 import win.tinyweb.wire.CallSnapshot
 import win.tinyweb.wire.CallStateMachine
+import win.tinyweb.wire.CallStatsTracker
 import win.tinyweb.wire.Calls
+import win.tinyweb.wire.TurnCredentialsCache
+import win.tinyweb.wire.TurnCredentialsFetch
+import win.tinyweb.wire.TurnIceServer
 
 data class ReactionBadge(val emoji: String, val count: Int, val mine: Boolean, val actors: List<String>)
 
@@ -111,6 +115,9 @@ data class UiState(
     val callCameraOn: Boolean = true,
     val callSpeakerOn: Boolean = false,
     val callError: String? = null,
+    // K29: small quality label + winning path while in a call.
+    val callQualityLabel: String = "",
+    val callPath: String = "",
 ) {
     val identity: Identity? get() = families.getOrNull(activeFamily)?.identity
 }
@@ -1144,6 +1151,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private var callPollJob: kotlinx.coroutines.Job? = null
     private var callSince: Long = 0L
     private var pendingCandidates: MutableList<String> = mutableListOf()
+    private val turnCredentialsCache = TurnCredentialsCache()
+    private var callStatsTracker: CallStatsTracker? = null
+    private var callStatsJob: kotlinx.coroutines.Job? = null
+    private var callStatsPosted: Boolean = false
+    private var lastCallEndedReason: String = "ended"
 
     private fun ensureCallMachine(): CallStateMachine? {
         callMachine?.let { return it }
@@ -1182,9 +1194,35 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     it.copy(missedCalls = it.missedCalls + (peerMemberHex.lowercase() to MissedCallNote(peerMemberHex, System.currentTimeMillis() / 1000, isVideo)))
                 }
             }
-            override fun onCallEnded(reason: String) { closeCallEngine() }
+            override fun onCallEnded(reason: String) {
+                lastCallEndedReason = reason
+                finishCallStats(reason)
+                closeCallEngine()
+            }
+            override fun onRequestRestart() {
+                // Hang-up is independent: an idle/closed call never restarts.
+                val m = callMachine ?: return
+                if (m.snapshot.phase == CallPhase.IDLE) return
+                android.util.Log.i(CALL_LOG_TAG, "reconnecting: requesting ICE restart offer attempt=${m.snapshot.restartAttempts}")
+                try { callEngine?.createRestartOffer() } catch (e: Exception) { android.util.Log.e(CALL_LOG_TAG, "reconnecting: create restart offer failed: ${e.message}", e) }
+            }
+            override fun onRemoteRestart(sdp: String) {
+                android.util.Log.i(CALL_LOG_TAG, "reconnecting: remote restart offer received, applying and answering")
+                try { callEngine?.setRemoteOfferAndAnswer(sdp) } catch (e: Exception) { android.util.Log.e(CALL_LOG_TAG, "reconnecting: applying restart offer failed: ${e.message}", e) }
+            }
             override fun onSnapshot(snapshot: CallSnapshot) {
                 _state.update { it.copy(call = snapshot) }
+                if (snapshot.phase != CallPhase.IDLE && snapshot.callIdHex.isNotEmpty()) ensureCallStatsTracker(snapshot)
+                if (snapshot.phase == CallPhase.IN_CALL) startCallStatsPolling()
+                if (snapshot.phase == CallPhase.IDLE) {
+                    stopCallStatsPolling()
+                    // Stats are posted from onCallEnded, which fires right
+                    // after this snapshot with the real ended_reason (the
+                    // machine publishes IDLE before calling it). Missed /
+                    // declined ringing calls have no onCallEnded and post
+                    // nothing; their tracker is replaced by the next call.
+                    _state.update { it.copy(callQualityLabel = "", callPath = "") }
+                }
                 // K24 no-double-ring + notification dismissal: whichever
                 // path (foreground polling or push) presented the call,
                 // the registry names it once, and the wake notification
@@ -1208,6 +1246,81 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         return machine
     }
 
+    /** Relay servers for one call setup: cache, then box; any failure means STUN only. */
+    private suspend fun fetchRelayServers(): List<TurnIceServer> {
+        val id = identity() ?: return emptyList()
+        val now = System.currentTimeMillis() / 1000
+        return when (val result = withContext(Dispatchers.IO) {
+            TurnCredentialsFetch.resolve(turnCredentialsCache, now) { client().turnCredentials(id) }
+        }) {
+            is TurnCredentialsFetch.Result.Relay -> {
+                android.util.Log.i(CALL_LOG_TAG, "relay: relay servers included count=${result.credentials.iceServers.size}")
+                result.credentials.iceServers
+            }
+            is TurnCredentialsFetch.Result.StunOnly -> {
+                android.util.Log.i(CALL_LOG_TAG, "relay: relay servers included count=0 (STUN only, reason=${result.reason})")
+                emptyList()
+            }
+        }
+    }
+
+    private fun ensureCallStatsTracker(snapshot: CallSnapshot) {
+        val existing = callStatsTracker
+        if (existing != null && existing.callIdHex.equals(snapshot.callIdHex, ignoreCase = true)) return
+        val role = when (snapshot.phase) {
+            CallPhase.OUTGOING -> "caller"
+            CallPhase.INCOMING -> "callee"
+            else -> if (callMachine?.isOriginalCaller == true) "caller" else "callee"
+        }
+        callStatsTracker = CallStatsTracker(snapshot.callIdHex, role, System.currentTimeMillis() / 1000)
+        callStatsPosted = false
+        lastCallEndedReason = "ended"
+    }
+
+    private fun startCallStatsPolling() {
+        if (callStatsJob?.isActive == true) return
+        callStatsJob = viewModelScope.launch {
+            while (true) {
+                val engine = callEngine
+                val machine = callMachine
+                if (engine == null || machine == null || machine.snapshot.phase == CallPhase.IDLE) break
+                try {
+                    engine.requestStats { sample ->
+                        callStatsTracker?.addSample(sample)
+                        _state.update { it.copy(callQualityLabel = sample.label.text, callPath = sample.path) }
+                    }
+                } catch (e: Exception) {
+                    android.util.Log.e(CALL_LOG_TAG, "stats: sampling failed: ${e.message}", e)
+                }
+                kotlinx.coroutines.delay(2000)
+            }
+        }
+    }
+
+    private fun stopCallStatsPolling() {
+        callStatsJob?.cancel()
+        callStatsJob = null
+    }
+
+    /** Best-effort end-of-call stats post; failure never affects the call or hang-up. */
+    private fun finishCallStats(reason: String) {
+        val tracker = callStatsTracker ?: return
+        if (callStatsPosted) return
+        callStatsPosted = true
+        stopCallStatsPolling()
+        val summary = tracker.summary(reason, System.currentTimeMillis() / 1000)
+        callStatsTracker = null
+        android.util.Log.i(CALL_LOG_TAG, summary.logLine())
+        val id = identity() ?: return
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) { client().postCallStats(id, summary) }
+            } catch (e: Exception) {
+                android.util.Log.w(CALL_LOG_TAG, "stats: posting call stats failed (best-effort): ${e.message}")
+            }
+        }
+    }
+
     private fun flushPendingCandidates() {
         val engine = callEngine ?: return
         val queued = synchronized(pendingCandidates) { pendingCandidates.toList().also { pendingCandidates.clear() } }
@@ -1215,9 +1328,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun closeCallEngine() {
-        val engine = callEngine ?: return
+        stopCallStatsPolling()
+        val engine = callEngine
         callEngine = null
-        try { engine.close() } catch (e: Exception) { }
+        if (engine != null) {
+            try { engine.close() } catch (e: Exception) { }
+        }
         _state.update { it.copy(callMuted = false, callCameraOn = true, callSpeakerOn = false) }
     }
 
@@ -1239,11 +1355,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             override fun onLocalCandidate(payloadJson: String) { callMachine?.onLocalCandidate(payloadJson) }
             override fun onMediaConnected() { callMachine?.onMediaConnected(System.currentTimeMillis() / 1000) }
             override fun onMediaDisconnected() {
-                // Media dropped mid-call: end the signaling side too, in plain words.
-                if (callMachine?.snapshot?.phase == CallPhase.IN_CALL || callMachine?.snapshot?.phase == CallPhase.CONNECTING) {
-                    _state.update { it.copy(callError = "The call connection dropped.") }
-                    callMachine?.endCall()
-                }
+                // DISCONNECTED shows Reconnecting; the call is not ended.
+                callMachine?.onMediaDisconnected(System.currentTimeMillis() / 1000)
+            }
+            override fun onMediaFailed() {
+                callMachine?.onMediaFailed(System.currentTimeMillis() / 1000)
             }
             override fun onMediaFailure(message: String) {
                 _state.update { it.copy(callError = message) }
@@ -1280,14 +1396,19 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     _state.update { it.copy(callError = "We could not find ${member.username}'s phone in this family, so the call cannot go through yet. Ask them to open TinyWeb, then try again.") }
                     return@launch
                 }
+                val relayServers = fetchRelayServers()
                 val engine = newCallEngine { sdp, isOffer ->
                     if (!isOffer) return@newCallEngine
                     val fp = CallFingerprint.extractFromSdp(sdp) ?: ""
                     if (fp.isEmpty()) { _state.update { it.copy(callError = "This phone could not set up a safe call connection.") }; return@newCallEngine }
-                    machine.startOutgoing(Calls.newCallId(), Hex.decode(member.pubkeyHex), Hex.decode(deviceHex), video, sdp, fp, System.currentTimeMillis() / 1000)
+                    if (machine.snapshot.phase == CallPhase.IDLE) {
+                        machine.startOutgoing(Calls.newCallId(), Hex.decode(member.pubkeyHex), Hex.decode(deviceHex), video, sdp, fp, System.currentTimeMillis() / 1000)
+                    } else {
+                        machine.sendRestartOffer(sdp, fp, System.currentTimeMillis() / 1000)
+                    }
                 }
                 android.util.Log.i(CALL_LOG_TAG, "audio: starting outgoing call video=$video (engine will set MODE_IN_COMMUNICATION, hold focus, route speaker=${video})")
-                withContext(Dispatchers.Main) { engine.start(video, answering = false) }
+                withContext(Dispatchers.Main) { engine.start(video, answering = false, iceServers = relayServers) }
                 _state.update { it.copy(callSpeakerOn = video) }
                 engine.createOffer()
             } catch (e: Exception) {
@@ -1305,15 +1426,20 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(callError = null) }
         viewModelScope.launch {
             try {
+                val relayServers = fetchRelayServers()
                 val engine = newCallEngine { sdp, isOffer ->
                     if (isOffer) return@newCallEngine
                     val fp = CallFingerprint.extractFromSdp(sdp) ?: ""
                     if (fp.isEmpty()) { _state.update { it.copy(callError = "This phone could not set up a safe call connection.") }; return@newCallEngine }
-                    machine.acceptIncoming(sdp, fp, System.currentTimeMillis() / 1000)
+                    if (machine.snapshot.phase == CallPhase.INCOMING) {
+                        machine.acceptIncoming(sdp, fp, System.currentTimeMillis() / 1000)
+                    } else {
+                        machine.sendRestartAnswer(sdp, fp, System.currentTimeMillis() / 1000)
+                    }
                     flushPendingCandidates()
                 }
                 android.util.Log.i(CALL_LOG_TAG, "audio: answering incoming call video=${snapshot.isVideo} (engine will set MODE_IN_COMMUNICATION, hold focus, route speaker=${snapshot.isVideo}, enable local audio track)")
-                withContext(Dispatchers.Main) { engine.start(snapshot.isVideo, answering = true) }
+                withContext(Dispatchers.Main) { engine.start(snapshot.isVideo, answering = true, iceServers = relayServers) }
                 _state.update { it.copy(callSpeakerOn = snapshot.isVideo) }
                 engine.setRemoteOfferAndAnswer(snapshot.remoteSdp)
             } catch (e: Exception) {
