@@ -33,7 +33,11 @@ object GameFold {
             .sortedBy { it.seq }
         val setout = sorted.firstOrNull { it.seq == 0L && it.kind == "setout" } ?: return null
         val players = setout.players
-        var board: IntArray? = if (setout.gameKind == "checkers") Checkers.initialBoard() else null
+        var board: IntArray? = when (setout.gameKind) {
+            "checkers" -> Checkers.initialBoard()
+            "connectfour" -> ConnectFour.initialBoard()
+            else -> null
+        }
         var chess: ChessState? = if (setout.gameKind == "chess") ChessState.initial() else null
         val positionCounts = mutableMapOf<String, Int>()
         chess?.let { positionCounts[it.positionKey()] = 1 }
@@ -71,11 +75,20 @@ object GameFold {
                         if (b != null && players.size == 2) {
                             val actorSeat = players.indexOfFirst { it.equals(rec.actorMemberPubkey, ignoreCase = true) }
                             if (actorSeat == seatToMove) {
-                                val path = Checkers.decodeMove(Hex.decode(rec.payload))
-                                if (Checkers.legalMoves(b, seatToMove).contains(path)) {
-                                    board = Checkers.applyMove(b, path)
-                                    seatToMove = 1 - seatToMove
-                                    lastMoveActorHex = rec.actorMemberPubkey
+                                if (setout.gameKind == "connectfour") {
+                                    val col = ConnectFour.decodeMove(Hex.decode(rec.payload))
+                                    if (col != null && ConnectFour.legalColumns(b).contains(col)) {
+                                        board = ConnectFour.applyMove(b, col, seatToMove)
+                                        seatToMove = 1 - seatToMove
+                                        lastMoveActorHex = rec.actorMemberPubkey
+                                    }
+                                } else {
+                                    val path = Checkers.decodeMove(Hex.decode(rec.payload))
+                                    if (Checkers.legalMoves(b, seatToMove).contains(path)) {
+                                        board = Checkers.applyMove(b, path)
+                                        seatToMove = 1 - seatToMove
+                                        lastMoveActorHex = rec.actorMemberPubkey
+                                    }
                                 }
                             }
                         } else if (players.size == 2) {
@@ -102,7 +115,16 @@ object GameFold {
             val b = board
             val c = chess
             if (b != null) {
-                decided = Checkers.winner(b, seatToMove)?.let { players[it] }
+                if (setout.gameKind == "connectfour") {
+                    val w = ConnectFour.winner(b)
+                    if (w != null) {
+                        decided = players[w]
+                    } else if (ConnectFour.isFull(b)) {
+                        decidedDraw = true
+                    }
+                } else {
+                    decided = Checkers.winner(b, seatToMove)?.let { players[it] }
+                }
             } else if (c != null) {
                 when (val o = Chess.outcome(c, positionCounts[c.positionKey()] ?: 1)) {
                     is Chess.Outcome.Checkmate -> decided = players[o.winnerSeat]

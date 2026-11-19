@@ -1522,7 +1522,11 @@ private fun GameRoomScreen(vm: AppViewModel, s: UiState) {
                     Button(
                         onClick = {
                             pickingFor = null
-                            if (kind == "chess") vm.setOutChess(m) else vm.setOutCheckers(m)
+                            when (kind) {
+                                "chess" -> vm.setOutChess(m)
+                                "connectfour" -> vm.setOutConnectFour(m)
+                                else -> vm.setOutCheckers(m)
+                            }
                         },
                         modifier = Modifier.fillMaxWidth(),
                     ) {
@@ -1533,6 +1537,7 @@ private fun GameRoomScreen(vm: AppViewModel, s: UiState) {
         } else {
             Button(onClick = { pickingFor = "checkers" }, modifier = Modifier.fillMaxWidth()) { Text("Set out checkers") }
             OutlinedButton(onClick = { pickingFor = "chess" }, modifier = Modifier.fillMaxWidth()) { Text("Set out chess") }
+            OutlinedButton(onClick = { pickingFor = "connectfour" }, modifier = Modifier.fillMaxWidth()) { Text("Set out Connect Four") }
         }
         s.gameError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         Text("Voice lobby", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
@@ -1659,6 +1664,7 @@ private fun CheckersBoard(vm: AppViewModel, s: UiState, g: win.tinyweb.wire.Fold
 private fun gameKindTitle(gameKind: String): String = when (gameKind) {
     "chess" -> "Chess"
     "checkers" -> "Checkers"
+    "connectfour" -> "Connect Four"
     else -> gameKind.replaceFirstChar { it.uppercase() }
 }
 
@@ -1791,6 +1797,65 @@ private fun ChessBoard(vm: AppViewModel, s: UiState, g: win.tinyweb.wire.FoldedG
     }
 }
 
+
+/**
+ * The Connect Four grid: the classic blue frame, red for
+ * seat 0 and yellow for seat 1. Both players see the same
+ * board — it stands between them like the real thing, so it
+ * never flips. Tap a column to drop.
+ */
+@Composable
+private fun ConnectFourBoard(vm: AppViewModel, s: UiState, g: win.tinyweb.wire.FoldedGame) {
+    val board = g.board ?: return
+    val meHex = s.identity?.memberHex()
+    val mySeat = g.players.indexOfFirst { it.equals(meHex, ignoreCase = true) }
+    val myTurn = !g.finished && mySeat >= 0 && g.seatToMove == mySeat
+    val legal = win.tinyweb.wire.ConnectFour.legalColumns(board)
+    Column(
+        Modifier.fillMaxWidth()
+            .background(Color(0xFF2657AD), RoundedCornerShape(10.dp))
+            .padding(6.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        for (displayRow in 0 until win.tinyweb.wire.ConnectFour.ROWS) {
+            val row = win.tinyweb.wire.ConnectFour.ROWS - 1 - displayRow
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                for (col in 0 until win.tinyweb.wire.ConnectFour.COLS) {
+                    val piece = board[row * win.tinyweb.wire.ConnectFour.COLS + col]
+                    Box(
+                        Modifier.weight(1f).aspectRatio(1f)
+                            .background(Color.White.copy(alpha = 0.92f), CircleShape)
+                            .clickable(enabled = myTurn && legal.contains(col)) {
+                                vm.makeConnectFourMove(g, col)
+                            },
+                        contentAlignment = androidx.compose.ui.Alignment.Center,
+                    ) {
+                        if (piece != win.tinyweb.wire.ConnectFour.EMPTY) {
+                            Box(
+                                Modifier.fillMaxSize(0.78f).background(
+                                    if (win.tinyweb.wire.ConnectFour.seatOf(piece) == 0) {
+                                        Color(0xFFD93333)
+                                    } else {
+                                        Color(0xFFFACC26)
+                                    },
+                                    CircleShape,
+                                ),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if (myTurn) {
+        Text(
+            "Your move — tap a column to drop.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
 @Composable
 private fun GameMatchScreen(vm: AppViewModel, s: UiState) {
     val g = s.games.firstOrNull { it.gameIdHex == s.openGameIdHex }
@@ -1813,7 +1878,11 @@ private fun GameMatchScreen(vm: AppViewModel, s: UiState) {
             }
             Text(names.joinToString("  vs  "), fontWeight = FontWeight.SemiBold)
             Text(gameStatusText(s, g), color = MaterialTheme.colorScheme.primary)
-            if (g.gameKind == "chess") ChessBoard(vm, s, g) else CheckersBoard(vm, s, g)
+            when (g.gameKind) {
+                "chess" -> ChessBoard(vm, s, g)
+                "connectfour" -> ConnectFourBoard(vm, s, g)
+                else -> CheckersBoard(vm, s, g)
+            }
             val iPlay = g.players.any { it.equals(meHex, ignoreCase = true) }
             if (iPlay && !g.finished) {
                 if (confirmResign) {
