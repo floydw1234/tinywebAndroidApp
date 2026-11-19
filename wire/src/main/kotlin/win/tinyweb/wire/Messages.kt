@@ -401,6 +401,8 @@ object ContentTypes {
     const val COUCH_CHAT = 171
     const val MISSED_CALL_NOTE = 172
     const val GROUP_CALL_NOTE = 173
+    const val GAME_RECORD = 174
+    const val GAME_CHAT = 175
 }
 
 /** MessageReaction (content.proto fields 1-8), signed-not-encrypted record. */

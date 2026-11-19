@@ -918,6 +918,39 @@ class NodeClient(var baseUrl: String, val apiKey: String = "") {
 
     data class MissedNoteRow(val callId: String, val callerMemberPubkey: String, val callerDevicePubkey: String, val calleeMemberPubkey: String, val createdAt: Long, val voiceBlobId: String, val voiceDurationSeconds: Long, val voiceFormat: String)
 
+    data class GameRecordRow(val gameId: String, val seq: Long, val kind: String, val gameKind: String, val actorMemberPubkey: String, val actorDevicePubkey: String, val players: List<String>, val payload: String, val createdAt: Long)
+
+    /** GET /games: every game record held, grouped by game, in seq order. */
+    fun games(identity: Identity): List<GameRecordRow> {
+        val (code, bytes) = openConnection("GET", "/games", "", identity, null, null)
+        if (!(code == 200)) throw httpFailure("games", bytes, code)
+        val text = String(bytes, Charsets.UTF_8)
+        return extractJsonObjects(text, "records").map { obj ->
+            GameRecordRow(
+                extractJsonString(obj, "game_id") ?: "", extractJsonLong(obj, "seq") ?: 0L,
+                extractJsonString(obj, "kind") ?: "", extractJsonString(obj, "game_kind") ?: "",
+                extractJsonString(obj, "actor_member_pubkey") ?: "", extractJsonString(obj, "actor_device_pubkey") ?: "",
+                extractJsonStringArray(obj, "players"),
+                extractJsonString(obj, "payload") ?: "", extractJsonLong(obj, "created_at") ?: 0L,
+            )
+        }
+    }
+
+    data class GameChatRow(val chatId: String, val memberPubkey: String, val text: String, val createdAt: Long)
+
+    /** GET /game-chat: match-chat lines for one game, oldest first. */
+    fun gameChat(identity: Identity, gameIdHex: String, since: Long = 0): List<GameChatRow> {
+        val (code, bytes) = openConnection("GET", "/game-chat", "game=$gameIdHex&since=$since", identity, null, null)
+        if (!(code == 200)) throw httpFailure("game chat", bytes, code)
+        val text = String(bytes, Charsets.UTF_8)
+        return extractJsonObjects(text, "lines").map { obj ->
+            GameChatRow(
+                extractJsonString(obj, "chat_id") ?: "", extractJsonString(obj, "member_pubkey") ?: "",
+                extractJsonString(obj, "text") ?: "", extractJsonLong(obj, "created_at") ?: 0L,
+            )
+        }
+    }
+
     /** GET /missed-notes: only notes addressed to me ever come back, newest first. */
     fun missedNotes(identity: Identity, since: Long = 0): List<MissedNoteRow> {
         val (code, bytes) = openConnection("GET", "/missed-notes", "since=$since", identity, null, null)

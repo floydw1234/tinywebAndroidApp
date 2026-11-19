@@ -266,6 +266,30 @@ object Digests {
         u64le(n.createdAt), lpBytes(n.voiceBlobId), u64le(n.voiceDurationSeconds), lp(n.voiceFormat),
     )
 
+    /** TWGAME: SHA256("TWGAME\u0000" || gameId raw || seq u64le || lp(kind) || lp(gameKind) || actorMember || actorDevice || playerCount u32le || players raw || lpBytes(payload) || created u64le). Signature excluded. */
+    fun gameRecordDigest(r: GameRecord): ByteArray {
+        val parts = mutableListOf<ByteArray>()
+        parts.add("TWGAME\u0000".toByteArray(Charsets.UTF_8))
+        parts.add(r.gameId)
+        parts.add(u64le(r.seq))
+        parts.add(lp(r.kind))
+        parts.add(lp(r.gameKind))
+        parts.add(r.actorMemberPubkey)
+        parts.add(r.actorDevicePubkey)
+        parts.add(u32le(r.players.size))
+        for (p in r.players) parts.add(p)
+        parts.add(lpBytes(r.payload))
+        parts.add(u64le(r.createdAt))
+        return Crypto.sha256(*parts.toTypedArray())
+    }
+
+    /** TWGCHAT: SHA256("TWGCHAT\u0000" || gameId raw || chatId raw || actorMember || actorDevice || created u64le || lp(text)). Signature excluded. */
+    fun gameChatDigest(c: GameChat): ByteArray = Crypto.sha256(
+        "TWGCHAT\u0000".toByteArray(Charsets.UTF_8),
+        c.gameId, c.chatId, c.actorMemberPubkey, c.actorDevicePubkey,
+        u64le(c.createdAt), lp(c.text),
+    )
+
     /** TWEVENT: SHA256("TWEVENT\0" || eventId || lp(title) || lp(notes) || lp(location) || start i64le || end i64le || lp(tz) || allDay byte || lp(rrule) || createdBy || actorMember || actorDevice || created u64le || updated u64le || deleted byte). */
     fun calendarEventDigest(e: CalendarEvent): ByteArray = Crypto.sha256(
         "TWEVENT\u0000".toByteArray(Charsets.UTF_8),
