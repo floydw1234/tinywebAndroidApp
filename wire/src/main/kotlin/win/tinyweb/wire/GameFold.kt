@@ -27,6 +27,7 @@ data class FoldedGame(
     val domino: DominoState? = null,
     val backgammon: BackgammonState? = null,
     val battleship: BattleshipState? = null,
+    val crazyEights: CrazyEightsState? = null,
 )
 
 object GameFold {
@@ -52,6 +53,8 @@ object GameFold {
             } else {
                 null
             }
+        var crazyEights: CrazyEightsState? =
+            if (setout.gameKind == "crazyeights") CrazyEightsState() else null
         var backgammon: BackgammonState? =
             if (setout.gameKind == "backgammon") Backgammon.initialState(Hex.decode(gameIdHex)) else null
         var domino: DominoState? = null
@@ -223,6 +226,39 @@ object GameFold {
                                     }
                                 }
                             }
+                        } else if (crazyEights != null && players.size == 2) {
+                            val ce = crazyEights!!
+                            val actorSeat = players.indexOfFirst { it.equals(rec.actorMemberPubkey, ignoreCase = true) }
+                            val payloadBytes = Hex.decode(rec.payload)
+                            if (actorSeat >= 0) {
+                                // Before the deal either seat may
+                                // commit or reveal; after it, only
+                                // the seat whose turn the state
+                                // carries.
+                                val allowed = if (ce.dealt) actorSeat == ce.turnSeat else true
+                                if (allowed) {
+                                    val next = ce.applyAction(
+                                        payloadBytes,
+                                        actorSeat,
+                                        Hex.decode(gameIdHex),
+                                        players.map { Hex.decode(it) },
+                                    )
+                                    if (next != null) {
+                                        crazyEights = next
+                                        if (next.dealt) seatToMove = next.turnSeat
+                                        val action = if (payloadBytes.isNotEmpty()) {
+                                            payloadBytes[0].toInt() and 0xFF
+                                        } else {
+                                            -1
+                                        }
+                                        if (action == CrazyEights.ACTION_PLAY ||
+                                            action == CrazyEights.ACTION_PASS
+                                        ) {
+                                            lastMoveActorHex = rec.actorMemberPubkey
+                                        }
+                                    }
+                                }
+                            }
                         } else if (b != null && players.size == 2) {
                             val actorSeat = players.indexOfFirst { it.equals(rec.actorMemberPubkey, ignoreCase = true) }
                             if (actorSeat == seatToMove) {
@@ -321,6 +357,26 @@ object GameFold {
                 } else if (bs.hitsScored(1) >= Battleship.TOTAL_HITS) {
                     decided = players[1]
                 }
+            } else if (crazyEights != null) {
+                val ce = crazyEights!!
+                val cheat = ce.cheatSeat
+                if (cheat != null) {
+                    decided = players[1 - cheat]
+                } else if (ce.dealt) {
+                    if (ce.hands[0].isEmpty()) {
+                        decided = players[0]
+                    } else if (ce.hands[1].isEmpty()) {
+                        decided = players[1]
+                    } else if (ce.consecutivePasses >= 2) {
+                        if (ce.hands[0].size < ce.hands[1].size) {
+                            decided = players[0]
+                        } else if (ce.hands[1].size < ce.hands[0].size) {
+                            decided = players[1]
+                        } else {
+                            decidedDraw = true
+                        }
+                    }
+                }
             }
         }
         return FoldedGame(
@@ -340,6 +396,7 @@ object GameFold {
             domino = domino,
             backgammon = backgammon,
             battleship = battleship,
+            crazyEights = crazyEights,
         )
     }
 

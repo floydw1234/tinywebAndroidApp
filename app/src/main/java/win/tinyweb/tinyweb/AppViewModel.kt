@@ -2310,6 +2310,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      *  shoot first, once both fleets are committed. */
     fun setOutBattleship(opponent: NodeUser) = setOut("battleship", opponent)
 
+    /** Set out a new crazy eights game: I sit at seat 0 and
+     *  play first once the deck is dealt. */
+    fun setOutCrazyEights(opponent: NodeUser) = setOut("crazyeights", opponent)
+
+    fun postCrazyAction(game: win.tinyweb.wire.FoldedGame, payload: ByteArray) = run {
+        postGameRecord(game, "move", payload)
+        refreshGamesInternal()
+    }
+
     private fun setOut(gameKind: String, opponent: NodeUser) = run {
         val id = identity() ?: return@run
         val gameId = Crypto.randomBytes(16)
