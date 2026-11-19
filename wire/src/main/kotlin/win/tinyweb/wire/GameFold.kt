@@ -26,6 +26,7 @@ data class FoldedGame(
     val lastMoveActorHex: String? = null,
     val domino: DominoState? = null,
     val backgammon: BackgammonState? = null,
+    val battleship: BattleshipState? = null,
 )
 
 object GameFold {
@@ -41,6 +42,16 @@ object GameFold {
             else -> null
         }
         var chess: ChessState? = if (setout.gameKind == "chess") ChessState.initial() else null
+        var battleship: BattleshipState? =
+            if (setout.gameKind == "battleship") {
+                BattleshipState(
+                    commits = listOf(null, null),
+                    shotsBy = listOf(emptyList(), emptyList()),
+                    reveals = listOf(null, null),
+                )
+            } else {
+                null
+            }
         var backgammon: BackgammonState? =
             if (setout.gameKind == "backgammon") Backgammon.initialState(Hex.decode(gameIdHex)) else null
         var domino: DominoState? = null
@@ -104,6 +115,111 @@ object GameFold {
                                         backgammon = next
                                         seatToMove = next.seatToMove
                                         lastMoveActorHex = rec.actorMemberPubkey
+                                    }
+                                }
+                            }
+                        } else if (battleship != null && players.size == 2) {
+                            val bs = battleship!!
+                            val actorSeat = players.indexOfFirst { it.equals(rec.actorMemberPubkey, ignoreCase = true) }
+                            val payloadBytes = Hex.decode(rec.payload)
+                            if (actorSeat >= 0 && payloadBytes.isNotEmpty()) {
+                                when (payloadBytes[0].toInt() and 0xFF) {
+                                    Battleship.ACTION_COMMIT -> {
+                                        if (payloadBytes.size == 33 && bs.commits[actorSeat] == null) {
+                                            battleship = bs.copy(
+                                                commits = bs.commits.mapIndexed { idx, c ->
+                                                    if (idx == actorSeat) {
+                                                        Hex.encode(payloadBytes.copyOfRange(1, 33))
+                                                    } else {
+                                                        c
+                                                    }
+                                                },
+                                            )
+                                        }
+                                    }
+                                    Battleship.ACTION_SHOT -> {
+                                        if (payloadBytes.size == 2 && bs.shooterToMove == actorSeat) {
+                                            val cell = payloadBytes[1].toInt() and 0xFF
+                                            if (cell < 100 && bs.shotsBy[actorSeat].none { it.cell == cell }) {
+                                                battleship = bs.copy(
+                                                    shotsBy = bs.shotsBy.mapIndexed { idx, shots ->
+                                                        if (idx == actorSeat) shots + BattleshipShot(cell) else shots
+                                                    },
+                                                )
+                                            }
+                                        }
+                                    }
+                                    Battleship.ACTION_ANSWER -> {
+                                        val pending = bs.pendingShot
+                                        if (pending != null && pending.first != actorSeat && payloadBytes.size >= 3) {
+                                            val cell = payloadBytes[1].toInt() and 0xFF
+                                            val result = payloadBytes[2].toInt() and 0xFF
+                                            if (cell == pending.second.cell && result <= 2) {
+                                                val shipId = if (result == 2 && payloadBytes.size == 4) {
+                                                    payloadBytes[3].toInt() and 0xFF
+                                                } else {
+                                                    null
+                                                }
+                                                battleship = bs.copy(
+                                                    shotsBy = bs.shotsBy.mapIndexed { idx, shots ->
+                                                        if (idx == pending.first) {
+                                                            shots.mapIndexed { j, shot ->
+                                                                if (j == shots.size - 1) {
+                                                                    shot.copy(result = result, shipId = shipId)
+                                                                } else {
+                                                                    shot
+                                                                }
+                                                            }
+                                                        } else {
+                                                            shots
+                                                        }
+                                                    },
+                                                )
+                                            }
+                                        }
+                                    }
+                                    Battleship.ACTION_REVEAL -> {
+                                        if (payloadBytes.size == 43 && bs.reveals[actorSeat] == null) {
+                                            val fleet = Battleship.decodeFleet(
+                                                payloadBytes.copyOfRange(33, 43),
+                                            )
+                                            if (fleet != null && Battleship.isValidFleet(fleet)) {
+                                                val salt = payloadBytes.copyOfRange(1, 33)
+                                                var cheat: Int? = null
+                                                val commit = bs.commits[actorSeat]
+                                                if (commit == null) {
+                                                    cheat = actorSeat // revealed without committing
+                                                } else {
+                                                    val computed = Battleship.commitment(
+                                                        Hex.decode(gameIdHex),
+                                                        Hex.decode(players[actorSeat]),
+                                                        salt,
+                                                        fleet,
+                                                    )
+                                                    if (!computed.contentEquals(Hex.decode(commit))) {
+                                                        cheat = actorSeat
+                                                    } else if (!Battleship.answersAreTrue(bs, actorSeat, fleet)) {
+                                                        cheat = actorSeat
+                                                    }
+                                                }
+                                                battleship = bs.copy(
+                                                    reveals = bs.reveals.mapIndexed { idx, r ->
+                                                        if (idx == actorSeat) fleet else r
+                                                    },
+                                                    cheatSeat = cheat ?: bs.cheatSeat,
+                                                )
+                                            }
+                                        }
+                                    }
+                                    else -> {}
+                                }
+                                val now = battleship
+                                if (now != null) {
+                                    val pending = now.pendingShot
+                                    if (pending != null) {
+                                        seatToMove = 1 - pending.first
+                                    } else if (now.shooterToMove != null) {
+                                        seatToMove = now.shooterToMove!!
                                     }
                                 }
                             }
@@ -195,6 +311,16 @@ object GameFold {
                 if (w != null) {
                     decided = players[w]
                 }
+            } else if (battleship != null) {
+                val bs = battleship!!
+                val cheat = bs.cheatSeat
+                if (cheat != null) {
+                    decided = players[1 - cheat]
+                } else if (bs.hitsScored(0) >= Battleship.TOTAL_HITS) {
+                    decided = players[0]
+                } else if (bs.hitsScored(1) >= Battleship.TOTAL_HITS) {
+                    decided = players[1]
+                }
             }
         }
         return FoldedGame(
@@ -213,6 +339,7 @@ object GameFold {
             lastMoveActorHex = lastMoveActorHex,
             domino = domino,
             backgammon = backgammon,
+            battleship = battleship,
         )
     }
 

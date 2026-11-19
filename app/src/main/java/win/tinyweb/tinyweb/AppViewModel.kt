@@ -2301,6 +2301,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      *  on both phones. */
     fun setOutBackgammon(opponent: NodeUser) = setOut("backgammon", opponent)
 
+    /** Set out a new battleship game: I sit at seat 0 and
+     *  shoot first, once both fleets are committed. */
+    fun setOutBattleship(opponent: NodeUser) = setOut("battleship", opponent)
+
     private fun setOut(gameKind: String, opponent: NodeUser) = run {
         val id = identity() ?: return@run
         val gameId = Crypto.randomBytes(16)
@@ -2345,6 +2349,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun endBackgammonTurn(game: win.tinyweb.wire.FoldedGame) = run {
         postGameRecord(game, "move", win.tinyweb.wire.Backgammon.encodeEndTurn())
+        refreshGamesInternal()
+    }
+
+    fun postBattleshipAction(game: win.tinyweb.wire.FoldedGame, payload: ByteArray) = run {
+        postGameRecord(game, "move", payload)
         refreshGamesInternal()
     }
 
