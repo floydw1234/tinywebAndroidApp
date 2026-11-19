@@ -2321,6 +2321,51 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         refreshGamesInternal()
     }
 
+    /** Pass out the books: a telephone game seats 3–6 —
+     *  me plus the picked players, in pick order. */
+    fun setOutTelephone(opponents: List<NodeUser>) = run {
+        if (opponents.size + 1 < win.tinyweb.wire.Telephone.MIN_PLAYERS) return@run
+        if (opponents.size + 1 > win.tinyweb.wire.Telephone.MAX_PLAYERS) return@run
+        val id = identity() ?: return@run
+        val gameId = win.tinyweb.wire.Crypto.randomBytes(16)
+        val record = GameRecord(
+            gameId = gameId,
+            seq = 0L,
+            kind = "setout",
+            gameKind = "telephone",
+            players = listOf(id.memberPubkey) + opponents.map { Hex.decode(it.pubkeyHex) },
+            createdAt = System.currentTimeMillis() / 1000,
+        )
+        client().submitContent(id, Games.buildRecordEnvelope(id, record))
+        _state.update { it.copy(openGameIdHex = Hex.encode(gameId), screen = Screen.GAME_MATCH) }
+        startGamePolling()
+        refreshGamesInternal()
+    }
+
+    fun postTelephonePhrase(game: win.tinyweb.wire.FoldedGame, text: String) = run {
+        postGameRecord(game, "move", win.tinyweb.wire.Telephone.encodePhrase(text))
+        refreshGamesInternal()
+    }
+
+    /** Upload the drawing to the blob store, then post the
+     *  entry naming it — pages are PNGs on the box. */
+    fun postTelephoneDrawing(game: win.tinyweb.wire.FoldedGame, png: ByteArray) = run {
+        val id = identity() ?: return@run
+        val blobId = Hex.encode(win.tinyweb.wire.Crypto.sha256(png))
+        client().putBlob(id, blobId, png)
+        postGameRecord(game, "move", win.tinyweb.wire.Telephone.encodeDrawing(Hex.decode(blobId)))
+        refreshGamesInternal()
+    }
+
+    suspend fun fetchTelephoneDrawing(blobIdHex: String): ByteArray? {
+        val id = identity() ?: return null
+        return try {
+            client().getBlob(id, blobIdHex)
+        } catch (e: Exception) {
+            null
+        }
+    }
+
     // ---- Crazy Eights salts and automatic reveals ----
 
     private fun eightsPrefs() =

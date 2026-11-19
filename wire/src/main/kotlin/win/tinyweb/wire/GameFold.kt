@@ -28,6 +28,7 @@ data class FoldedGame(
     val backgammon: BackgammonState? = null,
     val battleship: BattleshipState? = null,
     val crazyEights: CrazyEightsState? = null,
+    val telephone: TelephoneState? = null,
 )
 
 object GameFold {
@@ -55,6 +56,8 @@ object GameFold {
             }
         var crazyEights: CrazyEightsState? =
             if (setout.gameKind == "crazyeights") CrazyEightsState() else null
+        var telephone: TelephoneState? =
+            if (setout.gameKind == "telephone") TelephoneState(players.size) else null
         var backgammon: BackgammonState? =
             if (setout.gameKind == "backgammon") Backgammon.initialState(Hex.decode(gameIdHex)) else null
         var domino: DominoState? = null
@@ -278,6 +281,17 @@ object GameFold {
                                     }
                                 }
                             }
+                        } else if (telephone != null) {
+                            val t = telephone!!
+                            val actorSeat = players.indexOfFirst { it.equals(rec.actorMemberPubkey, ignoreCase = true) }
+                            val payloadBytes = Hex.decode(rec.payload)
+                            if (actorSeat >= 0) {
+                                val next = t.applyAction(payloadBytes, actorSeat)
+                                if (next != null) {
+                                    telephone = next
+                                    lastMoveActorHex = rec.actorMemberPubkey
+                                }
+                            }
                         } else if (d != null && players.size == 2) {
                             val actorSeat = players.indexOfFirst { it.equals(rec.actorMemberPubkey, ignoreCase = true) }
                             val mv = Dominoes.decodeMove(Hex.decode(rec.payload))
@@ -311,7 +325,7 @@ object GameFold {
         }
         var decided: String? = null
         var decidedDraw = false
-        if (!finished && players.size == 2) {
+        if (!finished && players.size >= 2) {
             val b = board
             val c = chess
             if (b != null) {
@@ -357,6 +371,14 @@ object GameFold {
                 } else if (bs.hitsScored(1) >= Battleship.TOTAL_HITS) {
                     decided = players[1]
                 }
+            } else if (telephone != null) {
+                if (telephone!!.isComplete) {
+                    // No winner — the books are full. The
+                    // finish rule for a decided draw applies:
+                    // the last entrant's phone closes the game
+                    // with an empty finish payload.
+                    decidedDraw = true
+                }
             } else if (crazyEights != null) {
                 val ce = crazyEights!!
                 val cheat = ce.cheatSeat
@@ -397,6 +419,7 @@ object GameFold {
             backgammon = backgammon,
             battleship = battleship,
             crazyEights = crazyEights,
+            telephone = telephone,
         )
     }
 
