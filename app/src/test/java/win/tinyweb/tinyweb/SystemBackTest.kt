@@ -52,7 +52,6 @@ class SystemBackTest {
 
     @Test
     fun playersCloseToTheLivingRoom() {
-        assertEquals(BackAction.ClosePlayer, backActionFor(state(Screen.WATCH_PLAYER)))
         assertEquals(BackAction.CloseTvPlayer, backActionFor(state(Screen.TV_PLAYER)))
     }
 
@@ -119,7 +118,6 @@ class SystemBackTest {
             Screen.ADD_FAMILY to BackAction.GoHouse,
             Screen.SCAN_ENTRY to BackAction.CloseScanner,
             Screen.FAMILY_MAP to BackAction.OpenKitchen,
-            Screen.WATCH_PLAYER to BackAction.ClosePlayer,
             Screen.TV_PLAYER to BackAction.CloseTvPlayer,
             Screen.GAME_ROOM to BackAction.GoHouse,
             Screen.GAME_MATCH to BackAction.OpenGameRoom,

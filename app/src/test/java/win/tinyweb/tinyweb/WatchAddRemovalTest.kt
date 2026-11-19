@@ -8,7 +8,11 @@ import org.junit.Test
 /**
  * K23: putting videos on the Watch shelf is web-page only. The phone
  * app must offer no picker, conversion, or upload path, while the
- * shelf, player, and progress state stay in place.
+ * shelf and progress state stay in place.
+ *
+ * Nov 19, 2026 (togetherness rule): solo watching is gone — the
+ * living-room TV is the only screen — so the solo player state is
+ * now required to be ABSENT, superseding the K23 wording above.
  */
 class WatchAddRemovalTest {
 
@@ -19,8 +23,8 @@ class WatchAddRemovalTest {
         assertTrue("watchItems" in fields)
         assertTrue("watchProgress" in fields)
         assertTrue("posters" in fields)
-        assertTrue("playerItem" in fields)
-        assertTrue("playerUrl" in fields)
+        assertFalse("solo player state is gone (togetherness rule)", "playerItem" in fields)
+        assertFalse("solo player state is gone (togetherness rule)", "playerUrl" in fields)
     }
 
     @Test

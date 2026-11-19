@@ -11,7 +11,6 @@ enum class BackAction {
     GoHouse,
     OpenLivingRoom,
     OpenKitchen,
-    ClosePlayer,
     CloseTvPlayer,
     CloseScanner,
     AbandonJoin,
@@ -55,7 +54,6 @@ fun backActionFor(state: UiState): BackAction {
         Screen.FAMILY_MAP -> BackAction.OpenKitchen
         Screen.GAME_ROOM -> BackAction.GoHouse
         Screen.GAME_MATCH -> BackAction.OpenGameRoom
-        Screen.WATCH_PLAYER -> BackAction.ClosePlayer
         Screen.TV_PLAYER -> BackAction.CloseTvPlayer
     }
 }

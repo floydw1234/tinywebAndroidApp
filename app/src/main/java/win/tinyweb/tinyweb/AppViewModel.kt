@@ -61,7 +61,7 @@ data class ChatLine(
     val replyToId: String? = null, val replyPreview: String? = null,
 )
 
-enum class Screen { FIRST_RUN, PENDING, HOUSE, LIVING_ROOM, KITCHEN, BEDROOM, CHAT, SETTINGS, ADD_FAMILY, SCAN_ENTRY, FAMILY_MAP, WATCH_PLAYER, TV_PLAYER, GAME_ROOM, GAME_MATCH }
+enum class Screen { FIRST_RUN, PENDING, HOUSE, LIVING_ROOM, KITCHEN, BEDROOM, CHAT, SETTINGS, ADD_FAMILY, SCAN_ENTRY, FAMILY_MAP, TV_PLAYER, GAME_ROOM, GAME_MATCH }
 
 /** A missed call left at the top of that person's bedroom (in memory; nothing about calls is stored). */
 data class MissedCallNote(val memberHex: String, val atSeconds: Long, val isVideo: Boolean)
@@ -125,8 +125,6 @@ data class UiState(
     val watchProgress: Map<String, win.tinyweb.wire.WatchProgressRow> = emptyMap(),
     val watchWarning: String? = null,
     val posters: Map<String, android.graphics.Bitmap> = emptyMap(),
-    val playerItem: win.tinyweb.wire.WatchItem? = null,
-    val playerUrl: String? = null,
     // K6 Watch Together: the one TV, couch seats, couch chat, TV player.
     val tvState: win.tinyweb.wire.TvStateRow? = null,
     val couchSeats: List<win.tinyweb.wire.CouchSeatRow> = emptyList(),
@@ -785,10 +783,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---- K5: Watch library, player ----
 
-    /** Resume guard for the open player; snapshot taken BEFORE any save can fire. */
-    private var resumeGuard: win.tinyweb.wire.ResumeGuard? = null
-    private var playerItemIdHex: String? = null
-
     fun loadWatch() {
         val id = identity() ?: return; if (!id.enrolled) return
         viewModelScope.launch {
@@ -820,68 +814,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 android.util.Log.e("TinyWebWatch", "watch: library load failed: ${HumanError.detail(e)}", e); _state.update { it.copy(watchWarning = HumanError.forThrowable(e)) }
             }
         }
-    }
-
-    fun openPlayer(item: win.tinyweb.wire.WatchItem) {
-        val id = identity() ?: return
-        // Snapshot the resume position BEFORE any progress save can fire.
-        val saved = _state.value.watchProgress[item.itemIdHex.lowercase()]
-        resumeGuard = win.tinyweb.wire.ResumeGuard(saved?.positionSeconds ?: 0L)
-        playerItemIdHex = item.itemIdHex
-        _state.update { it.copy(screen = Screen.WATCH_PLAYER, playerItem = item, playerUrl = null) }
-        viewModelScope.launch {
-            try {
-                val (token, _) = withContext(Dispatchers.IO) { client().streamToken(id, item.mediaBlobHex) }
-                _state.update { it.copy(playerUrl = client().blobStreamUrl(item.mediaBlobHex, token)) }
-            } catch (e: Exception) {
-                android.util.Log.e("TinyWebWatch", "watch: playback start failed: ${HumanError.detail(e)}", e); _state.update { it.copy(watchWarning = HumanError.forThrowable(e), screen = Screen.LIVING_ROOM, playerItem = null) }
-            }
-        }
-    }
-
-    /** Called by the player once it is ready and the resume seek has landed. */
-    fun onPlayerSeekApplied() { resumeGuard?.onSeekApplied() }
-
-    fun savedPositionSeconds(item: win.tinyweb.wire.WatchItem): Long =
-        _state.value.watchProgress[item.itemIdHex.lowercase()]?.positionSeconds ?: 0L
-
-    /**
-     * THE one progress-save path (every ~15 s, on pause, on close).
-     * Failures are quiet: log only, never a user banner. The node
-     * rejects non-increasing updated_at, so stamps come from the
-     * shared per-family monotonic stamper.
-     */
-    fun saveWatchProgress(positionMs: Long, durationMs: Long) {
-        val item = _state.value.playerItem ?: return
-        if (playerItemIdHex != item.itemIdHex) return
-        val positionSeconds = (positionMs / 1000).coerceAtLeast(0L)
-        val guard = resumeGuard
-        if (guard != null && !guard.allowSave(positionSeconds)) return
-        val id = identity() ?: return
-        val watched = win.tinyweb.wire.WatchMath.isWatched(positionSeconds, item.runtimeSeconds, durationMs / 1000)
-        val stamp = nextWatchStamp()
-        // Keep the shelf honest right away; the server row confirms on next load.
-        _state.update { s ->
-            val key = item.itemIdHex.lowercase()
-            val prev = s.watchProgress[key]
-            if (prev != null && stamp <= prev.updatedAt) s
-            else s.copy(watchProgress = s.watchProgress + (key to win.tinyweb.wire.WatchProgressRow(key, id.memberHex(), positionSeconds, watched, stamp)))
-        }
-        viewModelScope.launch {
-            try {
-                withContext(Dispatchers.IO) {
-                    client().submitContent(id, win.tinyweb.wire.Watch.buildWatchProgressEnvelope(id, Hex.decode(item.itemIdHex), positionSeconds, watched, stamp))
-                }
-            } catch (e: Exception) {
-                android.util.Log.w("TinyWebWatch", "progress save failed (quiet): ${e.message}")
-            }
-        }
-    }
-
-    fun closePlayer() {
-        resumeGuard = null; playerItemIdHex = null
-        _state.update { it.copy(screen = Screen.LIVING_ROOM, playerItem = null, playerUrl = null) }
-        loadWatch()
     }
 
     // ---- K6: Watch Together (the living-room TV) ----
@@ -2719,7 +2651,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             BackAction.OpenLivingRoom -> openLivingRoom()
             BackAction.OpenKitchen -> openKitchen()
             BackAction.OpenGameRoom -> backToGameRoom()
-            BackAction.ClosePlayer -> closePlayer()
             BackAction.CloseTvPlayer -> closeTvPlayer()
             BackAction.CloseScanner -> closeScanner()
             BackAction.AbandonJoin -> abandonJoin()
