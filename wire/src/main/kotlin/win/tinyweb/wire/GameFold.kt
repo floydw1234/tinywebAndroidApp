@@ -30,6 +30,7 @@ data class FoldedGame(
     val crazyEights: CrazyEightsState? = null,
     val telephone: TelephoneState? = null,
     val trivia: TriviaState? = null,
+    val promptGame: PromptGameState? = null,
     /** The setout's time; orders games across chains. */
     val createdAt: Long = 0,
     /** Tournament only: the bracket's game kind. */
@@ -72,6 +73,21 @@ object GameFold {
                     ),
                     setout.createdAt,
                 )
+            } else {
+                null
+            }
+        var promptGame: PromptGameState? =
+            if (setout.gameKind == "pictionary" || setout.gameKind == "charades") {
+                val pack = if (setout.gameKind == "pictionary") {
+                    LivePack.pictionaryWords
+                } else {
+                    LivePack.charadesPrompts
+                }
+                val indices = LivePack.pickIndices(
+                    Hex.decode(gameIdHex), pack.size,
+                    PromptGame.TURNS_PER_PLAYER * players.size,
+                )
+                PromptGameState(players.size, indices.map { pack[it] })
             } else {
                 null
             }
@@ -309,6 +325,20 @@ object GameFold {
                                     lastMoveActorHex = rec.actorMemberPubkey
                                 }
                             }
+                        } else if (promptGame != null) {
+                            val pg = promptGame!!
+                            val actorSeat = players.indexOfFirst { it.equals(rec.actorMemberPubkey, ignoreCase = true) }
+                            val payloadBytes = Hex.decode(rec.payload)
+                            if (actorSeat >= 0) {
+                                val next = pg.applyAction(
+                                    payloadBytes, actorSeat,
+                                    drawings = setout.gameKind == "pictionary",
+                                )
+                                if (next != null) {
+                                    promptGame = next
+                                    lastMoveActorHex = rec.actorMemberPubkey
+                                }
+                            }
                         } else if (trivia != null) {
                             val t = trivia!!
                             val actorSeat = players.indexOfFirst { it.equals(rec.actorMemberPubkey, ignoreCase = true) }
@@ -399,6 +429,16 @@ object GameFold {
                 } else if (bs.hitsScored(1) >= Battleship.TOTAL_HITS) {
                     decided = players[1]
                 }
+            } else if (promptGame != null) {
+                val pg = promptGame!!
+                if (pg.isOver) {
+                    val seat = pg.winnerSeat
+                    if (seat != null) {
+                        decided = players[seat]
+                    } else {
+                        decidedDraw = true
+                    }
+                }
             } else if (trivia != null) {
                 val t = trivia!!
                 if (t.isOver) {
@@ -459,6 +499,7 @@ object GameFold {
             crazyEights = crazyEights,
             telephone = telephone,
             trivia = trivia,
+            promptGame = promptGame,
             createdAt = setout.createdAt,
             tournamentKind = if (setout.gameKind == "tournament") {
                 String(Hex.decode(setout.payload), Charsets.UTF_8)
