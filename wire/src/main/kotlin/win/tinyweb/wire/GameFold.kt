@@ -24,6 +24,7 @@ data class FoldedGame(
     val chess: ChessState? = null,
     val decidedDraw: Boolean = false,
     val lastMoveActorHex: String? = null,
+    val domino: DominoState? = null,
 )
 
 object GameFold {
@@ -39,6 +40,14 @@ object GameFold {
             else -> null
         }
         var chess: ChessState? = if (setout.gameKind == "chess") ChessState.initial() else null
+        var domino: DominoState? = null
+        if (setout.gameKind == "dominoes") {
+            val deal = Dominoes.deal(Hex.decode(gameIdHex))
+            domino = DominoState(
+                hands = listOf(deal.hand0, deal.hand1),
+                boneyard = deal.boneyard, chain = emptyList(), passes = 0,
+            )
+        }
         val positionCounts = mutableMapOf<String, Int>()
         chess?.let { positionCounts[it.positionKey()] = 1 }
         var lastMoveActorHex: String? = null
@@ -72,6 +81,7 @@ object GameFold {
                         }
                     } else {
                         val b = board
+                        val d = domino
                         if (b != null && players.size == 2) {
                             val actorSeat = players.indexOfFirst { it.equals(rec.actorMemberPubkey, ignoreCase = true) }
                             if (actorSeat == seatToMove) {
@@ -89,6 +99,19 @@ object GameFold {
                                         seatToMove = 1 - seatToMove
                                         lastMoveActorHex = rec.actorMemberPubkey
                                     }
+                                }
+                            }
+                        } else if (d != null && players.size == 2) {
+                            val actorSeat = players.indexOfFirst { it.equals(rec.actorMemberPubkey, ignoreCase = true) }
+                            val mv = Dominoes.decodeMove(Hex.decode(rec.payload))
+                            if (actorSeat == seatToMove && mv != null && d.isLegal(mv, seatToMove)) {
+                                domino = d.applying(mv, seatToMove)
+                                // A draw keeps the turn; a play or a
+                                // pass hands it over. Only plays and
+                                // passes can decide the game.
+                                if (mv.isPlay || mv.action == Dominoes.PASS_ACTION) {
+                                    seatToMove = 1 - seatToMove
+                                    lastMoveActorHex = rec.actorMemberPubkey
                                 }
                             }
                         } else if (players.size == 2) {
@@ -131,6 +154,17 @@ object GameFold {
                     is Chess.Outcome.Draw -> decidedDraw = true
                     is Chess.Outcome.Ongoing -> {}
                 }
+            } else if (domino != null) {
+                val d = domino!!
+                val ew = d.emptiedWinner
+                val bw = d.blockedWinner()
+                if (ew != null) {
+                    decided = players[ew]
+                } else if (bw != null) {
+                    decided = players[bw]
+                } else if (d.isBlockedDraw) {
+                    decidedDraw = true
+                }
             }
         }
         return FoldedGame(
@@ -147,6 +181,7 @@ object GameFold {
             chess = chess,
             decidedDraw = decidedDraw,
             lastMoveActorHex = lastMoveActorHex,
+            domino = domino,
         )
     }
 

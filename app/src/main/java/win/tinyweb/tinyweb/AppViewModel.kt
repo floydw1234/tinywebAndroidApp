@@ -2292,6 +2292,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Set out a new Connect Four game: I sit at seat 0 (red) and drop first. */
     fun setOutConnectFour(opponent: NodeUser) = setOut("connectfour", opponent)
 
+    /** Set out a new dominoes game: I sit at seat 0 and lead.
+     *  The deal comes from the game id, the same on both phones. */
+    fun setOutDominoes(opponent: NodeUser) = setOut("dominoes", opponent)
+
     private fun setOut(gameKind: String, opponent: NodeUser) = run {
         val id = identity() ?: return@run
         val gameId = Crypto.randomBytes(16)
@@ -2321,6 +2325,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun makeConnectFourMove(game: win.tinyweb.wire.FoldedGame, column: Int) = run {
         postGameRecord(game, "move", win.tinyweb.wire.ConnectFour.encodeMove(column))
+        refreshGamesInternal()
+    }
+
+    fun makeDominoMove(game: win.tinyweb.wire.FoldedGame, move: win.tinyweb.wire.Dominoes.Move) = run {
+        postGameRecord(game, "move", win.tinyweb.wire.Dominoes.encodeMove(move))
         refreshGamesInternal()
     }
 
