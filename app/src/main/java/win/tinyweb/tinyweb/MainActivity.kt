@@ -234,6 +234,7 @@ fun TinyWebApp(vm: AppViewModel = viewModel()) {
             Screen.BEDROOM -> BedroomScreen(vm, s)
             Screen.CHAT -> ChatScreen(vm, s)
             Screen.SETTINGS -> SettingsScreen(vm, s)
+            Screen.FRONT_DOOR -> FrontDoorScreen(vm, s)
             Screen.SCAN_ENTRY -> ScannerScreen(vm)
             Screen.FAMILY_MAP -> FamilyMapScreen(vm, s)
             Screen.TV_PLAYER -> TvPlayerScreen(vm, s)
@@ -703,7 +704,7 @@ private fun PendingScreen(vm: AppViewModel, s: UiState) {
             Button(onClick = { vm.pollEnrollment() }, enabled = !s.busy, modifier = Modifier.fillMaxWidth()) { IconText(Icons.Filled.Refresh, "Check now") }
             IconPillButton(Icons.Filled.Close, "Cancel", onClick = { vm.abandonJoin() }, modifier = Modifier.fillMaxWidth(), enabled = !s.busy)
         }
-        if (s.families.size > 1) IconPillButton(Icons.Filled.SwapHoriz, "Switch family", onClick = { vm.openSettings() }, modifier = Modifier.fillMaxWidth())
+        if (s.families.size > 1) IconPillButton(Icons.Filled.SwapHoriz, "Switch family", onClick = { vm.openFrontDoor() }, modifier = Modifier.fillMaxWidth())
     }
 }
 
@@ -827,11 +828,16 @@ private fun HouseScreen(vm: AppViewModel, s: UiState) {
             val open = s.games.count { !it.finished }
             if (open > 0) Text("$open game${if (open == 1) "" else "s"} on the table", color = MaterialTheme.colorScheme.primary)
         }
-        // The utility room is where Settings lives,
-        // like on the iPhone (William, Nov 20, 2026) -
-        // a room in the house, not a gear in a header.
-        GlassRoomCard(onClick = { vm.openSettings() }, modifier = Modifier.fillMaxWidth()) {
-            Text("Utility Room", fontWeight = FontWeight.SemiBold); Text("Let someone in · location · families")
+        // The bottom row of the house, like the
+        // iPhone's: the front door (letting people in
+        // lives there) and the utility room (settings).
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            GlassRoomCard(onClick = { vm.openFrontDoor() }, modifier = Modifier.weight(1f)) {
+                Text("Front Door", fontWeight = FontWeight.SemiBold); Text("Let someone in")
+            }
+            GlassRoomCard(onClick = { vm.openSettings() }, modifier = Modifier.weight(1f)) {
+                Text("Utility Room", fontWeight = FontWeight.SemiBold); Text("Settings")
+            }
         }
     }
 }
@@ -1417,14 +1423,15 @@ private fun FamilyMapScreen(vm: AppViewModel, s: UiState) {
     }
 }
 
+/**
+ * "Your families" — on the iPhone the same card sits
+ * at the front door and in the utility room: tap a
+ * family to switch to it.
+ */
 @Composable
-private fun SettingsScreen(vm: AppViewModel, s: UiState) {
-    val allApps = listOf("messages", "calendar", "photos", "location", "files")
-    Column(Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        BackTitleRow("Utility Room") { vm.goHouse() }
-        if (s.identity?.enrolled == true) InviteSomeoneSection(vm, s)
-        if (s.identity?.enrolled == true) LocationSection(vm, s)
-        Text("Families", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+private fun YourFamiliesCard(vm: AppViewModel, s: UiState) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("Your families", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
         s.families.forEachIndexed { i, f ->
             Card(onClick = { vm.switchFamily(i) }, modifier = Modifier.fillMaxWidth()) { Column(Modifier.padding(12.dp)) {
                 Text("${f.identity.displayName}${if (i == s.activeFamily) " — active" else ""}", fontWeight = FontWeight.SemiBold)
@@ -1432,7 +1439,47 @@ private fun SettingsScreen(vm: AppViewModel, s: UiState) {
                 Text(if (f.identity.enrolled) "Enrolled" else "Pending approval", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             } }
         }
-        IconPillButton(Icons.Filled.GroupAdd, "Add another family", onClick = { vm.addFamily() }, modifier = Modifier.fillMaxWidth())
+    }
+}
+
+/**
+ * "Set up a family" — the iPhone's scan card, worded
+ * the same, in the front door and the utility room.
+ */
+@Composable
+private fun SetUpFamilyCard(vm: AppViewModel) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("Set up a family", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+        Text("Scan the code inside a family box to set up a new family.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        IconPillButton(Icons.Filled.QrCodeScanner, "Scan a code to set up", onClick = { vm.addFamily() }, modifier = Modifier.fillMaxWidth())
+    }
+}
+
+/**
+ * The front door: joining lives here, like on the
+ * iPhone — your families, setting up another family,
+ * and the in-person approval for letting someone in.
+ * (It used to hide inside Settings; William, Nov 20,
+ * 2026: letting people in belongs at the front door.)
+ */
+@Composable
+private fun FrontDoorScreen(vm: AppViewModel, s: UiState) {
+    Column(Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        BackTitleRow("Front Door") { vm.goHouse() }
+        YourFamiliesCard(vm, s)
+        SetUpFamilyCard(vm)
+        if (s.identity?.enrolled == true) InviteSomeoneSection(vm, s)
+    }
+}
+
+@Composable
+private fun SettingsScreen(vm: AppViewModel, s: UiState) {
+    val allApps = listOf("messages", "calendar", "photos", "location", "files")
+    Column(Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        BackTitleRow("Utility Room") { vm.goHouse() }
+        YourFamiliesCard(vm, s)
+        if (s.identity?.enrolled == true) LocationSection(vm, s)
+        SetUpFamilyCard(vm)
         Text("Household sections (parent-only on the node)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
         val current = s.enabledApps ?: allApps
         allApps.forEach { app ->

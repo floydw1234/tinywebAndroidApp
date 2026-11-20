@@ -50,6 +50,7 @@ fun backActionFor(state: UiState): BackAction {
         Screen.CHAT ->
             if (state.chatGroup != null) BackAction.OpenLivingRoom else BackAction.GoHouse
         Screen.SETTINGS -> BackAction.GoHouse
+        Screen.FRONT_DOOR -> BackAction.GoHouse
         Screen.SCAN_ENTRY -> BackAction.CloseScanner
         Screen.FAMILY_MAP -> BackAction.OpenKitchen
         Screen.GAME_ROOM -> BackAction.GoHouse
