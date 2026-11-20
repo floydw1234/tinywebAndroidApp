@@ -1506,10 +1506,14 @@ private fun GameRoomScreen(vm: AppViewModel, s: UiState) {
             TextButton(onClick = { vm.goHouse() }) { Text("House") }
         }
         Text("The table", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-        if (s.games.isEmpty()) {
-            Text("No games yet. Set out the checkers and someone will wander over.")
+        // Finished games put themselves away (William,
+        // Nov 20, 2026): the table holds only live games;
+        // finished ones live on the trophy shelf.
+        val onTable = s.games.filter { !it.finished }
+        if (onTable.isEmpty()) {
+            Text("No games on the table right now. Set one out and someone will wander over.")
         }
-        s.games.forEach { g -> GameTableRow(vm, s, g) }
+        onTable.forEach { g -> GameTableRow(vm, s, g) }
         TrophyShelf(s)
         val kind = pickingFor
         if (pickingTournamentKind) {
