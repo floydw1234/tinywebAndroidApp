@@ -20,6 +20,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.imePadding
+import kotlinx.coroutines.delay
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.aspectRatio
@@ -1294,7 +1296,19 @@ private fun ChatScreen(vm: AppViewModel, s: UiState) {
         }
         if (missing.isEmpty()) vm.startCall(partner, video) else { pendingChatCallVideo = video; chatCallLauncher.launch(missing.toTypedArray()) }
     }
-    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    // Chat auto-refresh (William, Nov 20, 2026): while the
+    // chat is on screen, reload it every five seconds so new
+    // messages just appear - no refresh button needed.
+    LaunchedEffect(s.chatContext) {
+        while (true) {
+            delay(5000)
+            vm.pollChat()
+        }
+    }
+    // imePadding: the message box rides on top of the
+    // keyboard instead of hiding behind it (William,
+    // Nov 20, 2026).
+    Column(Modifier.fillMaxSize().imePadding(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             TextButton(onClick = { if (s.chatGroup != null) vm.openLivingRoom() else vm.goHouse() }) { Text("Back") }
             Text(s.chatTitle, style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(top = 6.dp))

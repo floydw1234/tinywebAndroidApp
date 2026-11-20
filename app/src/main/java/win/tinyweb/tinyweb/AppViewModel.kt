@@ -2703,6 +2703,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun loadChat() = run { loadChatInternal() }
 
+    /**
+     * Chat auto-refresh (William, Nov 20, 2026): reload the
+     * open thread quietly - no busy flag, so typing and the
+     * Send button never flicker while it polls, and a failed
+     * poll stays silent until the next one.
+     */
+    fun pollChat() {
+        viewModelScope.launch {
+            try { withContext(Dispatchers.IO) { loadChatInternal() } } catch (e: Exception) { }
+        }
+    }
+
     private suspend fun loadChatInternal() {
         val id = identity() ?: return; val s = _state.value; val c = client()
         val raw: List<TinyMessage>
