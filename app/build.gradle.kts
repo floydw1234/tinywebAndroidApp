@@ -35,6 +35,14 @@ fun String.asJavaStringLiteral(): String =
     "\"" + replace("\\", "\\\\").replace("\"", "\\\"") + "\""
 
 android {
+    packaging {
+        resources {
+            // Two of the glass-pass dependencies ship the
+            // same OSGi manifest path; it is metadata the
+            // app never reads.
+            excludes += "META-INF/versions/9/OSGI-INF/MANIFEST.MF"
+        }
+    }
     namespace = "win.tinyweb.tinyweb"
     compileSdk = 36
 
