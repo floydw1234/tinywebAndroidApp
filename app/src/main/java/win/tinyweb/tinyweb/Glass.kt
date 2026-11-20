@@ -6,7 +6,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -58,14 +57,12 @@ fun glassStyle(): HazeStyle {
 @Composable
 fun Modifier.glass(shape: Shape): Modifier {
     val state = LocalHazeState.current
+    // The clip leads: it wraps the effect node, so the
+    // blurred backdrop is cut to the shape too.
     val styled = if (state != null) {
-        hazeEffect(state = state, style = glassStyle()) {
-            blurredEdgeTreatment = BlurredEdgeTreatment.Shape(shape)
-        }
+        clip(shape).hazeEffect(state = state, style = glassStyle())
     } else {
         background(MaterialTheme.colorScheme.surface.copy(alpha = 0.85f), shape)
     }
-    return styled
-        .border(1.dp, Color.White.copy(alpha = 0.30f), shape)
-        .clip(shape)
+    return styled.border(1.dp, Color.White.copy(alpha = 0.30f), shape)
 }

@@ -650,7 +650,6 @@ private fun PendingScreen(vm: AppViewModel, s: UiState) {
     }
 }
 
-@Composable
 /** A room card in glass, matching the iPhone's cards. */
 @Composable
 private fun GlassRoomCard(onClick: () -> Unit, modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
