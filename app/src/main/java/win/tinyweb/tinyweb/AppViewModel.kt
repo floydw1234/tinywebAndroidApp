@@ -161,6 +161,8 @@ data class UiState(
     val gameChat: List<NodeClient.GameChatRow> = emptyList(),
     val gameError: String? = null,
     val groupCallMinimized: Boolean = false,
+    val syncStatus: win.tinyweb.wire.SyncStatus? = null,
+    val syncStatusError: String? = null,
 ) {
     val identity: Identity? get() = families.getOrNull(activeFamily)?.identity
 }
@@ -2664,7 +2666,20 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun openKitchen() { _state.update { it.copy(screen = Screen.KITCHEN) }; loadEvents(); loadLocations() }
-    fun openSettings() { _state.update { it.copy(screen = Screen.SETTINGS) }; loadHouse() }
+    fun openSettings() { _state.update { it.copy(screen = Screen.SETTINGS) }; loadHouse(); loadSyncStatus() }
+
+    fun loadSyncStatus() {
+        val id = identity() ?: return
+        if (!id.enrolled) return
+        viewModelScope.launch {
+            try {
+                val status = withContext(Dispatchers.IO) { client().syncStatus(id) }
+                _state.update { it.copy(syncStatus = status, syncStatusError = null) }
+            } catch (e: Exception) {
+                _state.update { it.copy(syncStatus = null, syncStatusError = "Couldn't reach the box to check sync.") }
+            }
+        }
+    }
     fun openFrontDoor() { _state.update { it.copy(screen = Screen.FRONT_DOOR) }; loadHouse() }
     fun goHouse() { stopTvPolling(); stopGamePolling(); _state.update { it.copy(screen = Screen.HOUSE, replyTo = null) }; loadHouse() }
 

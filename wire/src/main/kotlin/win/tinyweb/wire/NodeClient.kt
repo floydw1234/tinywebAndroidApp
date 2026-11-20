@@ -979,6 +979,13 @@ class NodeClient(var baseUrl: String, val apiKey: String = "") {
         }.filter { !it.deleted }
     }
 
+    /** GET /sync/status: records and blobs on this box, plus per-peer sync state. */
+    fun syncStatus(identity: Identity): SyncStatus {
+        val (code, bytes) = openConnection("GET", "/sync/status", "", identity, null, null)
+        if (!(code == 200)) throw httpFailure("sync status", bytes, code)
+        return parseSyncStatus(String(bytes, Charsets.UTF_8))
+    }
+
     /** Returns enabled apps, or null on failure (caller shows all + warning, per contract). */
     fun householdConfig(identity: Identity): List<String>? {
         val (code, bytes) = openConnection("GET", "/household/config", "", identity, null, null)
