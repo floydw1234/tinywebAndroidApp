@@ -219,7 +219,7 @@ fun TinyWebApp(vm: AppViewModel = viewModel()) {
     Column(Modifier.fillMaxSize().hazeSource(hazeState).padding(16.dp)) {
         // No banner (William, Nov 20, 2026): the app's name
         // does not need to sit at the top of every screen.
-        // Settings now lives on the House screen.
+        // Settings is the Utility Room, off the House screen.
         s.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         s.notice?.let { Text(it, color = MaterialTheme.colorScheme.primary) }
         s.configRefusal?.let { Text(it, color = MaterialTheme.colorScheme.error) }
@@ -798,7 +798,6 @@ private fun HouseScreen(vm: AppViewModel, s: UiState) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text("House", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
             IconButton(onClick = { vm.loadHouse() }, enabled = !s.busy) { Icon(Icons.Filled.Refresh, contentDescription = "Refresh") }
-            if (s.identity?.enrolled == true) IconButton(onClick = { vm.openSettings() }) { Icon(Icons.Filled.Settings, contentDescription = "Settings") }
         }
         s.identity?.let { Text("Welcome, ${it.displayName}") }
         Text("Bedrooms", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
@@ -827,6 +826,12 @@ private fun HouseScreen(vm: AppViewModel, s: UiState) {
             if (lobby != null) Text("Voice lobby is live", color = MaterialTheme.colorScheme.primary)
             val open = s.games.count { !it.finished }
             if (open > 0) Text("$open game${if (open == 1) "" else "s"} on the table", color = MaterialTheme.colorScheme.primary)
+        }
+        // The utility room is where Settings lives,
+        // like on the iPhone (William, Nov 20, 2026) -
+        // a room in the house, not a gear in a header.
+        GlassRoomCard(onClick = { vm.openSettings() }, modifier = Modifier.fillMaxWidth()) {
+            Text("Utility Room", fontWeight = FontWeight.SemiBold); Text("Let someone in · location · families")
         }
     }
 }
@@ -1416,7 +1421,7 @@ private fun FamilyMapScreen(vm: AppViewModel, s: UiState) {
 private fun SettingsScreen(vm: AppViewModel, s: UiState) {
     val allApps = listOf("messages", "calendar", "photos", "location", "files")
     Column(Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        BackTitleRow("Settings") { vm.goHouse() }
+        BackTitleRow("Utility Room") { vm.goHouse() }
         if (s.identity?.enrolled == true) InviteSomeoneSection(vm, s)
         if (s.identity?.enrolled == true) LocationSection(vm, s)
         Text("Families", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
