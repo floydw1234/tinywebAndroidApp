@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.Checkbox
@@ -45,6 +46,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -1277,6 +1279,8 @@ private fun ChatScreen(vm: AppViewModel, s: UiState) {
     var draft by remember(s.chatContext) { mutableStateOf("") }
     // Timestamps: dragging the conversation left reveals the time column.
     var showTimes by remember { mutableStateOf(false) }
+    val chatListState = rememberLazyListState()
+    var wasAtBottom by remember(s.chatContext) { mutableStateOf(true) }
     var menuFor by remember { mutableStateOf<ChatLine?>(null) }
     val chatContextForCall = androidx.compose.ui.platform.LocalContext.current
     var pendingChatCallVideo by remember { mutableStateOf<Boolean?>(null) }
@@ -1305,6 +1309,19 @@ private fun ChatScreen(vm: AppViewModel, s: UiState) {
             vm.pollChat()
         }
     }
+    // Follow the newest message (William, Nov 20, 2026):
+    // pinned to the bottom, new arrivals keep you there;
+    // your own sends always land in view. Scrolled up
+    // reading history, you are left alone.
+    LaunchedEffect(chatListState) {
+        snapshotFlow { chatListState.layoutInfo.visibleItemsInfo.lastOrNull()?.index to chatListState.layoutInfo.totalItemsCount }
+            .collect { (last, total) -> if (total > 0 && last != null) wasAtBottom = last >= total - 2 }
+    }
+    LaunchedEffect(s.chatLines.size) {
+        if (s.chatLines.isNotEmpty() && (wasAtBottom || s.chatLines.last().mine)) {
+            chatListState.animateScrollToItem(s.chatLines.lastIndex)
+        }
+    }
     // imePadding: the message box rides on top of the
     // keyboard instead of hiding behind it (William,
     // Nov 20, 2026).
@@ -1312,7 +1329,6 @@ private fun ChatScreen(vm: AppViewModel, s: UiState) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             TextButton(onClick = { if (s.chatGroup != null) vm.openLivingRoom() else vm.goHouse() }) { Text("Back") }
             Text(s.chatTitle, style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(top = 6.dp))
-            Button(onClick = { vm.loadChat() }, enabled = !s.busy) { Text("Refresh") }
         }
         if (s.chatPartner != null) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
@@ -1321,7 +1337,6 @@ private fun ChatScreen(vm: AppViewModel, s: UiState) {
             }
         }
         s.chatGroup?.let { g -> GroupCallSection(vm, s, g) }
-        Text("Oldest at top · drag left to ${if (showTimes) "hide" else "show"} times · long-press a message for reactions/reply", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Box(Modifier.weight(1f).fillMaxWidth().pointerInput(Unit) {
             detectHorizontalDragGestures { change, drag ->
                 change.consume()
@@ -1329,7 +1344,7 @@ private fun ChatScreen(vm: AppViewModel, s: UiState) {
                 if (drag > 8) showTimes = false
             }
         }) {
-            LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            LazyColumn(Modifier.fillMaxSize(), state = chatListState, verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 items(s.chatLines, key = { it.id }) { line ->
                     Box(Modifier.fillMaxWidth()) {
                         val extras = LocalTinyWebColors.current
