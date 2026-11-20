@@ -51,7 +51,9 @@ class GroupCallTest {
     @Test fun roomShowsJoinBannerFullMessageAndSummary() {
         val ui = source("java/win/tinyweb/tinyweb/MainActivity.kt")
         assertTrue(ui.contains("Group call going on — Join"))
-        assertTrue(ui.contains("Start group call"))
+        // One Join only: creating a call is never offered
+        // as its own action (William, Nov 20, 2026).
+        assertFalse(ui.contains("Start group call"))
         assertTrue(ui.contains("GroupCalls.FULL_MESSAGE"))
         assertTrue(ui.contains("groupCallSummaries"))
         assertEquals("Group call · 24 min · 3 people", GroupCalls.summaryLine(24 * 60, 3))
