@@ -69,7 +69,7 @@ class GroupCallTest {
         // 2026): the group screen offers no camera control.
         assertFalse(ui.contains("setGroupCallCameraOn"))
         assertTrue(ui.contains("leaveGroupCall"))
-        assertTrue(ui.contains("End call for everyone"))
+        assertTrue(ui.contains("End for everyone"))
     }
 
     @Test fun capMessageNamesSixPeople() {
