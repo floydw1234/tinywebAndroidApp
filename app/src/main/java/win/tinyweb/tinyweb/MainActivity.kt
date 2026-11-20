@@ -1882,7 +1882,7 @@ private fun ChessBoard(vm: AppViewModel, s: UiState, g: win.tinyweb.wire.FoldedG
     val flip = mySeat == 1
     Column(Modifier.fillMaxWidth().border(2.dp, MaterialTheme.colorScheme.outline)) {
         for (displayRow in 0..7) {
-            val row = if (flip) 7 - displayRow else displayRow
+            val row = if (flip) displayRow else 7 - displayRow
             Row(Modifier.fillMaxWidth()) {
                 for (displayCol in 0..7) {
                     val col = if (flip) 7 - displayCol else displayCol

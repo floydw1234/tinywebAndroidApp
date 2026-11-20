@@ -2154,6 +2154,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             while (true) {
                 kotlinx.coroutines.delay(3000)
                 try { withContext(Dispatchers.IO) { refreshGamesInternal() } } catch (e: Exception) { /* next tick retries */ }
+                // The voice lobby lives on group call notes:
+                // keep them fresh while in the game room so
+                // the banner shows a call the moment another
+                // phone starts or joins it.
+                try { withContext(Dispatchers.IO) { refreshGroupCallNotesSuspending() } } catch (e: Exception) { /* next tick retries */ }
             }
         }
     }
@@ -2477,6 +2482,21 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun setOut(gameKind: String, opponent: NodeUser) = run {
         val id = identity() ?: return@run
+        // One live match per kind against the same player:
+        // if one is already on the table, go back to it
+        // instead of setting out a second one.
+        refreshGamesInternal()
+        val meHex = Hex.encode(id.memberPubkey)
+        val existing = _state.value.games.firstOrNull {
+            !it.finished && it.gameKind == gameKind && it.players.size == 2 &&
+                it.players.map { p -> p.lowercase() }.toSet() ==
+                    setOf(meHex.lowercase(), opponent.pubkeyHex.lowercase())
+        }
+        if (existing != null) {
+            _state.update { it.copy(openGameIdHex = existing.gameIdHex, screen = Screen.GAME_MATCH) }
+            startGamePolling()
+            return@run
+        }
         val gameId = Crypto.randomBytes(16)
         val record = GameRecord(
             gameId = gameId,
