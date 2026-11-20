@@ -63,7 +63,7 @@ data class ChatLine(
 
 enum class Screen { FIRST_RUN, PENDING, HOUSE, LIVING_ROOM, KITCHEN, BEDROOM, CHAT, SETTINGS, FRONT_DOOR, ADD_FAMILY, SCAN_ENTRY, FAMILY_MAP, TV_PLAYER, GAME_ROOM, GAME_MATCH }
 
-/** A missed call left at the top of that person's bedroom (in memory; nothing about calls is stored). */
+/** A missed call left at the top of that person's bedroom (persisted per family on this device). */
 data class MissedCallNote(val memberHex: String, val atSeconds: Long, val isVideo: Boolean)
 
 /** An offer to leave a voice note, raised when my outgoing call never connected. */
@@ -180,7 +180,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     init {
         val fams = store.loadAll(); val active = store.activeIndex().coerceIn(0, maxOf(0, fams.size - 1))
         val enrolled = fams.getOrNull(active)?.identity?.enrolled == true
-        _state.update { it.copy(families = fams, activeFamily = active, screen = if (enrolled) Screen.HOUSE else if (fams.isEmpty()) Screen.FIRST_RUN else Screen.PENDING, nodeUrl = fams.getOrNull(active)?.identity?.nodeBaseUrl?.ifEmpty { it.nodeUrl } ?: it.nodeUrl, pairingCode = fams.getOrNull(active)?.pairingCode, enrollmentStatus = if (enrolled) null else "pending", parentInviteId = fams.getOrNull(active)?.parentInviteId, parentInviteCreatedAt = fams.getOrNull(active)?.parentInviteCreatedAt ?: 0L) }
+        val missed = fams.getOrNull(active)?.missedCalls?.toMap() ?: emptyMap()
+        _state.update { it.copy(families = fams, activeFamily = active, screen = if (enrolled) Screen.HOUSE else if (fams.isEmpty()) Screen.FIRST_RUN else Screen.PENDING, nodeUrl = fams.getOrNull(active)?.identity?.nodeBaseUrl?.ifEmpty { it.nodeUrl } ?: it.nodeUrl, pairingCode = fams.getOrNull(active)?.pairingCode, enrollmentStatus = if (enrolled) null else "pending", parentInviteId = fams.getOrNull(active)?.parentInviteId, parentInviteCreatedAt = fams.getOrNull(active)?.parentInviteCreatedAt ?: 0L, missedCalls = missed) }
         if (enrolled) { syncLocationRuntime(); loadHouse(); startCallPolling(); PushRegistrar.registerCurrentToken(getApplication()) } else if (fams.getOrNull(active)?.pairingCode != null) startPolling()
     }
 
@@ -204,6 +205,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val s = _state.value; val idx = s.activeFamily
         val fams = s.families.toMutableList(); if (idx !in fams.indices) return
         fams[idx] = transform(fams[idx]); _state.update { it.copy(families = fams) }; persist()
+    }
+
+    private fun markMissedCall(peerMemberHex: String, isVideo: Boolean) {
+        val note = MissedCallNote(peerMemberHex, System.currentTimeMillis() / 1000, isVideo)
+        val key = peerMemberHex.lowercase()
+        _state.update { it.copy(missedCalls = it.missedCalls + (key to note)) }
+        updateActiveFamily { fam -> fam.missedCalls[key] = note; fam }
     }
     fun setNodeUrl(url: String) = _state.update { it.copy(nodeUrl = url.trim()) }
 
@@ -1176,9 +1184,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 else try { engine.addRemoteCandidate(payloadJson) } catch (e: Exception) { }
             }
             override fun onMissedCall(peerMemberHex: String, callIdHex: String, isVideo: Boolean) {
-                _state.update {
-                    it.copy(missedCalls = it.missedCalls + (peerMemberHex.lowercase() to MissedCallNote(peerMemberHex, System.currentTimeMillis() / 1000, isVideo)))
-                }
+                markMissedCall(peerMemberHex, isVideo)
             }
             override fun onCallEnded(reason: String) {
                 lastCallEndedReason = reason
@@ -1461,8 +1467,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         try { callEngine?.setSpeakerOn(on) } catch (e: Exception) { android.util.Log.e(CALL_LOG_TAG, "audio: view-model speaker on=$on failed: ${e.message}", e) }
     }
 
-    fun dismissMissed(memberHex: String) =
-        _state.update { it.copy(missedCalls = it.missedCalls - memberHex.lowercase()) }
+    fun dismissMissed(memberHex: String) {
+        val key = memberHex.lowercase()
+        _state.update { it.copy(missedCalls = it.missedCalls - key) }
+        updateActiveFamily { fam -> fam.missedCalls.remove(key); fam }
+    }
 
     // ---- K34: missed-call voice notes ----
 
@@ -2832,7 +2841,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val fams = _state.value.families; val id = fams.getOrNull(index)?.identity
         stopJoinerPresence(); stopPolling(); stopTvPolling(); cancelTvAutoOff(); stopCallPolling()
         callMachine?.endCall(); callMachine = null; callSince = 0L; closeCallEngine()
-        _state.update { it.copy(call = CallSnapshot(), missedCalls = emptyMap(), callError = null) }
+        val missed = fams.getOrNull(index)?.missedCalls?.toMap() ?: emptyMap()
+        _state.update { it.copy(call = CallSnapshot(), missedCalls = missed, callError = null) }
         _state.update { it.copy(activeFamily = index, screen = if (id?.enrolled == true) Screen.HOUSE else Screen.PENDING, members = emptyList(), groups = emptyList(), bulletin = null, chatLines = emptyList(), replyTo = null, locations = emptyList(), placeNames = emptyMap(), locationMessage = null, pairingCode = fams.getOrNull(index)?.pairingCode, parentInviteId = fams.getOrNull(index)?.parentInviteId, parentInviteCreatedAt = fams.getOrNull(index)?.parentInviteCreatedAt ?: 0L, expectedJoinerName = null, nearbyJoiners = emptyList()) }
         persist(); syncLocationRuntime(); if (id?.enrolled == true) loadHouse() else if (fams.getOrNull(index)?.pairingCode != null) startPolling()
     }

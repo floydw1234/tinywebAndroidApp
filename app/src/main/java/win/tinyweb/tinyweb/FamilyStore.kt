@@ -36,6 +36,8 @@ data class Family(
     /** K18: this family's current parent invite (not a secret) and when it was minted. */
     val parentInviteId: String? = null,
     val parentInviteCreatedAt: Long = 0L,
+    /** K7: local missed-call banners per member (device-only; not synced). */
+    val missedCalls: MutableMap<String, MissedCallNote> = mutableMapOf(),
 ) {
     val id: String get() = identity.memberHex()
 }
@@ -76,6 +78,7 @@ class FamilyStore(context: Context) {
                 watchStamp = p.getOrNull(19)?.toLongOrNull() ?: 0L,
                 parentInviteId = p.getOrNull(20)?.takeIf { it.isNotEmpty() },
                 parentInviteCreatedAt = p.getOrNull(21)?.toLongOrNull() ?: 0L,
+                missedCalls = MissedCallNotesCodec.decode(p.getOrNull(22) ?: ""),
             )
         }
     }
@@ -101,6 +104,7 @@ class FamilyStore(context: Context) {
                 f.watchStamp.toString(),
                 f.parentInviteId ?: "",
                 f.parentInviteCreatedAt.toString(),
+                MissedCallNotesCodec.encode(f.missedCalls),
             ).joinToString(SEP)
         }
         val cipher = Cipher.getInstance(TRANSFORMATION); cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
