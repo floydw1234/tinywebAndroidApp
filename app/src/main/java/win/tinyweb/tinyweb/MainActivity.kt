@@ -26,9 +26,46 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.CallEnd
+import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.Chat
+import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DeleteForever
+import androidx.compose.material.icons.filled.Done
+import androidx.compose.material.icons.filled.DoorFront
+import androidx.compose.material.icons.filled.EventSeat
+import androidx.compose.material.icons.filled.Flag
+import androidx.compose.material.icons.filled.Forward30
+import androidx.compose.material.icons.filled.GroupAdd
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.MicOff
+import androidx.compose.material.icons.filled.OpenInFull
+import androidx.compose.material.icons.filled.PanTool
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PersonAdd
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.PowerSettingsNew
+import androidx.compose.material.icons.filled.QrCodeScanner
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Replay30
+import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Shuffle
+import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.SportsEsports
+import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material.icons.filled.Tv
+import androidx.compose.material.icons.filled.Undo
 import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material.icons.filled.VideocamOff
+import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -80,6 +117,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -91,6 +129,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import win.tinyweb.tinyweb.ui.theme.LocalTinyWebColors
 import win.tinyweb.tinyweb.ui.theme.PlayerBackground
 import win.tinyweb.tinyweb.ui.theme.PlayerOnBackground
@@ -178,10 +217,9 @@ fun TinyWebApp(vm: AppViewModel = viewModel()) {
     CompositionLocalProvider(LocalHazeState provides hazeState) {
     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).background(appGradient())) {
     Column(Modifier.fillMaxSize().hazeSource(hazeState).padding(16.dp)) {
-        Row(Modifier.fillMaxWidth().glass(RoundedCornerShape(28.dp)).padding(horizontal = 16.dp, vertical = 6.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Text("TinyWeb", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-            if (s.identity?.enrolled == true && s.screen != Screen.SETTINGS) IconButton(onClick = { vm.openSettings() }) { Icon(Icons.Filled.Settings, contentDescription = "Settings") }
-        }
+        // No banner (William, Nov 20, 2026): the app's name
+        // does not need to sit at the top of every screen.
+        // Settings now lives on the House screen.
         s.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         s.notice?.let { Text(it, color = MaterialTheme.colorScheme.primary) }
         s.configRefusal?.let { Text(it, color = MaterialTheme.colorScheme.error) }
@@ -245,14 +283,14 @@ private fun GroupCallSection(vm: AppViewModel, s: UiState, group: win.tinyweb.wi
             if (live.isFull) {
                 Text(win.tinyweb.wire.GroupCalls.FULL_MESSAGE, color = MaterialTheme.colorScheme.error)
             } else {
-                Button(onClick = { request("join") }, modifier = Modifier.fillMaxWidth()) { Text("Join") }
+                IconPillButton(Icons.Filled.Call, "Join", onClick = { request("join") }, modifier = Modifier.fillMaxWidth())
             }
         } else {
             // One door: Join. If the room is empty this starts
             // the call behind the scenes (startGroupCall joins
             // a standing call instead) - the user never picks
             // between creating and joining.
-            Button(onClick = { request("start") }, modifier = Modifier.fillMaxWidth()) { Text("Join") }
+            IconPillButton(Icons.Filled.Call, "Join", onClick = { request("start") }, modifier = Modifier.fillMaxWidth())
         }
         summary?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         s.groupCallError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
@@ -347,19 +385,24 @@ private fun GroupCallOverlay(vm: AppViewModel, s: UiState) {
                 }
                 if (s.groupCallTiles.size <= 1) Text("Waiting for others to join\u2026", color = PlayerOnBackground.copy(alpha = 0.7f))
             }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TextButton(onClick = { vm.setGroupCallMuted(!s.callMuted) }, modifier = Modifier.weight(1f)) {
-                    Text(if (s.callMuted) "Unmute" else "Mute")
-                }
-                TextButton(onClick = { vm.setGroupCallMinimized(true) }, modifier = Modifier.weight(1f)) {
-                    Text("Hide")
-                }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                LabeledIconButton(
+                    if (s.callMuted) Icons.Filled.MicOff else Icons.Filled.Mic,
+                    if (s.callMuted) "Unmute" else "Mute",
+                    onClick = { vm.setGroupCallMuted(!s.callMuted) },
+                )
+                LabeledIconButton(
+                    Icons.Filled.KeyboardArrowDown, "Hide",
+                    onClick = { vm.setGroupCallMinimized(true) },
+                )
+                LabeledIconButton(
+                    Icons.Filled.CallEnd,
+                    if (iAmStarter) "End" else "Leave",
+                    onClick = { vm.leaveGroupCall() },
+                    containerColor = MaterialTheme.colorScheme.error,
+                    contentColor = MaterialTheme.colorScheme.onError,
+                )
             }
-            Button(
-                onClick = { vm.leaveGroupCall() },
-                modifier = Modifier.fillMaxWidth(),
-                colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
-            ) { Text(if (iAmStarter) "End call for everyone" else "Leave") }
         }
     }
 }
@@ -423,22 +466,22 @@ private fun VoiceNoteOfferDialog(vm: AppViewModel, s: UiState, offer: VoiceNoteO
         confirmButton = {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (recording) {
-                    Button(onClick = { stopRecording() }) { Text("Stop") }
+                    Button(onClick = { stopRecording() }) { IconText(Icons.Filled.Stop, "Stop") }
                 } else {
                     Button(onClick = {
                         recordedFile = null
                         if (androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED) startRecording()
                         else permissionLauncher.launch(android.Manifest.permission.RECORD_AUDIO)
-                    }) { Text(if (recordedFile != null) "Record again" else "Record") }
+                    }) { IconText(Icons.Filled.Mic, if (recordedFile != null) "Record again" else "Record") }
                     Button(
                         onClick = { val f = recordedFile; if (f != null) vm.sendVoiceNote(offer, f.readBytes(), durationSec) },
                         enabled = recordedFile != null,
-                    ) { Text("Send") }
+                    ) { IconText(Icons.AutoMirrored.Filled.Send, "Send") }
                 }
             }
         },
         dismissButton = {
-            TextButton(onClick = { cleanup(); vm.dismissVoiceNoteOffer() }) { Text("Not now") }
+            TextButton(onClick = { cleanup(); vm.dismissVoiceNoteOffer() }) { IconText(Icons.Filled.Close, "Not now") }
         },
     )
 }
@@ -524,28 +567,45 @@ private fun CallOverlay(vm: AppViewModel, s: UiState) {
                     s.callError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 }
                 if (call.phase == CallPhase.INCOMING) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Button(onClick = { acceptWithPermissions() }, modifier = Modifier.weight(1f)) { Text("Answer") }
-                        TextButton(onClick = { vm.declineCall() }, modifier = Modifier.weight(1f)) { Text("Decline") }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                        LabeledIconButton(
+                            Icons.Filled.Call, "Answer",
+                            onClick = { acceptWithPermissions() },
+                            containerColor = Color(0xFF2E7D32),
+                            contentColor = Color.White,
+                        )
+                        LabeledIconButton(
+                            Icons.Filled.CallEnd, "Decline",
+                            onClick = { vm.declineCall() },
+                            containerColor = MaterialTheme.colorScheme.error,
+                            contentColor = MaterialTheme.colorScheme.onError,
+                        )
                     }
                 } else {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            TextButton(onClick = { vm.setCallMuted(!s.callMuted) }, modifier = Modifier.weight(1f)) {
-                                Text(if (s.callMuted) "Unmute" else "Mute")
-                            }
-                            if (video) TextButton(onClick = { vm.setCallCameraOn(!s.callCameraOn) }, modifier = Modifier.weight(1f)) {
-                                Text(if (s.callCameraOn) "Camera off" else "Camera on")
-                            }
-                            TextButton(onClick = { vm.setCallSpeakerOn(!s.callSpeakerOn) }, modifier = Modifier.weight(1f)) {
-                                Text(if (s.callSpeakerOn) "Speaker on" else "Speaker off")
-                            }
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                            LabeledIconButton(
+                                if (s.callMuted) Icons.Filled.MicOff else Icons.Filled.Mic,
+                                if (s.callMuted) "Unmute" else "Mute",
+                                onClick = { vm.setCallMuted(!s.callMuted) },
+                            )
+                            if (video) LabeledIconButton(
+                                if (s.callCameraOn) Icons.Filled.Videocam else Icons.Filled.VideocamOff,
+                                if (s.callCameraOn) "Camera on" else "Camera off",
+                                onClick = { vm.setCallCameraOn(!s.callCameraOn) },
+                            )
+                            LabeledIconButton(
+                                Icons.Filled.VolumeUp,
+                                if (s.callSpeakerOn) "Speaker on" else "Speaker off",
+                                onClick = { vm.setCallSpeakerOn(!s.callSpeakerOn) },
+                            )
                         }
-                        Button(
+                        LabeledIconButton(
+                            Icons.Filled.CallEnd, "End call",
                             onClick = { vm.endCall() },
-                            modifier = Modifier.fillMaxWidth(),
-                            colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
-                        ) { Text("End call") }
+                            containerColor = MaterialTheme.colorScheme.error,
+                            contentColor = MaterialTheme.colorScheme.onError,
+                        )
                     }
                 }
             }
@@ -564,10 +624,7 @@ private fun ScannerScreen(vm: AppViewModel) {
         androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
     ) { granted -> cameraGranted = granted; denied = !granted }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            TextButton(onClick = { vm.closeScanner() }) { Text("Cancel") }
-            Text("Scan a code", style = MaterialTheme.typography.titleLarge)
-        }
+        BackTitleRow("Scan a code") { vm.closeScanner() }
         if (denied) {
             Text("TinyWeb needs the camera to scan codes. Open Settings, tap Apps, TinyWeb, Permissions, allow Camera, then try again.", color = MaterialTheme.colorScheme.error)
         }
@@ -578,7 +635,7 @@ private fun ScannerScreen(vm: AppViewModel) {
             )
         } else {
             Text("We need the camera so you can scan a code. Nothing is typed in.")
-            Button(onClick = { launcher.launch(android.Manifest.permission.CAMERA) }, modifier = Modifier.fillMaxWidth()) { Text("Allow camera") }
+            Button(onClick = { launcher.launch(android.Manifest.permission.CAMERA) }, modifier = Modifier.fillMaxWidth()) { IconText(Icons.Filled.CameraAlt, "Allow camera") }
         }
     }
 }
@@ -604,18 +661,18 @@ private fun FirstRunScreen(vm: AppViewModel, s: UiState) {
             Button(onClick = {
                 if (androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.CAMERA) == android.content.pm.PackageManager.PERMISSION_GRANTED) vm.openEntryScanner()
                 else cameraLauncher.launch(android.Manifest.permission.CAMERA)
-            }, enabled = !s.busy, modifier = Modifier.fillMaxWidth()) { Text("Scan a code") }
+            }, enabled = !s.busy, modifier = Modifier.fillMaxWidth()) { IconText(Icons.Filled.QrCodeScanner, "Scan a code") }
         } else if (scannedSetup) {
             Text("This phone will look after your family. You can add everyone else next.")
             OutlinedTextField(name, { name = it }, label = { Text("Your name") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-            Button(onClick = { vm.submitScannedEntry(name) }, enabled = !s.busy && name.isNotBlank(), modifier = Modifier.fillMaxWidth()) { Text("Set up my family") }
+            Button(onClick = { vm.submitScannedEntry(name) }, enabled = !s.busy && name.isNotBlank(), modifier = Modifier.fillMaxWidth()) { IconText(Icons.Filled.Home, "Set up my family") }
         } else if (scannedJoin) {
             Text("Nearly there — we just need your name.")
             OutlinedTextField(name, { name = it }, label = { Text("Your name") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-            Button(onClick = { vm.submitScannedEntry(name) }, enabled = !s.busy && name.isNotBlank(), modifier = Modifier.fillMaxWidth()) { Text("Join my family") }
+            Button(onClick = { vm.submitScannedEntry(name) }, enabled = !s.busy && name.isNotBlank(), modifier = Modifier.fillMaxWidth()) { IconText(Icons.Filled.GroupAdd, "Join my family") }
         }
-        if (s.entryRoute != null) TextButton(onClick = { vm.clearEntryRoute() }, enabled = !s.busy, modifier = Modifier.fillMaxWidth()) { Text("Start over") }
-        if (s.screen == Screen.ADD_FAMILY) TextButton(onClick = { vm.goHouse() }, modifier = Modifier.fillMaxWidth()) { Text("Back") }
+        if (s.entryRoute != null) IconPillButton(Icons.Filled.RestartAlt, "Start over", onClick = { vm.clearEntryRoute() }, modifier = Modifier.fillMaxWidth(), enabled = !s.busy)
+        if (s.screen == Screen.ADD_FAMILY) IconPillButton(Icons.AutoMirrored.Filled.ArrowBack, "Back", onClick = { vm.goHouse() }, modifier = Modifier.fillMaxWidth())
         if (s.busy) Text("Working…")
     }
 }
@@ -641,12 +698,89 @@ private fun PendingScreen(vm: AppViewModel, s: UiState) {
         }
         s.bleJoinerMessage?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         if (dead) {
-            Button(onClick = { vm.abandonJoin() }, enabled = !s.busy, modifier = Modifier.fillMaxWidth()) { Text("Start over") }
+            Button(onClick = { vm.abandonJoin() }, enabled = !s.busy, modifier = Modifier.fillMaxWidth()) { IconText(Icons.Filled.RestartAlt, "Start over") }
         } else {
-            Button(onClick = { vm.pollEnrollment() }, enabled = !s.busy, modifier = Modifier.fillMaxWidth()) { Text("Check now") }
-            TextButton(onClick = { vm.abandonJoin() }, enabled = !s.busy, modifier = Modifier.fillMaxWidth()) { Text("Cancel") }
+            Button(onClick = { vm.pollEnrollment() }, enabled = !s.busy, modifier = Modifier.fillMaxWidth()) { IconText(Icons.Filled.Refresh, "Check now") }
+            IconPillButton(Icons.Filled.Close, "Cancel", onClick = { vm.abandonJoin() }, modifier = Modifier.fillMaxWidth(), enabled = !s.busy)
         }
-        if (s.families.size > 1) TextButton(onClick = { vm.openSettings() }, modifier = Modifier.fillMaxWidth()) { Text("Switch family") }
+        if (s.families.size > 1) IconPillButton(Icons.Filled.SwapHoriz, "Switch family", onClick = { vm.openSettings() }, modifier = Modifier.fillMaxWidth())
+    }
+}
+
+/**
+ * Button content that is never words alone: an icon,
+ * then the words (William, Nov 20, 2026 — he does not
+ * like buttons that just have text).
+ */
+@Composable
+private fun IconText(icon: ImageVector, label: String) {
+    Icon(icon, contentDescription = null, modifier = Modifier.size(18.dp))
+    Spacer(Modifier.width(6.dp))
+    Text(label)
+}
+
+/** A primary action as a glass pill: icon first, words second. */
+@Composable
+private fun IconPillButton(
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+) {
+    Row(
+        modifier.glass(RoundedCornerShape(24.dp)).clickable(enabled = enabled, onClick = onClick).padding(horizontal = 16.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(icon, contentDescription = null, modifier = Modifier.size(20.dp))
+        Spacer(Modifier.width(8.dp))
+        Text(label, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+/**
+ * A round icon control with its name underneath — the
+ * call-screen and TV-remote pattern, like the iPhone's.
+ */
+@Composable
+private fun LabeledIconButton(
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    containerColor: Color = MaterialTheme.colorScheme.surfaceVariant,
+    contentColor: Color = MaterialTheme.colorScheme.onSurfaceVariant,
+) {
+    Column(
+        modifier,
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        FilledIconButton(
+            onClick = onClick,
+            enabled = enabled,
+            modifier = Modifier.size(52.dp),
+            colors = androidx.compose.material3.IconButtonDefaults.filledIconButtonColors(
+                containerColor = containerColor,
+                contentColor = contentColor,
+                disabledContainerColor = containerColor.copy(alpha = 0.4f),
+                disabledContentColor = contentColor.copy(alpha = 0.4f),
+            ),
+        ) { Icon(icon, contentDescription = label, modifier = Modifier.size(26.dp)) }
+        Text(label, style = MaterialTheme.typography.labelSmall)
+    }
+}
+
+/** Screen-top row: a back arrow and the screen's name. No banner. */
+@Composable
+private fun BackTitleRow(title: String, onBack: () -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        IconButton(onClick = onBack) {
+            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+        }
+        Text(title, style = MaterialTheme.typography.titleLarge)
     }
 }
 
@@ -661,7 +795,11 @@ private fun HouseScreen(vm: AppViewModel, s: UiState) {
     val apps = s.enabledApps
     fun appOn(name: String) = apps == null || name in apps
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text("House", style = MaterialTheme.typography.titleLarge)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("House", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+            IconButton(onClick = { vm.loadHouse() }, enabled = !s.busy) { Icon(Icons.Filled.Refresh, contentDescription = "Refresh") }
+            if (s.identity?.enrolled == true) IconButton(onClick = { vm.openSettings() }) { Icon(Icons.Filled.Settings, contentDescription = "Settings") }
+        }
         s.identity?.let { Text("Welcome, ${it.displayName}") }
         Text("Bedrooms", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -690,7 +828,6 @@ private fun HouseScreen(vm: AppViewModel, s: UiState) {
             val open = s.games.count { !it.finished }
             if (open > 0) Text("$open game${if (open == 1) "" else "s"} on the table", color = MaterialTheme.colorScheme.primary)
         }
-        Button(onClick = { vm.loadHouse() }, enabled = !s.busy) { Text("Refresh") }
     }
 }
 
@@ -704,8 +841,8 @@ private fun HouseScreen(vm: AppViewModel, s: UiState) {
 private fun ShelfList(vm: AppViewModel, s: UiState) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("On the shelf", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-            Button(onClick = { vm.loadWatch() }, enabled = !s.busy) { Text("Refresh") }
+            Text("On the shelf", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+            IconButton(onClick = { vm.loadWatch() }, enabled = !s.busy) { Icon(Icons.Filled.Refresh, contentDescription = "Refresh") }
         }
         Text(
             "Everything on the shelf is watched together on the TV.",
@@ -748,8 +885,13 @@ private fun TvCard(vm: AppViewModel, s: UiState) {
                     Text("Pick something from the shelf below to turn it on — you will hold the remote.")
                     if (s.watchItems.isEmpty()) Text("Nothing on the shelf yet — the shelf is filled from the family web page.")
                     s.watchItems.forEach { item ->
-                        TextButton(onClick = { vm.turnOnTv(item) }, modifier = Modifier.fillMaxWidth()) {
-                            Text("Turn on with ${item.title}")
+                        Row(
+                            Modifier.fillMaxWidth().clickable { vm.turnOnTv(item) }.padding(vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(Icons.Filled.PlayArrow, contentDescription = null)
+                            Text("Turn on with ${item.title}", fontWeight = FontWeight.SemiBold)
                         }
                     }
                 } else {
@@ -779,30 +921,35 @@ private fun TvCard(vm: AppViewModel, s: UiState) {
                     val meDevice = s.identity?.deviceHex() ?: ""
                     val holder = win.tinyweb.wire.TvMath.isRemoteHolder(tv, meHex, meDevice)
                     val canCtl = win.tinyweb.wire.TvMath.canControl(tv, meHex, meDevice)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = { vm.openTvPlayer() }) { Text("Join the TV") }
-                        if (s.tvSeated) TextButton(onClick = { vm.leaveCouch() }) { Text("Leave couch") }
-                        else TextButton(onClick = { vm.sitOnCouch() }) { Text("Sit on couch") }
+                    Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                        LabeledIconButton(Icons.Filled.Tv, "Join the TV", onClick = { vm.openTvPlayer() })
+                        if (s.tvSeated) LabeledIconButton(Icons.Filled.EventSeat, "Leave couch", onClick = { vm.leaveCouch() })
+                        else LabeledIconButton(Icons.Filled.EventSeat, "Sit on couch", onClick = { vm.sitOnCouch() })
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = { vm.tvPlayPause(live) }, enabled = canCtl) { Text(if (tv.status == "playing") "Pause" else "Play") }
-                        TextButton(onClick = { vm.tvSeekTo(live + 30) }, enabled = canCtl) { Text("+30s") }
-                        TextButton(onClick = { vm.turnOffTv() }, enabled = canCtl) { Text("Turn off") }
+                    Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                        LabeledIconButton(if (tv.status == "playing") Icons.Filled.Pause else Icons.Filled.PlayArrow, if (tv.status == "playing") "Pause" else "Play", onClick = { vm.tvPlayPause(live) }, enabled = canCtl)
+                        LabeledIconButton(Icons.Filled.Forward30, "+30s", onClick = { vm.tvSeekTo(live + 30) }, enabled = canCtl)
+                        LabeledIconButton(Icons.Filled.PowerSettingsNew, "Turn off", onClick = { vm.turnOffTv() }, enabled = canCtl)
                     }
                     if (!holder) {
                         Text("Only ${nameOf(tv.remoteMemberHex)} holds the remote. A parent can still control the TV — the family box will refuse anyone else, in plain words above.", style = MaterialTheme.typography.bodySmall, color = PlayerOnBackground.copy(alpha = 0.7f))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            TextButton(onClick = { vm.askForRemote() }) { Text("Ask for remote") }
+                            IconPillButton(Icons.Filled.PanTool, "Ask for remote", onClick = { vm.askForRemote() })
                             // Parent attempt: goes through the publish path; a non-parent 403 is surfaced, never silent.
-                            TextButton(onClick = { vm.tvPlayPause(live) }) { Text("Parent: ${if (tv.status == "playing") "pause" else "play"}") }
+                            IconPillButton(if (tv.status == "playing") Icons.Filled.Pause else Icons.Filled.PlayArrow, "Parent: ${if (tv.status == "playing") "pause" else "play"}", onClick = { vm.tvPlayPause(live) })
                         }
                     }
                     if (holder || canCtl) {
-                        TextButton(onClick = { passOpen = !passOpen }) { Text("Pass remote") }
+                        IconPillButton(Icons.Filled.SwapHoriz, "Pass remote", onClick = { passOpen = !passOpen })
                         if (passOpen) {
                             s.members.filter { !it.pubkeyHex.equals(tv.remoteMemberHex, ignoreCase = true) }.forEach { m ->
-                                TextButton(onClick = { vm.passRemoteTo(m); passOpen = false }, modifier = Modifier.fillMaxWidth()) {
-                                    Text("Give remote to ${m.username}")
+                                Row(
+                                    Modifier.fillMaxWidth().clickable { vm.passRemoteTo(m); passOpen = false }.padding(vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Icon(Icons.Filled.SwapHoriz, contentDescription = null)
+                                    Text("Give remote to ${m.username}", fontWeight = FontWeight.SemiBold)
                                 }
                             }
                         }
@@ -823,7 +970,7 @@ private fun TvCard(vm: AppViewModel, s: UiState) {
                             label = { Text("Say something (${chatText.length}/500)") },
                             modifier = Modifier.weight(1f), singleLine = true,
                         )
-                        Button(onClick = { vm.sendCouchChat(chatText); chatText = "" }, enabled = chatText.isNotBlank()) { Text("Send") }
+                        FilledIconButton(onClick = { vm.sendCouchChat(chatText); chatText = "" }, enabled = chatText.isNotBlank(), shape = CircleShape) { Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send") }
                     }
                 }
             }
@@ -837,7 +984,7 @@ private fun TvPlayerScreen(vm: AppViewModel, s: UiState) {
     val tv = s.tvState
     if (item == null || tv == null || !tv.isOn) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            TextButton(onClick = { vm.closeTvPlayer() }) { Text("Living Room") }
+            BackTitleRow("Living Room") { vm.closeTvPlayer() }
             Text("The TV is off.")
         }
         return
@@ -908,9 +1055,9 @@ private fun TvPlayerScreen(vm: AppViewModel, s: UiState) {
     }
     CompositionLocalProvider(LocalContentColor provides PlayerOnBackground) {
     Column(Modifier.fillMaxSize().background(PlayerBackground).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            TextButton(onClick = { vm.closeTvPlayer() }) { Text("Living Room") }
-            Text(item.title, style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(top = 6.dp))
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            IconButton(onClick = { vm.closeTvPlayer() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
+            Text(item.title, style = MaterialTheme.typography.titleLarge)
         }
         if (s.tvPlayerUrl == null) {
             Text("Joining the TV…")
@@ -930,25 +1077,30 @@ private fun TvPlayerScreen(vm: AppViewModel, s: UiState) {
             else if (iHoldRemote) "You hold the remote." else "Following the TV — drift past ${win.tinyweb.wire.TvMath.DRIFT_THRESHOLD_SECONDS}s is corrected.",
             style = MaterialTheme.typography.bodySmall, color = PlayerOnBackground.copy(alpha = 0.7f),
         )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(
+        Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+            LabeledIconButton(
+                if (tv.status == "playing") Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                if (tv.status == "playing") "Pause" else "Play",
                 onClick = { vm.tvPlayPause(player.currentPosition / 1000) },
                 enabled = win.tinyweb.wire.TvMath.canControl(tv, meHex, meDevice),
-            ) { Text(if (tv.status == "playing") "Pause" else "Play") }
-            TextButton(
+            )
+            LabeledIconButton(
+                Icons.Filled.Replay30, "-30s",
                 onClick = { vm.tvSeekTo((player.currentPosition / 1000 - 30).coerceAtLeast(0L)) },
                 enabled = win.tinyweb.wire.TvMath.canControl(tv, meHex, meDevice),
-            ) { Text("-30s") }
-            TextButton(
+            )
+            LabeledIconButton(
+                Icons.Filled.Forward30, "+30s",
                 onClick = { vm.tvSeekTo(player.currentPosition / 1000 + 30) },
                 enabled = win.tinyweb.wire.TvMath.canControl(tv, meHex, meDevice),
-            ) { Text("+30s") }
-            TextButton(
+            )
+            LabeledIconButton(
+                Icons.Filled.PowerSettingsNew, "Turn off",
                 onClick = { vm.turnOffTv() },
                 enabled = win.tinyweb.wire.TvMath.canControl(tv, meHex, meDevice),
-            ) { Text("Turn off") }
+            )
         }
-        if (!iHoldRemote) TextButton(onClick = { vm.askForRemote() }) { Text("Ask for remote") }
+        if (!iHoldRemote) IconPillButton(Icons.Filled.PanTool, "Ask for remote", onClick = { vm.askForRemote() })
         s.tvRefusal?.let { Text(it, color = MaterialTheme.colorScheme.error) }
     }
     }
@@ -957,10 +1109,7 @@ private fun TvPlayerScreen(vm: AppViewModel, s: UiState) {
 @Composable
 private fun LivingRoomScreen(vm: AppViewModel, s: UiState) {
     Column(Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            TextButton(onClick = { vm.goHouse() }) { Text("House") }
-            Text("Living Room", style = MaterialTheme.typography.titleLarge)
-        }
+        BackTitleRow("Living Room") { vm.goHouse() }
         s.bulletin?.let { b ->
             Card(onClick = { vm.openGroupChat(b) }, modifier = Modifier.fillMaxWidth()) { Column(Modifier.padding(14.dp)) {
                 Text("📋 Family bulletin — ${b.name}", fontWeight = FontWeight.SemiBold); Text("Everyone in the family")
@@ -1002,24 +1151,21 @@ private fun BedroomScreen(vm: AppViewModel, s: UiState) {
         if (missing.isEmpty()) vm.startCall(m, video) else { pendingCallVideo = video; callPermissionLauncher.launch(missing.toTypedArray()) }
     }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            TextButton(onClick = { vm.goHouse() }) { Text("House") }
-            Text(m.username, style = MaterialTheme.typography.titleLarge)
-        }
+        BackTitleRow(m.username) { vm.goHouse() }
         // Missed-call note at the top of this person's bedroom.
         val missed = s.missedCalls[m.pubkeyHex.lowercase()]
         if (missed != null && !mine) {
             Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("Missed ${if (missed.isVideo) "video" else "voice"} call from ${m.username}", fontWeight = FontWeight.SemiBold)
                 Text(fmtTime(missed.atSeconds), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = { requestCall(missed.isVideo) }) { Text("Call back") }
-                    TextButton(onClick = { vm.dismissMissed(m.pubkeyHex) }) { Text("Dismiss") }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Button(onClick = { requestCall(missed.isVideo) }) { IconText(Icons.Filled.Call, "Call back") }
+                    IconButton(onClick = { vm.dismissMissed(m.pubkeyHex) }) { Icon(Icons.Filled.Close, contentDescription = "Dismiss") }
                 }
                 val voiceNote = vm.voiceNoteFor(m.pubkeyHex)
                 if (voiceNote != null) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                        Button(onClick = { vm.toggleVoiceNotePlayback(voiceNote) }) { Text(if (s.playingVoiceNoteCallId == voiceNote.callId) "Stop" else "Play voice note") }
+                        IconButton(onClick = { vm.toggleVoiceNotePlayback(voiceNote) }) { Icon(if (s.playingVoiceNoteCallId == voiceNote.callId) Icons.Filled.Stop else Icons.Filled.PlayArrow, contentDescription = if (s.playingVoiceNoteCallId == voiceNote.callId) "Stop" else "Play voice note") }
                         Text("${voiceNote.voiceDurationSeconds}s", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
@@ -1038,11 +1184,11 @@ private fun BedroomScreen(vm: AppViewModel, s: UiState) {
         Text(m.pubkeyHex.take(16) + "…", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         if (!mine) {
             val unread = s.badges[m.pubkeyHex.lowercase()] ?: 0
-            Button(onClick = { vm.openDirectChat(m) }, enabled = !s.busy, modifier = Modifier.fillMaxWidth()) { Text(if (unread > 0) "Message ${m.username} \u00b7 $unread new" else "Message ${m.username}") }
+            Button(onClick = { vm.openDirectChat(m) }, enabled = !s.busy, modifier = Modifier.fillMaxWidth()) { IconText(Icons.Filled.Chat, if (unread > 0) "Message ${m.username} \u00b7 $unread new" else "Message ${m.username}") }
             // We use your microphone so they can hear you; camera too on a video call. Nothing is recorded.
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                TextButton(onClick = { requestCall(false) }, modifier = Modifier.weight(1f)) { Text("📞 Voice call") }
-                TextButton(onClick = { requestCall(true) }, modifier = Modifier.weight(1f)) { Text("🎥 Video call") }
+            Row(horizontalArrangement = Arrangement.SpaceEvenly, modifier = Modifier.fillMaxWidth()) {
+                LabeledIconButton(Icons.Filled.Call, "Voice call", onClick = { requestCall(false) })
+                LabeledIconButton(Icons.Filled.Videocam, "Video call", onClick = { requestCall(true) })
             }
             s.callError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         }
@@ -1057,10 +1203,10 @@ private fun KitchenScreen(vm: AppViewModel, s: UiState) {
     var end by remember { mutableStateOf("") }
     val fmt = remember { SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()) }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            TextButton(onClick = { vm.goHouse() }) { Text("House") }
-            Text("Kitchen — Family calendar", style = MaterialTheme.typography.titleLarge)
-            Button(onClick = { vm.loadEvents() }, enabled = !s.busy) { Text("Refresh") }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            IconButton(onClick = { vm.goHouse() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
+            Text("Kitchen — Family calendar", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+            IconButton(onClick = { vm.loadEvents() }, enabled = !s.busy) { Icon(Icons.Filled.Refresh, contentDescription = "Refresh") }
         }
         Card(onClick = { vm.openFamilyMap(null) }, modifier = Modifier.fillMaxWidth()) { Column(Modifier.padding(14.dp)) {
             Text("🗺 Family map", fontWeight = FontWeight.SemiBold)
@@ -1083,7 +1229,7 @@ private fun KitchenScreen(vm: AppViewModel, s: UiState) {
         Button(onClick = {
             try { vm.createEvent(title, fmt.parse(start.trim())!!.time / 1000, fmt.parse(end.trim())!!.time / 1000); title = "" }
             catch (e: Exception) { /* VM/parse error surfaces via form; keep simple */ }
-        }, enabled = !s.busy && title.isNotBlank(), modifier = Modifier.fillMaxWidth()) { Text("Create event") }
+        }, enabled = !s.busy && title.isNotBlank(), modifier = Modifier.fillMaxWidth()) { IconText(Icons.Filled.Add, "Create event") }
     }
 }
 
@@ -1126,7 +1272,7 @@ private fun InviteSomeoneSection(vm: AppViewModel, s: UiState) {
                             onClick = { vm.approveNearby(nearby.address) },
                             enabled = !s.isPresenceApproving,
                             modifier = Modifier.fillMaxWidth(),
-                        ) { Text(allowButtonLabel(nearby.displayName)) }
+                        ) { IconText(Icons.Filled.PersonAdd, allowButtonLabel(nearby.displayName)) }
                     }
                 }
             }
@@ -1206,10 +1352,10 @@ private fun FamilyMapScreen(vm: AppViewModel, s: UiState) {
     val selected = s.locations.firstOrNull { it.memberHex.equals(selectedHex, ignoreCase = true) }
     val selectedMember = s.members.firstOrNull { it.pubkeyHex.equals(selectedHex, ignoreCase = true) }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            TextButton(onClick = { vm.openKitchen() }) { Text("Kitchen") }
-            Text("Family map", style = MaterialTheme.typography.titleLarge)
-            Button(onClick = { vm.loadLocations() }, enabled = !s.busy) { Text("Refresh") }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            IconButton(onClick = { vm.openKitchen() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
+            Text("Family map", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+            IconButton(onClick = { vm.loadLocations() }, enabled = !s.busy) { Icon(Icons.Filled.Refresh, contentDescription = "Refresh") }
         }
         if (s.locations.isEmpty()) {
             Text("Nobody is sharing their location right now. When someone in the family turns sharing on, they will appear here.")
@@ -1257,7 +1403,7 @@ private fun FamilyMapScreen(vm: AppViewModel, s: UiState) {
                     Text("Updated ${freshnessText(selected.updatedAt, System.currentTimeMillis() / 1000)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 } }
                 if (selectedMember != null) {
-                    Button(onClick = { vm.enterBedroom(selectedMember) }, modifier = Modifier.fillMaxWidth()) { Text("Open ${selectedMember.username}'s room") }
+                    Button(onClick = { vm.enterBedroom(selectedMember) }, modifier = Modifier.fillMaxWidth()) { IconText(Icons.Filled.DoorFront, "Open ${selectedMember.username}'s room") }
                 }
             } else {
                 Text("Tap a pin to see who it is.")
@@ -1270,10 +1416,7 @@ private fun FamilyMapScreen(vm: AppViewModel, s: UiState) {
 private fun SettingsScreen(vm: AppViewModel, s: UiState) {
     val allApps = listOf("messages", "calendar", "photos", "location", "files")
     Column(Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            TextButton(onClick = { vm.goHouse() }) { Text("House") }
-            Text("Settings", style = MaterialTheme.typography.titleLarge)
-        }
+        BackTitleRow("Settings") { vm.goHouse() }
         if (s.identity?.enrolled == true) InviteSomeoneSection(vm, s)
         if (s.identity?.enrolled == true) LocationSection(vm, s)
         Text("Families", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
@@ -1284,7 +1427,7 @@ private fun SettingsScreen(vm: AppViewModel, s: UiState) {
                 Text(if (f.identity.enrolled) "Enrolled" else "Pending approval", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             } }
         }
-        TextButton(onClick = { vm.addFamily() }, modifier = Modifier.fillMaxWidth()) { Text("Add another family") }
+        IconPillButton(Icons.Filled.GroupAdd, "Add another family", onClick = { vm.addFamily() }, modifier = Modifier.fillMaxWidth())
         Text("Household sections (parent-only on the node)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
         val current = s.enabledApps ?: allApps
         allApps.forEach { app ->
@@ -1296,7 +1439,7 @@ private fun SettingsScreen(vm: AppViewModel, s: UiState) {
             }
         }
         s.identity?.let { Text("You: ${it.displayName} · ${it.memberHex().take(12)}…", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-        TextButton(onClick = { vm.resetAll() }, modifier = Modifier.fillMaxWidth()) { Text("Reset all families on this phone") }
+        IconPillButton(Icons.Filled.DeleteForever, "Reset all families on this phone", onClick = { vm.resetAll() }, modifier = Modifier.fillMaxWidth())
     }
 }
 
@@ -1361,7 +1504,7 @@ private fun ChatScreen(vm: AppViewModel, s: UiState) {
                 if (drag > 8) showTimes = false
             }
         }) {
-            LazyColumn(Modifier.fillMaxSize(), state = chatListState, verticalArrangement = Arrangement.spacedBy(6.dp), contentPadding = PaddingValues(top = 96.dp, bottom = 132.dp)) {
+            LazyColumn(Modifier.fillMaxSize(), state = chatListState, verticalArrangement = Arrangement.spacedBy(6.dp), contentPadding = PaddingValues(top = 76.dp, bottom = 132.dp)) {
                 items(s.chatLines, key = { it.id }) { line ->
                     Box(Modifier.fillMaxWidth()) {
                         val extras = LocalTinyWebColors.current
@@ -1391,7 +1534,12 @@ private fun ChatScreen(vm: AppViewModel, s: UiState) {
                             Text(if (line.undecryptable) "[could not decrypt]" else line.text ?: "", color = bubbleText)
                             if (line.reactions.isNotEmpty()) Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 line.reactions.forEach { b ->
-                                    TextButton(onClick = { vm.toggleReaction(line, b.emoji) }) { Text("${b.emoji} ${b.count}${if (b.mine) " •" else ""}", color = bubbleText) }
+                                    Surface(
+                                        onClick = { vm.toggleReaction(line, b.emoji) },
+                                        shape = RoundedCornerShape(50),
+                                        color = Color.Transparent,
+                                        border = BorderStroke(1.dp, bubbleText.copy(alpha = 0.45f)),
+                                    ) { Text("${b.emoji} ${b.count}${if (b.mine) " •" else ""}", color = bubbleText, modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)) }
                                 }
                             }
                         } }
@@ -1441,8 +1589,8 @@ private fun ChatScreen(vm: AppViewModel, s: UiState) {
         ) {
             s.replyTo?.let { r ->
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("Replying to ${r.senderName}: ${(r.text ?: "").take(40)}")
-                    TextButton(onClick = { vm.setReply(null) }) { Text("Cancel") }
+                    Text("Replying to ${r.senderName}: ${(r.text ?: "").take(40)}", modifier = Modifier.weight(1f))
+                    IconButton(onClick = { vm.setReply(null) }) { Icon(Icons.Filled.Close, contentDescription = "Cancel reply") }
                 }
             }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1469,9 +1617,9 @@ private fun LobbyBar(vm: AppViewModel, s: UiState) {
             verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
         ) {
             Text("In the voice lobby", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-            TextButton(onClick = { vm.setGroupCallMuted(!s.callMuted) }) { Text(if (s.callMuted) "Unmute" else "Mute") }
-            TextButton(onClick = { vm.setGroupCallMinimized(false) }) { Text("Show") }
-            TextButton(onClick = { vm.leaveGroupCall() }) { Text("Leave") }
+            IconButton(onClick = { vm.setGroupCallMuted(!s.callMuted) }) { Icon(if (s.callMuted) Icons.Filled.MicOff else Icons.Filled.Mic, contentDescription = if (s.callMuted) "Unmute" else "Mute") }
+            IconButton(onClick = { vm.setGroupCallMinimized(false) }) { Icon(Icons.Filled.OpenInFull, contentDescription = "Show call") }
+            IconButton(onClick = { vm.leaveGroupCall() }) { Icon(Icons.Filled.CallEnd, contentDescription = "Leave", tint = MaterialTheme.colorScheme.error) }
     }
 }
 
@@ -1582,9 +1730,9 @@ private fun GameRoomScreen(vm: AppViewModel, s: UiState) {
         Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = { vm.goHouse() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
             Text("Game Room", style = MaterialTheme.typography.titleLarge)
-            TextButton(onClick = { vm.goHouse() }) { Text("House") }
         }
         Text("The table", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
         // Finished games put themselves away (William,
@@ -1609,7 +1757,7 @@ private fun GameRoomScreen(vm: AppViewModel, s: UiState) {
                     modifier = Modifier.fillMaxWidth(),
                 ) { Text(gameKindTitle(cupKind)) }
             }
-            TextButton(onClick = { pickingTournamentKind = false }) { Text("Cancel") }
+            IconButton(onClick = { pickingTournamentKind = false }) { Icon(Icons.Filled.Close, contentDescription = "Cancel") }
         } else if (kind == "tournament") {
             Text("Who's in the cup? Pick at least one other player — seeds go in pick order.", fontWeight = FontWeight.SemiBold)
             s.members
@@ -1639,8 +1787,8 @@ private fun GameRoomScreen(vm: AppViewModel, s: UiState) {
                 },
                 enabled = tournamentPicks.isNotEmpty(),
                 modifier = Modifier.fillMaxWidth(),
-            ) { Text("Start the cup") }
-            TextButton(onClick = { pickingFor = null; tournamentPicks = emptySet() }) { Text("Cancel") }
+            ) { IconText(Icons.Filled.PlayArrow, "Start the cup") }
+            IconButton(onClick = { pickingFor = null; tournamentPicks = emptySet() }) { Icon(Icons.Filled.Close, contentDescription = "Cancel") }
         } else if (kind == "trivia") {
             Text("Who's playing trivia? Pick at least one other player.", fontWeight = FontWeight.SemiBold)
             s.members
@@ -1670,8 +1818,8 @@ private fun GameRoomScreen(vm: AppViewModel, s: UiState) {
                 },
                 enabled = triviaPicks.isNotEmpty(),
                 modifier = Modifier.fillMaxWidth(),
-            ) { Text("Start trivia night") }
-            TextButton(onClick = { pickingFor = null; triviaPicks = emptySet() }) { Text("Cancel") }
+            ) { IconText(Icons.Filled.PlayArrow, "Start trivia night") }
+            IconButton(onClick = { pickingFor = null; triviaPicks = emptySet() }) { Icon(Icons.Filled.Close, contentDescription = "Cancel") }
         } else if (kind == "pictionary" || kind == "charades") {
             Text(
                 if (kind == "pictionary") "Who's drawing? The game needs at least three players."
@@ -1706,8 +1854,8 @@ private fun GameRoomScreen(vm: AppViewModel, s: UiState) {
                 },
                 enabled = promptPicks.size >= 2,
                 modifier = Modifier.fillMaxWidth(),
-            ) { Text(if (kind == "pictionary") "Start pictionary" else "Start charades") }
-            TextButton(onClick = { pickingFor = null; promptPicks = emptySet() }) { Text("Cancel") }
+            ) { IconText(Icons.Filled.PlayArrow, if (kind == "pictionary") "Start pictionary" else "Start charades") }
+            IconButton(onClick = { pickingFor = null; promptPicks = emptySet() }) { Icon(Icons.Filled.Close, contentDescription = "Cancel") }
         } else if (kind == "telephone") {
             Text("Who's playing? The books need at least three pairs of hands — pick at least two.", fontWeight = FontWeight.SemiBold)
             s.members
@@ -1737,8 +1885,8 @@ private fun GameRoomScreen(vm: AppViewModel, s: UiState) {
                 },
                 enabled = telephonePicks.size >= win.tinyweb.wire.Telephone.MIN_PLAYERS - 1,
                 modifier = Modifier.fillMaxWidth(),
-            ) { Text("Pass out the books") }
-            TextButton(onClick = { pickingFor = null; telephonePicks = emptySet() }) { Text("Cancel") }
+            ) { IconText(Icons.Filled.PlayArrow, "Pass out the books") }
+            IconButton(onClick = { pickingFor = null; telephonePicks = emptySet() }) { Icon(Icons.Filled.Close, contentDescription = "Cancel") }
         } else if (kind != null) {
             Text("Who are you playing?", fontWeight = FontWeight.SemiBold)
             s.members
@@ -1762,19 +1910,19 @@ private fun GameRoomScreen(vm: AppViewModel, s: UiState) {
                         Text(m.username)
                     }
                 }
-            TextButton(onClick = { pickingFor = null }) { Text("Cancel") }
+            IconButton(onClick = { pickingFor = null }) { Icon(Icons.Filled.Close, contentDescription = "Cancel") }
         } else {
-            Button(onClick = { pickingFor = "checkers" }, modifier = Modifier.fillMaxWidth()) { Text("Set out checkers") }
-            OutlinedButton(onClick = { pickingFor = "chess" }, modifier = Modifier.fillMaxWidth()) { Text("Set out chess") }
-            OutlinedButton(onClick = { pickingFor = "connectfour" }, modifier = Modifier.fillMaxWidth()) { Text("Set out Connect Four") }
-            OutlinedButton(onClick = { pickingFor = "dominoes" }, modifier = Modifier.fillMaxWidth()) { Text("Set out dominoes") }
-            OutlinedButton(onClick = { pickingFor = "backgammon" }, modifier = Modifier.fillMaxWidth()) { Text("Set out backgammon") }
-            OutlinedButton(onClick = { pickingFor = "battleship" }, modifier = Modifier.fillMaxWidth()) { Text("Set out battleship") }
-            OutlinedButton(onClick = { pickingFor = "crazyeights" }, modifier = Modifier.fillMaxWidth()) { Text("Set out crazy eights") }
-            OutlinedButton(onClick = { pickingFor = "telephone" }, modifier = Modifier.fillMaxWidth()) { Text("Set out drawing telephone") }
-            OutlinedButton(onClick = { pickingTournamentKind = true }, modifier = Modifier.fillMaxWidth()) { Text("Set out a tournament") }
-            OutlinedButton(onClick = { pickingFor = "trivia" }, modifier = Modifier.fillMaxWidth()) { Text("Set out trivia night") }
-            OutlinedButton(onClick = { pickingFor = "pictionary" }, modifier = Modifier.fillMaxWidth()) { Text("Set out pictionary") }
+            Button(onClick = { pickingFor = "checkers" }, modifier = Modifier.fillMaxWidth()) { IconText(Icons.Filled.SportsEsports, "Set out checkers") }
+            OutlinedButton(onClick = { pickingFor = "chess" }, modifier = Modifier.fillMaxWidth()) { IconText(Icons.Filled.SportsEsports, "Set out chess") }
+            OutlinedButton(onClick = { pickingFor = "connectfour" }, modifier = Modifier.fillMaxWidth()) { IconText(Icons.Filled.SportsEsports, "Set out Connect Four") }
+            OutlinedButton(onClick = { pickingFor = "dominoes" }, modifier = Modifier.fillMaxWidth()) { IconText(Icons.Filled.SportsEsports, "Set out dominoes") }
+            OutlinedButton(onClick = { pickingFor = "backgammon" }, modifier = Modifier.fillMaxWidth()) { IconText(Icons.Filled.SportsEsports, "Set out backgammon") }
+            OutlinedButton(onClick = { pickingFor = "battleship" }, modifier = Modifier.fillMaxWidth()) { IconText(Icons.Filled.SportsEsports, "Set out battleship") }
+            OutlinedButton(onClick = { pickingFor = "crazyeights" }, modifier = Modifier.fillMaxWidth()) { IconText(Icons.Filled.SportsEsports, "Set out crazy eights") }
+            OutlinedButton(onClick = { pickingFor = "telephone" }, modifier = Modifier.fillMaxWidth()) { IconText(Icons.Filled.SportsEsports, "Set out drawing telephone") }
+            OutlinedButton(onClick = { pickingTournamentKind = true }, modifier = Modifier.fillMaxWidth()) { IconText(Icons.Filled.SportsEsports, "Set out a tournament") }
+            OutlinedButton(onClick = { pickingFor = "trivia" }, modifier = Modifier.fillMaxWidth()) { IconText(Icons.Filled.SportsEsports, "Set out trivia night") }
+            OutlinedButton(onClick = { pickingFor = "pictionary" }, modifier = Modifier.fillMaxWidth()) { IconText(Icons.Filled.SportsEsports, "Set out pictionary") }
             // Charades is off the list while the lobby is
             // voice-only (William, Nov 20, 2026) - it needs
             // a camera. The game code stays for if video returns.
@@ -2034,7 +2182,7 @@ private fun ChessBoard(vm: AppViewModel, s: UiState, g: win.tinyweb.wire.FoldedG
                     )
                 }
             }
-            TextButton(onClick = { pendingPromo = null }) { Text("Cancel") }
+            IconButton(onClick = { pendingPromo = null }) { Icon(Icons.Filled.Close, contentDescription = "Cancel") }
         }
     } else if (myTurn) {
         Text(
@@ -2236,22 +2384,22 @@ private fun DominoesBoard(vm: AppViewModel, s: UiState, g: win.tinyweb.wire.Fold
                             Button(onClick = {
                                 selectedTile = null
                                 vm.makeDominoMove(g, win.tinyweb.wire.Dominoes.Move(sel, 0))
-                            }) { Text("Lead with it") }
+                            }) { IconText(Icons.Filled.PlayArrow, "Lead with it") }
                         } else {
                             if (d.canPlay(mySeat, sel, 0)) {
                                 Button(onClick = {
                                     selectedTile = null
                                     vm.makeDominoMove(g, win.tinyweb.wire.Dominoes.Move(sel, 0))
-                                }) { Text("Play left") }
+                                }) { IconText(Icons.Filled.PlayArrow, "Play left") }
                             }
                             if (d.canPlay(mySeat, sel, 1)) {
                                 Button(onClick = {
                                     selectedTile = null
                                     vm.makeDominoMove(g, win.tinyweb.wire.Dominoes.Move(sel, 1))
-                                }) { Text("Play right") }
+                                }) { IconText(Icons.Filled.PlayArrow, "Play right") }
                             }
                         }
-                        TextButton(onClick = { selectedTile = null }) { Text("Put it back") }
+                        IconButton(onClick = { selectedTile = null }) { Icon(Icons.Filled.Undo, contentDescription = "Put it back") }
                     }
                 } else if (playable.isEmpty()) {
                     if (d.boneyard.isNotEmpty()) {
@@ -2260,14 +2408,14 @@ private fun DominoesBoard(vm: AppViewModel, s: UiState, g: win.tinyweb.wire.Fold
                                 g,
                                 win.tinyweb.wire.Dominoes.Move(win.tinyweb.wire.Dominoes.DRAW_ACTION),
                             )
-                        }) { Text("Draw a tile") }
+                        }) { IconText(Icons.Filled.Add, "Draw a tile") }
                     } else {
                         Button(onClick = {
                             vm.makeDominoMove(
                                 g,
                                 win.tinyweb.wire.Dominoes.Move(win.tinyweb.wire.Dominoes.PASS_ACTION),
                             )
-                        }) { Text("Pass") }
+                        }) { IconText(Icons.Filled.SkipNext, "Pass") }
                     }
                 } else {
                     Text(
@@ -2438,13 +2586,7 @@ private fun BackgammonBoard(vm: AppViewModel, s: UiState, g: win.tinyweb.wire.Fo
                             if (selectedFrom == win.tinyweb.wire.Backgammon.BAR_FROM) null
                             else win.tinyweb.wire.Backgammon.BAR_FROM
                     }) {
-                        Text(
-                            if (selectedFrom == win.tinyweb.wire.Backgammon.BAR_FROM) {
-                                "Entering…"
-                            } else {
-                                "Enter from the bar"
-                            }
-                        )
+                        IconText(Icons.Filled.PlayArrow, if (selectedFrom == win.tinyweb.wire.Backgammon.BAR_FROM) "Entering…" else "Enter from the bar")
                     }
                 }
                 if (from != null && legal.any {
@@ -2453,13 +2595,13 @@ private fun BackgammonBoard(vm: AppViewModel, s: UiState, g: win.tinyweb.wire.Fo
                 ) {
                     Button(onClick = {
                         post(win.tinyweb.wire.Backgammon.Move(from, win.tinyweb.wire.Backgammon.OFF_TO))
-                    }) { Text("Bear off") }
+                    }) { IconText(Icons.Filled.Done, "Bear off") }
                 }
                 if (!win.tinyweb.wire.Backgammon.canMove(state)) {
                     Button(onClick = {
                         selectedFrom = null
                         vm.endBackgammonTurn(g)
-                    }) { Text("End turn") }
+                    }) { IconText(Icons.Filled.SkipNext, "End turn") }
                 } else if (selectedFrom == null) {
                     Text(
                         "Tap one of your checkers.",
@@ -2500,9 +2642,9 @@ private fun BattleshipBoard(vm: AppViewModel, s: UiState, g: win.tinyweb.wire.Fo
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(onClick = {
                     draftSalt = ByteArray(32) { kotlin.random.Random.nextInt(0, 256).toByte() }
-                }) { Text("Shuffle") }
+                }) { IconText(Icons.Filled.Shuffle, "Shuffle") }
                 Button(onClick = { vm.commitBattleship(g, draftSalt, fleet) }) {
-                    Text("Commit this fleet")
+                    IconText(Icons.Filled.Lock, "Commit this fleet")
                 }
             }
             Text(
@@ -2734,7 +2876,7 @@ private fun CrazyEightsBoard(vm: AppViewModel, s: UiState, g: win.tinyweb.wire.F
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Button(onClick = { vm.commitCrazyEights(g) }, modifier = Modifier.fillMaxWidth()) {
-                    Text("Lock in my salt")
+                    IconText(Icons.Filled.Lock, "Lock in my salt")
                 }
             } else if (ce.commits.any { it == null }) {
                 Text(
@@ -2828,11 +2970,11 @@ private fun CrazyEightsBoard(vm: AppViewModel, s: UiState, g: win.tinyweb.wire.F
             if (ce.turnSeat == seat && ce.playableCards(seat).isEmpty()) {
                 if (ce.stock.isNotEmpty()) {
                     OutlinedButton(onClick = { vm.drawCrazyCard(g) }, modifier = Modifier.fillMaxWidth()) {
-                        Text("Draw a card")
+                        IconText(Icons.Filled.Add, "Draw a card")
                     }
                 } else {
                     OutlinedButton(onClick = { vm.passCrazy(g) }, modifier = Modifier.fillMaxWidth()) {
-                        Text("No play — pass")
+                        IconText(Icons.Filled.SkipNext, "No play — pass")
                     }
                 }
             }
@@ -2935,11 +3077,11 @@ private fun TelephoneDrawPad(onDone: (ByteArray) -> Unit, buttonText: String = "
             }
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            OutlinedButton(onClick = { paths = emptyList(); current = emptyList() }) { Text("Clear") }
+            OutlinedButton(onClick = { paths = emptyList(); current = emptyList() }) { IconText(Icons.Filled.Clear, "Clear") }
             Button(
                 enabled = paths.isNotEmpty() && padSize != IntSize.Zero,
                 onClick = { onDone(renderTelephonePng(paths, padSize)) },
-            ) { Text(buttonText) }
+            ) { IconText(Icons.AutoMirrored.Filled.Send, buttonText) }
         }
     }
 }
@@ -3057,7 +3199,7 @@ private fun TelephoneBoard(vm: AppViewModel, s: UiState, g: win.tinyweb.wire.Fol
                             phrase = ""
                             vm.postTelephonePhrase(g, text)
                         },
-                    ) { Text("Pass the book") }
+                    ) { IconText(Icons.AutoMirrored.Filled.Send, "Pass the book") }
                 }
             }
         } else {
@@ -3182,7 +3324,7 @@ private fun TournamentMatchRow(
             val linkedId = match.matchGameIdHex
             if (linkedId != null && match.winnerSeed == null && !match.drew) {
                 OutlinedButton(onClick = { vm.openGame(linkedId) }, modifier = Modifier.fillMaxWidth()) {
-                    Text("Go to the match")
+                    IconText(Icons.Filled.PlayArrow, "Go to the match")
                 }
             }
             if (match.winnerSeed == null && (linkedId == null || match.drew) &&
@@ -3207,7 +3349,7 @@ private fun TournamentMatchRow(
                         },
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text(if (match.drew) "Set out the rematch" else "Play this match")
+                        IconText(Icons.Filled.PlayArrow, if (match.drew) "Set out the rematch" else "Play this match")
                     }
                 }
             }
@@ -3297,9 +3439,7 @@ private fun TriviaBoard(vm: AppViewModel, s: UiState, g: win.tinyweb.wire.Folded
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    TextButton(onClick = { vm.postTriviaClose(g) }, enabled = closeEnabled) {
-                        Text("Close the round")
-                    }
+                    IconPillButton(Icons.Filled.Done, "Close the round", onClick = { vm.postTriviaClose(g) }, enabled = closeEnabled)
                 }
                 if (!closeEnabled) {
                     Text(
@@ -3394,7 +3534,7 @@ private fun PromptGameBoard(vm: AppViewModel, s: UiState, g: win.tinyweb.wire.Fo
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                TextButton(onClick = { vm.postPromptGiveUp(g) }) { Text("Give up this turn") }
+                IconPillButton(Icons.Filled.Flag, "Give up this turn", onClick = { vm.postPromptGiveUp(g) })
             } else {
                 if (isPictionary) {
                     val blobId = pg.drawingBlobIdHex
@@ -3424,14 +3564,15 @@ private fun PromptGameBoard(vm: AppViewModel, s: UiState, g: win.tinyweb.wire.Fo
                         label = { Text("Your guess…") },
                         singleLine = true,
                     )
-                    Button(
+                    FilledIconButton(
                         enabled = guess.isNotBlank(),
                         onClick = {
                             val text = guess
                             guess = ""
                             vm.postPromptGuess(g, text)
                         },
-                    ) { Text("Guess") }
+                        shape = CircleShape,
+                    ) { Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Guess") }
                 }
             }
             if (pg.turnGuesses.isNotEmpty()) {
@@ -3453,9 +3594,9 @@ private fun GameMatchScreen(vm: AppViewModel, s: UiState) {
         Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = { vm.backToGameRoom() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
             Text(gameKindTitle(g?.gameKind ?: "checkers"), style = MaterialTheme.typography.titleLarge)
-            TextButton(onClick = { vm.backToGameRoom() }) { Text("Game Room") }
         }
         if (g == null) {
             Text("This game is not on the box yet — head back to the Game Room and it will catch up.")
@@ -3484,11 +3625,11 @@ private fun GameMatchScreen(vm: AppViewModel, s: UiState) {
             if (iPlay && !g.finished) {
                 if (confirmResign) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = { confirmResign = false; vm.resignGame(g) }) { Text("Yes, resign") }
-                        TextButton(onClick = { confirmResign = false }) { Text("Keep playing") }
+                        Button(onClick = { confirmResign = false; vm.resignGame(g) }) { IconText(Icons.Filled.Flag, "Yes, resign") }
+                        IconPillButton(Icons.Filled.PlayArrow, "Keep playing", onClick = { confirmResign = false })
                     }
                 } else {
-                    TextButton(onClick = { confirmResign = true }) { Text("Resign") }
+                    IconPillButton(Icons.Filled.Flag, "Resign", onClick = { confirmResign = true })
                 }
             }
             s.gameError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
@@ -3522,10 +3663,11 @@ private fun GameMatchScreen(vm: AppViewModel, s: UiState) {
                     label = { Text("Message") },
                     modifier = Modifier.weight(1f), singleLine = true,
                 )
-                Button(
+                FilledIconButton(
                     onClick = { val t = chatText; chatText = ""; vm.sendGameChat(g.gameIdHex, t) },
                     enabled = chatText.isNotBlank(),
-                ) { Text("Send") }
+                    shape = CircleShape,
+                ) { Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send") }
             }
             Text("Voice lobby", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
             if (s.inGroupCall && s.groupCallMinimized) LobbyBar(vm, s)
