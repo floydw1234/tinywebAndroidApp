@@ -656,6 +656,7 @@ private fun GlassRoomCard(onClick: () -> Unit, modifier: Modifier = Modifier, co
     Column(modifier.glass(RoundedCornerShape(24.dp)).clickable(onClick = onClick).padding(14.dp), content = content)
 }
 
+@Composable
 private fun HouseScreen(vm: AppViewModel, s: UiState) {
     val apps = s.enabledApps
     fun appOn(name: String) = apps == null || name in apps
