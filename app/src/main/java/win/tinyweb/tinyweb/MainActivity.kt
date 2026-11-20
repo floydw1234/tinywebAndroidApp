@@ -1585,6 +1585,21 @@ private fun ChatScreen(vm: AppViewModel, s: UiState) {
             chatListState.animateScrollToItem(s.chatLines.lastIndex)
         }
     }
+    // When the keyboard opens, imePadding shrinks the list viewport
+    // but the scroll offset stays put — pin the tail back in view if
+    // you were already at the bottom (William, Nov 20, 2026).
+    LaunchedEffect(chatListState, s.chatLines.size) {
+        var prevViewportHeight: Int? = null
+        snapshotFlow { chatListState.layoutInfo.viewportSize.height }
+            .collect { height ->
+                if (prevViewportHeight != null && height != prevViewportHeight &&
+                    wasAtBottom && s.chatLines.isNotEmpty()
+                ) {
+                    chatListState.animateScrollToItem(s.chatLines.lastIndex)
+                }
+                prevViewportHeight = height
+            }
+    }
     // imePadding: the message box rides on top of the
     // keyboard instead of hiding behind it (William,
     // Nov 20, 2026). Header and composer float as glass
