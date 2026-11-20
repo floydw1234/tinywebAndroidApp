@@ -21,6 +21,20 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.ui.Alignment
+import dev.chrisbanes.haze.hazeSource
+import dev.chrisbanes.haze.rememberHazeState
 import kotlinx.coroutines.delay
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -156,11 +170,17 @@ fun TinyWebApp(vm: AppViewModel = viewModel()) {
     // House home / untouched first-run is it left to the system to exit.
     // A live call overlay swallows it so a call is never hung up by back.
     androidx.activity.compose.BackHandler(enabled = backActionFor(s) != BackAction.Exit) { vm.onSystemBack() }
-    Box(Modifier.fillMaxSize()) {
-    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).padding(16.dp)) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+    // Glass pass (William, Nov 20, 2026): the app sits on
+    // the same soft gradient as the iPhone, every screen
+    // draws into one shared backdrop, and the chrome
+    // floats as glass over it.
+    val hazeState = rememberHazeState()
+    CompositionLocalProvider(LocalHazeState provides hazeState) {
+    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).background(appGradient())) {
+    Column(Modifier.fillMaxSize().hazeSource(hazeState).padding(16.dp)) {
+        Row(Modifier.fillMaxWidth().glass(RoundedCornerShape(28.dp)).padding(horizontal = 16.dp, vertical = 6.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             Text("TinyWeb", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-            if (s.identity?.enrolled == true && s.screen != Screen.SETTINGS) TextButton(onClick = { vm.openSettings() }) { Text("Settings") }
+            if (s.identity?.enrolled == true && s.screen != Screen.SETTINGS) IconButton(onClick = { vm.openSettings() }) { Icon(Icons.Filled.Settings, contentDescription = "Settings") }
         }
         s.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         s.notice?.let { Text(it, color = MaterialTheme.colorScheme.primary) }
@@ -186,6 +206,7 @@ fun TinyWebApp(vm: AppViewModel = viewModel()) {
     if (s.call.phase != CallPhase.IDLE) CallOverlay(vm, s)
     if (s.inGroupCall && !s.groupCallMinimized) GroupCallOverlay(vm, s)
     s.voiceNoteOffer?.let { VoiceNoteOfferDialog(vm, s, it) }
+    }
     }
 }
 
@@ -630,6 +651,12 @@ private fun PendingScreen(vm: AppViewModel, s: UiState) {
 }
 
 @Composable
+/** A room card in glass, matching the iPhone's cards. */
+@Composable
+private fun GlassRoomCard(onClick: () -> Unit, modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
+    Column(modifier.glass(RoundedCornerShape(24.dp)).clickable(onClick = onClick).padding(14.dp), content = content)
+}
+
 private fun HouseScreen(vm: AppViewModel, s: UiState) {
     val apps = s.enabledApps
     fun appOn(name: String) = apps == null || name in apps
@@ -641,28 +668,28 @@ private fun HouseScreen(vm: AppViewModel, s: UiState) {
             items(s.members, key = { it.pubkeyHex }) { m ->
                 val mine = m.pubkeyHex.equals(s.identity?.memberHex(), true)
                 val badge = s.badges[m.pubkeyHex.lowercase()] ?: 0
-                Card(onClick = { vm.enterBedroom(m) }) { Column(Modifier.padding(14.dp)) {
+                GlassRoomCard(onClick = { vm.enterBedroom(m) }) {
                     Text(if (mine) "${m.username} (You)" else m.username, fontWeight = FontWeight.SemiBold)
                     Text(if (mine) "Your door" else "Door")
                     if (badge > 0) Text("$badge new", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
-                } }
+                }
             }
         }
-        if (appOn("messages")) Card(onClick = { vm.openLivingRoom() }, modifier = Modifier.fillMaxWidth()) { Column(Modifier.padding(14.dp)) {
+        if (appOn("messages")) GlassRoomCard(onClick = { vm.openLivingRoom() }, modifier = Modifier.fillMaxWidth()) {
             Text("Living Room", fontWeight = FontWeight.SemiBold); Text("Family bulletin and group chats")
             val b = s.bulletin?.let { s.badges[it.groupIdHex.lowercase()] } ?: 0
             if (b > 0) Text("$b new in bulletin", color = MaterialTheme.colorScheme.primary)
-        } }
-        if (appOn("calendar")) Card(onClick = { vm.openKitchen() }, modifier = Modifier.fillMaxWidth()) { Column(Modifier.padding(14.dp)) {
+        }
+        if (appOn("calendar")) GlassRoomCard(onClick = { vm.openKitchen() }, modifier = Modifier.fillMaxWidth()) {
             Text("Kitchen", fontWeight = FontWeight.SemiBold); Text("Family calendar")
-        } }
-        Card(onClick = { vm.openGameRoom() }, modifier = Modifier.fillMaxWidth()) { Column(Modifier.padding(14.dp)) {
+        }
+        GlassRoomCard(onClick = { vm.openGameRoom() }, modifier = Modifier.fillMaxWidth()) {
             Text("Game Room", fontWeight = FontWeight.SemiBold); Text("Checkers at the table — talk while you play")
             val lobby = s.bulletin?.let { s.groupCallLiveByGroup[it.groupIdHex.lowercase()] }
             if (lobby != null) Text("Voice lobby is live", color = MaterialTheme.colorScheme.primary)
             val open = s.games.count { !it.finished }
             if (open > 0) Text("$open game${if (open == 1) "" else "s"} on the table", color = MaterialTheme.colorScheme.primary)
-        } }
+        }
         Button(onClick = { vm.loadHouse() }, enabled = !s.busy) { Text("Refresh") }
     }
 }
@@ -1324,27 +1351,17 @@ private fun ChatScreen(vm: AppViewModel, s: UiState) {
     }
     // imePadding: the message box rides on top of the
     // keyboard instead of hiding behind it (William,
-    // Nov 20, 2026).
-    Column(Modifier.fillMaxSize().imePadding(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            TextButton(onClick = { if (s.chatGroup != null) vm.openLivingRoom() else vm.goHouse() }) { Text("Back") }
-            Text(s.chatTitle, style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(top = 6.dp))
-        }
-        if (s.chatPartner != null) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                TextButton(onClick = { requestChatCall(false) }, modifier = Modifier.weight(1f)) { Text("📞 Voice call") }
-                TextButton(onClick = { requestChatCall(true) }, modifier = Modifier.weight(1f)) { Text("🎥 Video call") }
-            }
-        }
-        s.chatGroup?.let { g -> GroupCallSection(vm, s, g) }
-        Box(Modifier.weight(1f).fillMaxWidth().pointerInput(Unit) {
+    // Nov 20, 2026). Header and composer float as glass
+    // over the messages, like the iPhone.
+    Box(Modifier.fillMaxSize().imePadding()) {
+        Box(Modifier.fillMaxSize().pointerInput(Unit) {
             detectHorizontalDragGestures { change, drag ->
                 change.consume()
                 if (drag < -8) showTimes = true
                 if (drag > 8) showTimes = false
             }
         }) {
-            LazyColumn(Modifier.fillMaxSize(), state = chatListState, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            LazyColumn(Modifier.fillMaxSize(), state = chatListState, verticalArrangement = Arrangement.spacedBy(6.dp), contentPadding = PaddingValues(top = 96.dp, bottom = 132.dp)) {
                 items(s.chatLines, key = { it.id }) { line ->
                     Box(Modifier.fillMaxWidth()) {
                         val extras = LocalTinyWebColors.current
@@ -1389,14 +1406,52 @@ private fun ChatScreen(vm: AppViewModel, s: UiState) {
                 }
             }
         }
-        s.replyTo?.let { r ->
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("Replying to ${r.senderName}: ${(r.text ?: "").take(40)}")
-                TextButton(onClick = { vm.setReply(null) }) { Text("Cancel") }
+        // Floating glass header, mirroring the iPhone:
+        // back arrow, the name, and - for a person - the
+        // call actions as icons at the top right, the way
+        // the iPhone toolbar does it. (William, Nov 20,
+        // 2026: the old text call buttons were awful.)
+        Row(
+            Modifier.align(Alignment.TopCenter).fillMaxWidth().glass(RoundedCornerShape(28.dp)).padding(horizontal = 6.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(onClick = { if (s.chatGroup != null) vm.openLivingRoom() else vm.goHouse() }) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+            }
+            Text(s.chatTitle, style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+            if (s.chatPartner != null) {
+                IconButton(onClick = { requestChatCall(false) }) {
+                    Icon(Icons.Filled.Call, contentDescription = "Voice call")
+                }
+                IconButton(onClick = { requestChatCall(true) }) {
+                    Icon(Icons.Filled.Videocam, contentDescription = "Video call")
+                }
             }
         }
-        OutlinedTextField(draft, { draft = it }, label = { Text("Message") }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(24.dp))
-        Button(onClick = { vm.sendMessage(draft); draft = "" }, enabled = !s.busy && draft.isNotBlank(), modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(50)) { Text("Send") }
+        s.chatGroup?.let { g ->
+            Column(Modifier.align(Alignment.TopCenter).padding(top = 76.dp).fillMaxWidth().glass(RoundedCornerShape(24.dp)).padding(12.dp)) {
+                GroupCallSection(vm, s, g)
+            }
+        }
+        // Glass composer: the message box and a round send
+        // button, floating over the messages.
+        Column(
+            Modifier.align(Alignment.BottomCenter).fillMaxWidth().glass(RoundedCornerShape(28.dp)).padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            s.replyTo?.let { r ->
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("Replying to ${r.senderName}: ${(r.text ?: "").take(40)}")
+                    TextButton(onClick = { vm.setReply(null) }) { Text("Cancel") }
+                }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(draft, { draft = it }, label = { Text("Message") }, modifier = Modifier.weight(1f), shape = RoundedCornerShape(24.dp))
+                FilledIconButton(onClick = { vm.sendMessage(draft); draft = "" }, enabled = !s.busy && draft.isNotBlank(), shape = CircleShape) {
+                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send")
+                }
+            }
+        }
     }
 }
 
@@ -1408,9 +1463,8 @@ private fun ChatScreen(vm: AppViewModel, s: UiState) {
  */
 @Composable
 private fun LobbyBar(vm: AppViewModel, s: UiState) {
-    Card(Modifier.fillMaxWidth()) {
-        Row(
-            Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+    Row(
+            Modifier.fillMaxWidth().glass(RoundedCornerShape(24.dp)).padding(horizontal = 12.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
         ) {
@@ -1418,7 +1472,6 @@ private fun LobbyBar(vm: AppViewModel, s: UiState) {
             TextButton(onClick = { vm.setGroupCallMuted(!s.callMuted) }) { Text(if (s.callMuted) "Unmute" else "Mute") }
             TextButton(onClick = { vm.setGroupCallMinimized(false) }) { Text("Show") }
             TextButton(onClick = { vm.leaveGroupCall() }) { Text("Leave") }
-        }
     }
 }
 
