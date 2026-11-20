@@ -115,6 +115,7 @@ class SystemBackTest {
             Screen.BEDROOM to BackAction.GoHouse,
             Screen.CHAT to BackAction.GoHouse,
             Screen.SETTINGS to BackAction.GoHouse,
+            Screen.FRONT_DOOR to BackAction.GoHouse,
             Screen.ADD_FAMILY to BackAction.GoHouse,
             Screen.SCAN_ENTRY to BackAction.CloseScanner,
             Screen.FAMILY_MAP to BackAction.OpenKitchen,
