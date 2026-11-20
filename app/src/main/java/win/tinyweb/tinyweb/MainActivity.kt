@@ -284,14 +284,18 @@ private fun GroupCallSection(vm: AppViewModel, s: UiState, group: win.tinyweb.wi
             if (live.isFull) {
                 Text(win.tinyweb.wire.GroupCalls.FULL_MESSAGE, color = MaterialTheme.colorScheme.error)
             } else {
-                IconPillButton(Icons.Filled.Call, "Join", onClick = { request("join") }, modifier = Modifier.fillMaxWidth())
+                // Icon, not a text pill (William, Nov 20,
+                // 2026: the lobby card's buttons should be
+                // icons).
+                FilledIconButton(onClick = { request("join") }, modifier = Modifier.size(52.dp), shape = CircleShape) { Icon(Icons.Filled.Call, contentDescription = "Join") }
             }
         } else {
             // One door: Join. If the room is empty this starts
             // the call behind the scenes (startGroupCall joins
             // a standing call instead) - the user never picks
-            // between creating and joining.
-            IconPillButton(Icons.Filled.Call, "Join", onClick = { request("start") }, modifier = Modifier.fillMaxWidth())
+            // between creating and joining. Icon only, no
+            // text on the button (William, Nov 20, 2026).
+            FilledIconButton(onClick = { request("start") }, modifier = Modifier.size(52.dp), shape = CircleShape) { Icon(Icons.Filled.Call, contentDescription = "Join") }
         }
         summary?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         s.groupCallError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
@@ -807,36 +811,68 @@ private fun HouseScreen(vm: AppViewModel, s: UiState) {
                 val mine = m.pubkeyHex.equals(s.identity?.memberHex(), true)
                 val badge = s.badges[m.pubkeyHex.lowercase()] ?: 0
                 GlassRoomCard(onClick = { vm.enterBedroom(m) }) {
-                    Text(if (mine) "${m.username} (You)" else m.username, fontWeight = FontWeight.SemiBold)
-                    Text(if (mine) "Your door" else "Door")
-                    if (badge > 0) Text("$badge new", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+                    // The iPhone's bedroom tiles: a door
+                    // icon over the name.
+                    Icon(Icons.Filled.DoorFront, contentDescription = null, modifier = Modifier.size(28.dp).align(Alignment.CenterHorizontally))
+                    Text(if (mine) "${m.username} (You)" else m.username, fontWeight = FontWeight.SemiBold, modifier = Modifier.align(Alignment.CenterHorizontally))
+                    Text(if (mine) "Your door" else "Door", modifier = Modifier.align(Alignment.CenterHorizontally))
+                    if (badge > 0) Text("$badge new", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold, modifier = Modifier.align(Alignment.CenterHorizontally))
                 }
             }
         }
         if (appOn("messages")) GlassRoomCard(onClick = { vm.openLivingRoom() }, modifier = Modifier.fillMaxWidth()) {
-            Text("Living Room", fontWeight = FontWeight.SemiBold); Text("Family bulletin and group chats")
-            val b = s.bulletin?.let { s.badges[it.groupIdHex.lowercase()] } ?: 0
-            if (b > 0) Text("$b new in bulletin", color = MaterialTheme.colorScheme.primary)
+            // The iPhone's card: sofa icon, "Family
+            // bulletin", chevron.
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Icon(Icons.Filled.Weekend, contentDescription = null, modifier = Modifier.size(28.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("Living Room", fontWeight = FontWeight.SemiBold); Text("Family bulletin")
+                    val b = s.bulletin?.let { s.badges[it.groupIdHex.lowercase()] } ?: 0
+                    if (b > 0) Text("$b new in bulletin", color = MaterialTheme.colorScheme.primary)
+                }
+                Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
         }
         if (appOn("calendar")) GlassRoomCard(onClick = { vm.openKitchen() }, modifier = Modifier.fillMaxWidth()) {
-            Text("Kitchen", fontWeight = FontWeight.SemiBold); Text("Family calendar")
+            // The iPhone's card: refrigerator icon,
+            // "Calendar on the fridge", chevron.
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Icon(Icons.Filled.Kitchen, contentDescription = null, modifier = Modifier.size(28.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("Kitchen", fontWeight = FontWeight.SemiBold); Text("Calendar on the fridge")
+                }
+                Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
         }
         GlassRoomCard(onClick = { vm.openGameRoom() }, modifier = Modifier.fillMaxWidth()) {
-            Text("Game Room", fontWeight = FontWeight.SemiBold); Text("Checkers at the table — talk while you play")
-            val lobby = s.bulletin?.let { s.groupCallLiveByGroup[it.groupIdHex.lowercase()] }
-            if (lobby != null) Text("Voice lobby is live", color = MaterialTheme.colorScheme.primary)
-            val open = s.games.count { !it.finished }
-            if (open > 0) Text("$open game${if (open == 1) "" else "s"} on the table", color = MaterialTheme.colorScheme.primary)
+            // The iPhone's card: game controller icon and
+            // its dynamic subtitle, word for word.
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Icon(Icons.Filled.SportsEsports, contentDescription = null, modifier = Modifier.size(28.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("Game Room", fontWeight = FontWeight.SemiBold)
+                    val lobby = s.bulletin?.let { s.groupCallLiveByGroup[it.groupIdHex.lowercase()] }
+                    val open = s.games.count { !it.finished }
+                    Text(if (lobby != null) "Voice lobby is live" else if (open > 0) "$open game${if (open == 1) "" else "s"} on the table" else "Checkers at the table")
+                }
+                Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
         }
         // The bottom row of the house, like the
         // iPhone's: the front door (letting people in
         // lives there) and the utility room (settings).
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             GlassRoomCard(onClick = { vm.openFrontDoor() }, modifier = Modifier.weight(1f)) {
-                Text("Front Door", fontWeight = FontWeight.SemiBold); Text("Let someone in")
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Icon(Icons.Filled.DoorFront, contentDescription = null, modifier = Modifier.size(28.dp))
+                    Column { Text("Front Door", fontWeight = FontWeight.SemiBold); Text("Let someone in") }
+                }
             }
             GlassRoomCard(onClick = { vm.openSettings() }, modifier = Modifier.weight(1f)) {
-                Text("Utility Room", fontWeight = FontWeight.SemiBold); Text("Settings")
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Icon(Icons.Filled.Handyman, contentDescription = null, modifier = Modifier.size(28.dp))
+                    Column { Text("Utility Room", fontWeight = FontWeight.SemiBold); Text("Settings") }
+                }
             }
         }
     }
@@ -1125,13 +1161,14 @@ private fun LivingRoomScreen(vm: AppViewModel, s: UiState) {
             Card(onClick = { vm.openGroupChat(b) }, modifier = Modifier.fillMaxWidth()) { Column(Modifier.padding(14.dp)) {
                 Text("📋 Family bulletin — ${b.name}", fontWeight = FontWeight.SemiBold); Text("Everyone in the family")
             } }
-            GroupCallSection(vm, s, b)
+            // No voice lobby in the living room (William,
+            // Nov 20, 2026): the lobby lives in the game
+            // room only. The bulletin card above is chat.
         } ?: Text("No bulletin yet — it is created once a second member joins.")
         Text("Groups", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
         s.groups.filter { it.groupIdHex != s.bulletin?.groupIdHex }.forEach { g ->
             Card(onClick = { vm.openGroupChat(g) }, modifier = Modifier.fillMaxWidth()) { Column(Modifier.padding(14.dp)) {
                 Text(g.name, fontWeight = FontWeight.SemiBold); Text("${g.membersHex.size} members")
-                s.groupCallLiveByGroup[g.groupIdHex.lowercase()]?.let { Text("Group call going on — Join", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold) }
                 s.groupCallSummaries[g.groupIdHex.lowercase()]?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
             } }
         }
