@@ -1334,6 +1334,42 @@ private fun InviteSomeoneSection(vm: AppViewModel, s: UiState) {
 }
 
 @Composable
+private fun BoxSyncSection(s: UiState) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text("Box sync", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+        when {
+            s.syncStatusError != null -> Text(s.syncStatusError, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            s.syncStatus != null -> {
+                val st = s.syncStatus
+                Text("This box holds ${st.ownRecords} records and ${st.ownBlobs} photos and files")
+                if (st.peers.isEmpty()) {
+                    Text("No other boxes yet.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                } else {
+                    st.peers.forEach { peer ->
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(peer.hostname, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                if (peer.trusted) "Trusted" else "Not trusted",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            peer.lastRoundUnix?.let { ts ->
+                                Text(
+                                    "Last sync ${fmtTime(ts)}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Text(win.tinyweb.wire.syncPeerDetailLine(peer))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun LocationSection(vm: AppViewModel, s: UiState) {
     val fam = s.families.getOrNull(s.activeFamily) ?: return
     val mode = fam.locationMode
@@ -1519,6 +1555,7 @@ private fun SettingsScreen(vm: AppViewModel, s: UiState) {
     Column(Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         BackTitleRow("Utility Room") { vm.goHouse() }
         YourFamiliesCard(vm, s)
+        if (s.identity?.enrolled == true) BoxSyncSection(s)
         if (s.identity?.enrolled == true) LocationSection(vm, s)
         SetUpFamilyCard(vm)
         Text("Household sections (parent-only on the node)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
