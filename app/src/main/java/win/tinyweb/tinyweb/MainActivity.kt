@@ -198,7 +198,9 @@ private fun GroupCallSection(vm: AppViewModel, s: UiState, group: win.tinyweb.wi
         }
     }
     fun request(action: String) {
-        val needed = arrayOf(android.Manifest.permission.RECORD_AUDIO, android.Manifest.permission.CAMERA)
+        // Voice-only lobby (William, Nov 20, 2026): the
+        // mic is all a group call ever asks for.
+        val needed = arrayOf(android.Manifest.permission.RECORD_AUDIO)
         val missing = needed.filter {
             androidx.core.content.ContextCompat.checkSelfPermission(context, it) != android.content.pm.PackageManager.PERMISSION_GRANTED
         }
@@ -323,9 +325,6 @@ private fun GroupCallOverlay(vm: AppViewModel, s: UiState) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 TextButton(onClick = { vm.setGroupCallMuted(!s.callMuted) }, modifier = Modifier.weight(1f)) {
                     Text(if (s.callMuted) "Unmute" else "Mute")
-                }
-                TextButton(onClick = { vm.setGroupCallCameraOn(!s.callCameraOn) }, modifier = Modifier.weight(1f)) {
-                    Text(if (s.callCameraOn) "Camera off" else "Camera on")
                 }
                 TextButton(onClick = { vm.setGroupCallMinimized(true) }, modifier = Modifier.weight(1f)) {
                     Text("Hide")
@@ -1694,7 +1693,9 @@ private fun GameRoomScreen(vm: AppViewModel, s: UiState) {
             OutlinedButton(onClick = { pickingTournamentKind = true }, modifier = Modifier.fillMaxWidth()) { Text("Set out a tournament") }
             OutlinedButton(onClick = { pickingFor = "trivia" }, modifier = Modifier.fillMaxWidth()) { Text("Set out trivia night") }
             OutlinedButton(onClick = { pickingFor = "pictionary" }, modifier = Modifier.fillMaxWidth()) { Text("Set out pictionary") }
-            OutlinedButton(onClick = { pickingFor = "charades" }, modifier = Modifier.fillMaxWidth()) { Text("Set out charades") }
+            // Charades is off the list while the lobby is
+            // voice-only (William, Nov 20, 2026) - it needs
+            // a camera. The game code stays for if video returns.
         }
         s.gameError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         Text("Voice lobby", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)

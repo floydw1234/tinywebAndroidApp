@@ -65,7 +65,9 @@ class GroupCallTest {
         assertTrue(ui.contains("groupCallTiles"))
         assertTrue(ui.contains("bindGroupCallRemoteRenderer"))
         assertTrue(ui.contains("setGroupCallMuted"))
-        assertTrue(ui.contains("setGroupCallCameraOn"))
+        // Group calls are voice-only (William, Nov 20,
+        // 2026): the group screen offers no camera control.
+        assertFalse(ui.contains("setGroupCallCameraOn"))
         assertTrue(ui.contains("leaveGroupCall"))
         assertTrue(ui.contains("End call for everyone"))
     }
