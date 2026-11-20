@@ -221,7 +221,11 @@ private fun GroupCallSection(vm: AppViewModel, s: UiState, group: win.tinyweb.wi
                 Button(onClick = { request("join") }, modifier = Modifier.fillMaxWidth()) { Text("Join") }
             }
         } else {
-            Button(onClick = { request("start") }, modifier = Modifier.fillMaxWidth()) { Text("Start group call") }
+            // One door: Join. If the room is empty this starts
+            // the call behind the scenes (startGroupCall joins
+            // a standing call instead) - the user never picks
+            // between creating and joining.
+            Button(onClick = { request("start") }, modifier = Modifier.fillMaxWidth()) { Text("Join") }
         }
         summary?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         s.groupCallError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
