@@ -397,7 +397,7 @@ private fun GroupCallOverlay(vm: AppViewModel, s: UiState) {
                 )
                 LabeledIconButton(
                     Icons.Filled.CallEnd,
-                    if (iAmStarter) "End" else "Leave",
+                    if (iAmStarter) "End for everyone" else "Leave",
                     onClick = { vm.leaveGroupCall() },
                     containerColor = MaterialTheme.colorScheme.error,
                     contentColor = MaterialTheme.colorScheme.onError,

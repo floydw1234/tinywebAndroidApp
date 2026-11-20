@@ -117,7 +117,7 @@ class JoinApprovalTest {
         val main = source("MainActivity.kt")
         val firstRun = section(main, "FirstRunScreen")
         // The one first-run action is scanning, with its new label.
-        assertTrue(firstRun.contains(joined("Text(\"Scan a ", "code\")")))
+        assertTrue(firstRun.contains("IconText(Icons.Filled.QrCodeScanner, \"Scan a code\")"))
         assertFalse(firstRun.contains(joined("Scan the setup ", "code")))
         assertFalse(firstRun.contains(joined("Join a family ", "nearby")))
         // First-run never begins an enrollment directly; only the scanned
