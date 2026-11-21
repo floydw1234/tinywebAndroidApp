@@ -52,6 +52,7 @@ import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.OpenInFull
 import androidx.compose.material.icons.filled.PanTool
 import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PowerSettingsNew
@@ -326,7 +327,7 @@ private fun GroupCallOverlay(vm: AppViewModel, s: UiState) {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(groupName, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
                 Text("${s.groupCallTiles.size} in the call", style = MaterialTheme.typography.titleMedium)
-                Text("Group call \u2014 nothing is recorded.", style = MaterialTheme.typography.bodySmall, color = PlayerOnBackground.copy(alpha = 0.7f))
+                Text("Voice call \u2014 nothing is recorded.", style = MaterialTheme.typography.bodySmall, color = PlayerOnBackground.copy(alpha = 0.7f))
                 s.groupCallError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             }
             // Tiles fill the space between the header and the controls.
@@ -336,28 +337,13 @@ private fun GroupCallOverlay(vm: AppViewModel, s: UiState) {
                         rowTiles.forEach { tile ->
                             Card(modifier = Modifier.weight(1f).fillMaxHeight()) {
                                 Box(Modifier.fillMaxSize()) {
-                                    val egl = vm.groupCallEglContext()
-                                    if (egl != null && tile.isMe) {
-                                        androidx.compose.ui.viewinterop.AndroidView(
-                                            factory = { ctx ->
-                                                org.webrtc.SurfaceViewRenderer(ctx).apply {
-                                                    init(egl, null); setMirror(true); setEnableHardwareScaler(true)
-                                                    vm.bindGroupCallLocalRenderer(this)
-                                                }
-                                            },
-                                            onRelease = { renderer -> vm.bindGroupCallLocalRenderer(null); try { renderer.release() } catch (e: Exception) { } },
-                                            modifier = Modifier.fillMaxSize(),
-                                        )
-                                    } else if (egl != null) {
-                                        androidx.compose.ui.viewinterop.AndroidView(
-                                            factory = { ctx ->
-                                                org.webrtc.SurfaceViewRenderer(ctx).apply {
-                                                    init(egl, null); setEnableHardwareScaler(true)
-                                                    vm.bindGroupCallRemoteRenderer(tile.memberHex, this)
-                                                }
-                                            },
-                                            onRelease = { renderer -> vm.bindGroupCallRemoteRenderer(tile.memberHex, null); try { renderer.release() } catch (e: Exception) { } },
-                                            modifier = Modifier.fillMaxSize(),
+                                    // Voice-only group mesh: no local preview or remote video sinks.
+                                    Box(Modifier.fillMaxSize(), contentAlignment = androidx.compose.ui.Alignment.Center) {
+                                        Icon(
+                                            Icons.Filled.Person,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(48.dp),
+                                            tint = PlayerOnBackground.copy(alpha = 0.55f),
                                         )
                                     }
                                     Box(

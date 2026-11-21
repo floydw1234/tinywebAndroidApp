@@ -75,7 +75,7 @@ data class GroupCallLiveUi(
     val participantHexes: List<String>, val starterHex: String, val isFull: Boolean,
 )
 
-/** K30: one video tile in the group-call grid. */
+/** K30: one voice tile in the group-call grid. */
 data class GroupCallTileUi(
     val memberHex: String, val name: String, val isMe: Boolean,
     val phase: String, val reconnecting: Boolean,
@@ -1667,6 +1667,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val groupPairEndedPeers = mutableSetOf<String>()
     private var groupCallRelayServers: List<TurnIceServer> = emptyList()
 
+    /** Group/lobby mesh pairs are always voice-only; 1:1 calls may still use video. */
+    private val groupPairIsVideo: Boolean = false
+
     private class GroupPair(
         val peerMemberHex: String,
         var peerDeviceHex: String,
@@ -1796,7 +1799,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 postGroupCallNote(group.groupIdHex, GroupCalls.KIND_STARTED, callId)
                 myGroupCallGroupHex = group.groupIdHex.lowercase()
                 groupPairEndedPeers.clear()
-                _state.update { it.copy(inGroupCall = true, groupCallGroupIdHex = group.groupIdHex.lowercase(), callSpeakerOn = true, groupCallMinimized = false) }
+                _state.update { it.copy(inGroupCall = true, groupCallGroupIdHex = group.groupIdHex.lowercase(), callSpeakerOn = true, callCameraOn = false, groupCallMinimized = false) }
                 publishGroupCallUi()
                 reconcileGroupMesh()
             } catch (e: Exception) {
@@ -1828,7 +1831,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 groupCallRelayServers = fetchRelayServers()
                 myGroupCallGroupHex = group.groupIdHex.lowercase()
                 groupPairEndedPeers.clear()
-                _state.update { it.copy(inGroupCall = true, groupCallGroupIdHex = group.groupIdHex.lowercase(), callSpeakerOn = true, groupCallMinimized = false) }
+                _state.update { it.copy(inGroupCall = true, groupCallGroupIdHex = group.groupIdHex.lowercase(), callSpeakerOn = true, callCameraOn = false, groupCallMinimized = false) }
                 publishGroupCallUi()
                 reconcileGroupMesh()
             } catch (e: Exception) {
@@ -2011,13 +2014,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         val fp = CallFingerprint.extractFromSdp(sdp) ?: ""
                         if (fp.isEmpty()) return@newGroupPairEngine
                         if (pair.machine.snapshot.phase == CallPhase.IDLE) {
-                            pair.machine.startOutgoing(Hex.decode(plan.pairCallIdHex), Hex.decode(plan.peerMemberHex), Hex.decode(deviceHex), true, sdp, fp, System.currentTimeMillis() / 1000)
+                            pair.machine.startOutgoing(Hex.decode(plan.pairCallIdHex), Hex.decode(plan.peerMemberHex), Hex.decode(deviceHex), groupPairIsVideo, sdp, fp, System.currentTimeMillis() / 1000)
                         } else {
                             pair.machine.sendRestartOffer(sdp, fp, System.currentTimeMillis() / 1000)
                         }
                     }
                     pair.engine = engine
-                    withContext(Dispatchers.Main) { engine.start(true, answering = false, iceServers = groupCallRelayServers) }
+                    withContext(Dispatchers.Main) { engine.start(groupPairIsVideo, answering = false, iceServers = groupCallRelayServers) }
                     applyGroupCallToggles(pair)
                     engine.createOffer()
                 }
@@ -2044,7 +2047,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     flushGroupPairCandidates(pair)
                 }
                 pair.engine = engine
-                withContext(Dispatchers.Main) { engine.start(true, answering = true, iceServers = groupCallRelayServers) }
+                withContext(Dispatchers.Main) { engine.start(groupPairIsVideo, answering = true, iceServers = groupCallRelayServers) }
                 applyGroupCallToggles(pair)
                 engine.setRemoteOfferAndAnswer(remoteSdp)
             } catch (e: Exception) {
@@ -2078,7 +2081,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun applyGroupCallToggles(pair: GroupPair) {
         try { pair.engine?.setMuted(_state.value.callMuted) } catch (e: Exception) { }
-        try { pair.engine?.setCameraOn(_state.value.callCameraOn) } catch (e: Exception) { }
     }
 
     /** Route one polled signal row to a group pair. True when it was a group-call signal. */
