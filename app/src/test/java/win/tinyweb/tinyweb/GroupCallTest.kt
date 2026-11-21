@@ -63,13 +63,22 @@ class GroupCallTest {
         val ui = source("java/win/tinyweb/tinyweb/MainActivity.kt")
         assertTrue(ui.contains("GroupCallOverlay"))
         assertTrue(ui.contains("groupCallTiles"))
-        assertTrue(ui.contains("bindGroupCallRemoteRenderer"))
         assertTrue(ui.contains("setGroupCallMuted"))
         // Group calls are voice-only (William, Nov 20,
-        // 2026): the group screen offers no camera control.
+        // 2026): the group screen offers no camera control
+        // and does not bind WebRTC video renderers.
         assertFalse(ui.contains("setGroupCallCameraOn"))
+        assertFalse(ui.contains("bindGroupCallLocalRenderer"))
         assertTrue(ui.contains("leaveGroupCall"))
         assertTrue(ui.contains("End for everyone"))
+    }
+
+    @Test fun groupPairEnginesStartVoiceOnly() {
+        val vm = source("java/win/tinyweb/tinyweb/AppViewModel.kt")
+        assertTrue(vm.contains("groupPairIsVideo"))
+        assertTrue(vm.contains("engine.start(groupPairIsVideo, answering = false, iceServers = groupCallRelayServers)"))
+        assertTrue(vm.contains("engine.start(groupPairIsVideo, answering = true, iceServers = groupCallRelayServers)"))
+        assertFalse(vm.contains("engine.start(true, answering = false, iceServers = groupCallRelayServers)"))
     }
 
     @Test fun capMessageNamesSixPeople() {
