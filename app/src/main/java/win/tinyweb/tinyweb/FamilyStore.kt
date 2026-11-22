@@ -38,6 +38,8 @@ data class Family(
     val parentInviteCreatedAt: Long = 0L,
     /** K7: local missed-call banners per member (device-only; not synced). */
     val missedCalls: MutableMap<String, MissedCallNote> = mutableMapOf(),
+    /** SHA-256 (hex) of the family box TLS certificate; pins HTTPS API traffic. */
+    val tlsCertSha256: String? = null,
 ) {
     val id: String get() = identity.memberHex()
 }
@@ -79,6 +81,7 @@ class FamilyStore(context: Context) {
                 parentInviteId = p.getOrNull(20)?.takeIf { it.isNotEmpty() },
                 parentInviteCreatedAt = p.getOrNull(21)?.toLongOrNull() ?: 0L,
                 missedCalls = MissedCallNotesCodec.decode(p.getOrNull(22) ?: ""),
+                tlsCertSha256 = p.getOrNull(23)?.takeIf { it.isNotEmpty() },
             )
         }
     }
@@ -105,6 +108,7 @@ class FamilyStore(context: Context) {
                 f.parentInviteId ?: "",
                 f.parentInviteCreatedAt.toString(),
                 MissedCallNotesCodec.encode(f.missedCalls),
+                f.tlsCertSha256 ?: "",
             ).joinToString(SEP)
         }
         val cipher = Cipher.getInstance(TRANSFORMATION); cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
