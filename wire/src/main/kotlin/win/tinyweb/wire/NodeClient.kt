@@ -109,7 +109,8 @@ class NodeClient(
         applyApiKey(conn)
         if (identity != null) {
             val now = System.currentTimeMillis() / 1000
-            val headers = identity.signedHeaders(method, path, query, now)
+            val signBody = body ?: ByteArray(0)
+            val headers = identity.signedHeaders(method, path, query, now, signBody)
             for ((k, v) in headers) conn.setRequestProperty(k, v)
         }
         if (body != null) {
@@ -777,7 +778,7 @@ class NodeClient(
         conn.doOutput = true
         applyApiKey(conn)
         val now = System.currentTimeMillis() / 1000
-        for ((k, v) in identity.signedHeaders("PUT", "/blobs/$blobIdHex", "", now)) conn.setRequestProperty(k, v)
+        for ((k, v) in identity.signedHeaders("PUT", "/blobs/$blobIdHex", "", now, bytes)) conn.setRequestProperty(k, v)
         conn.setRequestProperty("Content-Type", "application/octet-stream")
         conn.setFixedLengthStreamingMode(bytes.size)
         conn.outputStream.use { out ->

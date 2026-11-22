@@ -53,6 +53,45 @@ class WireTest {
         assertEquals(identity.memberHex(), headers["X-User-Pubkey"])
     }
 
+    /** Pinned to rust `request_digest_matches_manual_sha256` in api.rs. */
+    @Test
+    fun requestDigestBodyBoundKnownAnswer() {
+        val pubkey = ByteArray(32) { 3 }
+        val body = "payload".toByteArray(Charsets.UTF_8)
+        val digest = Digests.requestDigest("GET", "/messages/recent", "user=ab", "1700000000", pubkey, body)
+        val bodyHash = Crypto.sha256(body)
+        val expected = Crypto.sha256(
+            "TWREQUEST\u0000".toByteArray(Charsets.UTF_8),
+            "GET".toByteArray(Charsets.UTF_8),
+            "/messages/recent".toByteArray(Charsets.UTF_8),
+            "user=ab".toByteArray(Charsets.UTF_8),
+            "1700000000".toByteArray(Charsets.UTF_8),
+            pubkey,
+            bodyHash,
+        )
+        assertArrayEquals(expected, digest)
+    }
+
+    @Test
+    fun requestDigestBodyBinding() {
+        val pubkey = ByteArray(32) { 7 }
+        val empty = Digests.requestDigest("POST", "/messages", "", "1700000001", pubkey)
+        val withBody = Digests.requestDigest("POST", "/messages", "", "1700000001", pubkey, byteArrayOf(1, 2, 3))
+        assertTrue(!empty.contentEquals(withBody))
+        val other = Digests.requestDigest("POST", "/messages", "", "1700000001", pubkey, byteArrayOf(4))
+        assertTrue(!withBody.contentEquals(other))
+        val emptyHash = Crypto.sha256(ByteArray(0))
+        val manualEmpty = Crypto.sha256(
+            "TWREQUEST\u0000".toByteArray(Charsets.UTF_8),
+            "POST".toByteArray(Charsets.UTF_8),
+            "/messages".toByteArray(Charsets.UTF_8),
+            "1700000001".toByteArray(Charsets.UTF_8),
+            pubkey,
+            emptyHash,
+        )
+        assertArrayEquals(manualEmpty, empty)
+    }
+
     @Test
     fun ratchetKnownAnswerVector() {
         // Pinned in rust/src/sessions.rs::ratchet_known_answer_vector.
