@@ -51,8 +51,9 @@ class CallReliabilityTest {
         assertTrue(engine.contains("IceRestart"))
         assertTrue(engine.contains("getStats"))
         assertTrue(engine.contains("onMediaFailed"))
+        assertTrue(engine.contains("host candidates only"))
         // No credential values are ever logged: only the relay count line exists.
-        assertTrue(engine.contains("relay=\${iceServerList.size - 1}"))
+        assertTrue(engine.contains("relay=\${iceServerList.size}"))
     }
 
     @Test fun viewModelWiresFallbackReconnectingAndStatsPost() {
