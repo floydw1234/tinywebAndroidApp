@@ -826,8 +826,9 @@ class NodeClient(var baseUrl: String, val apiKey: String = "") {
 
     /**
      * GET /calls/turn-credentials (signed member auth): relay servers for
-     * one call. Throws on any non-200 (including 503) so callers fall back
-     * to STUN only; credential values are never logged here.
+     * one call. Throws on any non-200 (including 503) so callers use an
+     * empty ICE server list (host candidates only); credential values are
+     * never logged here.
      */
     fun turnCredentials(identity: Identity): TurnCredentials {
         val (code, bytes) = openConnection("GET", "/calls/turn-credentials", "", identity, null, null)

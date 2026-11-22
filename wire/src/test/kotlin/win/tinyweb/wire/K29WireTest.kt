@@ -57,12 +57,12 @@ class K29WireTest {
         assertEquals(1, fetches)
     }
 
-    @Test fun turnResolveFallsBackToStunOnlyOnFailureAnd503() {
+    @Test fun turnResolveFallsBackToHostOnlyOnFailureAnd503() {
         val cache = TurnCredentialsCache()
         val failed = TurnCredentialsFetch.resolve(cache, 100) { throw IllegalStateException("turn credentials failed: HTTP 503") }
-        assertTrue(failed is TurnCredentialsFetch.Result.StunOnly)
+        assertTrue(failed is TurnCredentialsFetch.Result.HostOnly)
         val empty = TurnCredentialsFetch.resolve(cache, 200) { TurnCredentials(emptyList(), 200) }
-        assertTrue(empty is TurnCredentialsFetch.Result.StunOnly)
+        assertTrue(empty is TurnCredentialsFetch.Result.HostOnly)
         // A later success still works after a failure (failure is not cached).
         val creds = TurnCredentials(listOf(TurnIceServer(listOf("turn:a:3478"))), 300)
         assertEquals(TurnCredentialsFetch.Result.Relay(creds), TurnCredentialsFetch.resolve(cache, 300) { creds })

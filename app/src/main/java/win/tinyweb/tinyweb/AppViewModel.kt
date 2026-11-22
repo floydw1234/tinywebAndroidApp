@@ -1247,7 +1247,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         return machine
     }
 
-    /** Relay servers for one call setup: cache, then box; any failure means STUN only. */
+    /** Relay servers for one call setup: cache, then box; failure or empty → no ICE servers (host only). */
     private suspend fun fetchRelayServers(): List<TurnIceServer> {
         val id = identity() ?: return emptyList()
         val now = System.currentTimeMillis() / 1000
@@ -1258,8 +1258,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 android.util.Log.i(CALL_LOG_TAG, "relay: relay servers included count=${result.credentials.iceServers.size}")
                 result.credentials.iceServers
             }
-            is TurnCredentialsFetch.Result.StunOnly -> {
-                android.util.Log.i(CALL_LOG_TAG, "relay: relay servers included count=0 (STUN only, reason=${result.reason})")
+            is TurnCredentialsFetch.Result.HostOnly -> {
+                android.util.Log.i(CALL_LOG_TAG, "relay: relay servers included count=0 (host candidates only, reason=${result.reason})")
                 emptyList()
             }
         }

@@ -40,10 +40,11 @@ import win.tinyweb.wire.TurnIceServer
  * maintained org.webrtc fork; see app/build.gradle.kts). Media is
  * direct phone-to-phone over DTLS-SRTP; this class never talks to
  * the family box — SDP/ICE leave and arrive through the signed
- * signaling in the view model. A public STUN server is listed so
- * the two phones can find a path to each other across home routers;
- * relay (TURN) servers fetched from the family box at call setup
- * are added alongside it when available (K29). Nothing is recorded.
+ * signaling in the view model. Relay servers fetched from the family
+ * box at call setup are the only ICE servers (they also handle address
+ * discovery). When none are available the ICE server list is empty and
+ * WebRTC gathers local-network (host) candidates only (K29). Nothing is
+ * recorded.
  *
  * Device audio path (K26): before the peer connection is built the
  * phone is put into MODE_IN_COMMUNICATION with audio focus held
@@ -160,9 +161,7 @@ class WebRtcCallEngine(
 
         if (video) startVideoCapture(f)
 
-        val iceServerList = mutableListOf(
-            PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer()
-        )
+        val iceServerList = mutableListOf<PeerConnection.IceServer>()
         for (relay in iceServers) {
             if (relay.urls.isEmpty()) continue
             try {
@@ -174,7 +173,14 @@ class WebRtcCallEngine(
                 Log.e(CALL_LOG_TAG, "relay: building a relay ICE server failed: ${e.message}", e)
             }
         }
-        Log.i(CALL_LOG_TAG, "relay: peer connection ICE servers stun=1 relay=${iceServerList.size - 1} total=${iceServerList.size}")
+        Log.i(
+            CALL_LOG_TAG,
+            if (iceServerList.isEmpty()) {
+                "relay: peer connection ICE servers count=0 (host candidates only)"
+            } else {
+                "relay: peer connection ICE servers relay=${iceServerList.size} total=${iceServerList.size}"
+            },
+        )
         val config = PeerConnection.RTCConfiguration(iceServerList).apply {
             sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
             continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY

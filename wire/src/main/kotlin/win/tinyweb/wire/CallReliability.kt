@@ -47,13 +47,15 @@ class TurnCredentialsCache(private val ttlSeconds: Long = TTL_SECONDS) {
 object TurnCredentialsFetch {
     sealed class Result {
         data class Relay(val credentials: TurnCredentials) : Result()
-        data class StunOnly(val reason: String) : Result()
+        /** No relay servers from the box; ICE list stays empty (host candidates only). */
+        data class HostOnly(val reason: String) : Result()
     }
 
     /**
      * Resolve relay servers for one call setup: cache first, then [fetcher].
-     * Any fetch failure (including a box 503 surfaced as an exception) falls
-     * back to STUN only — a call is never blocked on the relay.
+     * Any fetch failure (including a box 503 surfaced as an exception) or an
+     * empty response yields [Result.HostOnly] — the call is never blocked, but
+     * no outside ICE servers are used.
      */
     fun resolve(
         cache: TurnCredentialsCache,
@@ -64,13 +66,13 @@ object TurnCredentialsFetch {
         return try {
             val fresh = fetcher()
             if (fresh.iceServers.isEmpty()) {
-                Result.StunOnly("empty")
+                Result.HostOnly("empty")
             } else {
                 cache.put(fresh, nowSeconds)
                 Result.Relay(fresh)
             }
         } catch (e: Exception) {
-            Result.StunOnly(e.message ?: "fetch-failed")
+            Result.HostOnly(e.message ?: "fetch-failed")
         }
     }
 }
