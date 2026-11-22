@@ -15,8 +15,11 @@ object Digests {
     fun u64leBytes(v: Long): ByteArray = u64le(v)
     fun u32leBytes(v: Int): ByteArray = u32le(v)
 
-    /** SHA256("TWREQUEST\0" || method || path || query || timestamp || pubkey32) — query only when non-empty per Rust (always concatenated, empty = no-op). */
-    fun requestDigest(method: String, path: String, query: String, timestamp: String, pubkey: ByteArray): ByteArray {
+    /** SHA256("TWREQUEST\0" || method || path || query || timestamp || pubkey32 || SHA256(body)) — query only when non-empty per Rust (always concatenated, empty = no-op). */
+    fun requestDigest(
+        method: String, path: String, query: String, timestamp: String, pubkey: ByteArray,
+        body: ByteArray = ByteArray(0),
+    ): ByteArray {
         require(pubkey.size == 32)
         val parts = mutableListOf<ByteArray>()
         parts.add("TWREQUEST\u0000".toByteArray(Charsets.UTF_8))
@@ -25,6 +28,7 @@ object Digests {
         if (query.isNotEmpty()) parts.add(query.toByteArray(Charsets.UTF_8))
         parts.add(timestamp.toByteArray(Charsets.UTF_8))
         parts.add(pubkey)
+        parts.add(Crypto.sha256(body))
         return Crypto.sha256(*parts.toTypedArray())
     }
 

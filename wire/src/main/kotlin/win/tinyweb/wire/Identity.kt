@@ -22,9 +22,12 @@ data class Identity(
     }
 
     /** Signed-request headers signed with the MEMBER key (TWREQUEST). */
-    fun signedHeaders(method: String, path: String, query: String, timestampSeconds: Long): Map<String, String> {
+    fun signedHeaders(
+        method: String, path: String, query: String, timestampSeconds: Long,
+        body: ByteArray = ByteArray(0),
+    ): Map<String, String> {
         val ts = timestampSeconds.toString()
-        val digest = Digests.requestDigest(method, path, query, ts, memberPubkey)
+        val digest = Digests.requestDigest(method, path, query, ts, memberPubkey, body)
         val sig = Crypto.ed25519Sign(digest, memberSecret)
         return mapOf(
             "X-User-Pubkey" to Hex.encode(memberPubkey),
