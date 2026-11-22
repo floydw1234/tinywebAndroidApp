@@ -45,7 +45,7 @@ object PushRegistrar {
         scope.launch {
             for (family in families) {
                 try {
-                    NodeClient(nodeUrlFor(family), BuildConfig.TW_DEV_KEY)
+                    NodeClient(nodeUrlFor(family), BuildConfig.TW_DEV_KEY, family.tlsCertSha256)
                         .pushRegister(family.identity, tok)
                     Log.i(PUSH_LOG_TAG, "push: registered token prefix=${PushRegistrationLogic.tokenPrefix(tok)}")
                 } catch (e: Exception) {
@@ -83,7 +83,7 @@ object PushRegistrar {
         scope.launch {
             for (family in enrolled) {
                 try {
-                    NodeClient(nodeUrlFor(family), BuildConfig.TW_DEV_KEY)
+                    NodeClient(nodeUrlFor(family), BuildConfig.TW_DEV_KEY, family.tlsCertSha256)
                         .pushUnregister(family.identity)
                     Log.i(PUSH_LOG_TAG, "push: unregistered this device from a family box")
                 } catch (e: Exception) {

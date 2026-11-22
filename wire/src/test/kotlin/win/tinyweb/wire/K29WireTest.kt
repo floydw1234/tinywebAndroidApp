@@ -20,8 +20,24 @@ class K29WireTest {
         assertEquals(listOf("turn:relay2.example:3478"), creds.iceServers[1].urls)
     }
 
+    @Test fun turnCredentialsParseStunUrl() {
+        val creds = NodeClient.parseTurnCredentials("""{"ice_servers":[],"fetched_at":1,"stun_url":"stun:box.local:3478"}""")
+        assertEquals("stun:box.local:3478", creds.stunUrl)
+        assertTrue(creds.hasIceConfiguration())
+        assertEquals(1, creds.allIceServers().size)
+        assertEquals(listOf("stun:box.local:3478"), creds.allIceServers()[0].urls)
+    }
+
+    @Test fun turnResolveStunOnlyCountsAsRelay() {
+        val stunOnly = TurnCredentials(emptyList(), 100, "stun:box:3478")
+        val cache = TurnCredentialsCache()
+        val result = TurnCredentialsFetch.resolve(cache, 100) { stunOnly }
+        assertTrue(result is TurnCredentialsFetch.Result.Relay)
+    }
+
     @Test fun turnCredentialsParseEmptyAndMissing() {
         assertTrue(NodeClient.parseTurnCredentials("""{"ice_servers":[],"fetched_at":1}""").iceServers.isEmpty())
+        assertFalse(NodeClient.parseTurnCredentials("""{"ice_servers":[],"fetched_at":1}""").hasIceConfiguration())
         assertTrue(NodeClient.parseTurnCredentials("""{}""").iceServers.isEmpty())
         // Entries without urls are dropped.
         assertTrue(NodeClient.parseTurnCredentials("""{"ice_servers":[{"username":"u"}]}""").iceServers.isEmpty())

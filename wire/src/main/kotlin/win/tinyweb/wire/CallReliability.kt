@@ -10,7 +10,20 @@ data class TurnIceServer(
 data class TurnCredentials(
     val iceServers: List<TurnIceServer> = emptyList(),
     val fetchedAt: Long = 0L,
-)
+    val stunUrl: String? = null,
+) {
+    fun hasIceConfiguration(): Boolean =
+        iceServers.isNotEmpty() || !stunUrl.isNullOrBlank()
+
+    /** TURN relays plus the box STUN URL when the credentials response includes one. */
+    fun allIceServers(): List<TurnIceServer> {
+        val out = iceServers.toMutableList()
+        stunUrl?.trim()?.takeIf { it.isNotEmpty() }?.let {
+            out.add(0, TurnIceServer(listOf(it)))
+        }
+        return out
+    }
+}
 
 /** In-memory cache for TURN credentials, valid for up to [TTL_SECONDS] from fetch time. */
 class TurnCredentialsCache(private val ttlSeconds: Long = TTL_SECONDS) {
@@ -65,7 +78,7 @@ object TurnCredentialsFetch {
         cache.get(nowSeconds)?.let { return Result.Relay(it) }
         return try {
             val fresh = fetcher()
-            if (fresh.iceServers.isEmpty()) {
+            if (!fresh.hasIceConfiguration()) {
                 Result.HostOnly("empty")
             } else {
                 cache.put(fresh, nowSeconds)

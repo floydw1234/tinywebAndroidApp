@@ -88,7 +88,7 @@ class TinyWebMessagingService : FirebaseMessagingService() {
             // One retry: a radio/network still waking from doze can
             // fail the first ask inside the wake's short window.
             var rows = try {
-                NodeClient(nodeUrl, BuildConfig.TW_DEV_KEY)
+                NodeClient(nodeUrl, BuildConfig.TW_DEV_KEY, family.tlsCertSha256)
                     .callSignals(identity, since = 0L)
             } catch (e: Exception) {
                 Log.w(PUSH_LOG_TAG, "push: call-wake could not ask the family box for waiting calls (will retry once): ${e.message}")
@@ -97,7 +97,7 @@ class TinyWebMessagingService : FirebaseMessagingService() {
             if (rows == null) {
                 Thread.sleep(2_000)
                 rows = try {
-                    NodeClient(nodeUrl, BuildConfig.TW_DEV_KEY)
+                    NodeClient(nodeUrl, BuildConfig.TW_DEV_KEY, family.tlsCertSha256)
                         .callSignals(identity, since = 0L)
                 } catch (e: Exception) {
                     Log.w(PUSH_LOG_TAG, "push: call-wake could not ask the family box for waiting calls: ${e.message}")

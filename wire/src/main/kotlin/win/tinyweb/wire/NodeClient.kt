@@ -3,6 +3,7 @@ package win.tinyweb.wire
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import javax.net.ssl.HttpsURLConnection
 
 data class NodeUser(val pubkeyHex: String, val username: String)
 
@@ -13,7 +14,13 @@ data class NodeGroup(
     val membersHex: List<String>,
 )
 
-data class BeginResult(val code: String, val expiresAt: Long, val status: String = "pending", val certHex: String = "")
+data class BeginResult(
+    val code: String,
+    val expiresAt: Long,
+    val status: String = "pending",
+    val certHex: String = "",
+    val tlsCertSha256: String? = null,
+)
 data class EnrollStatusResult(val status: String, val memberHex: String?, val deviceHex: String?, val expiresAt: Long?)
 data class PendingInfo(
     val status: String,
@@ -22,6 +29,7 @@ data class PendingInfo(
     val memberHex: String?,
     val deviceHex: String?,
     val certHashHex: String?,
+    val tlsCertSha256: String? = null,
     val expiresAt: Long?,
     val code: String? = null,
     val inviteId: String? = null,
@@ -61,10 +69,27 @@ class NodeHttpException(
  * Node HTTP client. Pure JVM (HttpURLConnection) so JVM tests and the
  * live-check harness use exactly the code the app ships.
  */
-class NodeClient(var baseUrl: String, val apiKey: String = "") {
+class NodeClient(
+    var baseUrl: String,
+    val apiKey: String = "",
+    val tlsCertSha256: String? = null,
+) {
+
+    /** SHA-256 (hex) of the leaf certificate from the last HTTPS request, if any. */
+    var lastObservedTlsCertSha256: String? = null
+        private set
 
     private fun applyApiKey(conn: HttpURLConnection) {
         if (apiKey.isNotBlank()) conn.setRequestProperty("x-api-key", apiKey)
+    }
+
+    private fun usesHttps(): Boolean = baseUrl.trim().startsWith("https://", ignoreCase = true)
+
+    /** Resolve the TLS pin to persist after [body] (optional JSON) on a HTTPS box URL. */
+    fun tlsPinFromResponse(body: String?): String? {
+        if (!usesHttps()) return null
+        val jsonPin = body?.let { extractJsonString(it, "tls_cert_sha256") }
+        return NodeTlsPin.resolvePin(tlsCertSha256, lastObservedTlsCertSha256, jsonPin)
     }
 
     private fun openConnection(
@@ -77,6 +102,10 @@ class NodeClient(var baseUrl: String, val apiKey: String = "") {
         conn.connectTimeout = 10_000
         conn.readTimeout = 15_000
         conn.doInput = true
+        var pinning: NodeTlsPin.PinningTrustManager? = null
+        if (conn is HttpsURLConnection && usesHttps()) {
+            pinning = NodeTlsPin.apply(conn, tlsCertSha256)
+        }
         applyApiKey(conn)
         if (identity != null) {
             val now = System.currentTimeMillis() / 1000
@@ -88,11 +117,27 @@ class NodeClient(var baseUrl: String, val apiKey: String = "") {
             if (contentType != null) conn.setRequestProperty("Content-Type", contentType)
             conn.outputStream.use { it.write(body) }
         }
-        val code = conn.responseCode
-        val bytes = try {
-            (if (code in 200..299) conn.inputStream else conn.errorStream)?.readBytes() ?: ByteArray(0)
+        val code: Int
+        val bytes: ByteArray
+        try {
+            code = conn.responseCode
+            bytes = try {
+                (if (code in 200..299) conn.inputStream else conn.errorStream)?.readBytes() ?: ByteArray(0)
+            } catch (e: Exception) {
+                ByteArray(0)
+            }
+        } catch (e: TlsPinException) {
+            throw e
         } catch (e: Exception) {
-            ByteArray(0)
+            var cur: Throwable? = e
+            val seen = mutableSetOf<Throwable>()
+            while (cur != null && seen.add(cur)) {
+                if (cur is TlsPinException) throw cur
+                cur = cur.cause
+            }
+            throw e
+        } finally {
+            pinning?.observedPin?.let { lastObservedTlsCertSha256 = it }
         }
         return code to bytes
     }
@@ -237,6 +282,7 @@ class NodeClient(var baseUrl: String, val apiKey: String = "") {
             memberHex = extractJsonString(json, "member_pubkey"),
             deviceHex = extractJsonString(json, "device_pubkey"),
             certHashHex = extractJsonString(json, "cert_hash"),
+            tlsCertSha256 = extractJsonString(json, "tls_cert_sha256"),
             expiresAt = extractJsonLong(json, "expires_at"),
             code = extractJsonString(json, "code"),
             inviteId = extractJsonString(json, "invite_id"),
@@ -324,7 +370,7 @@ class NodeClient(var baseUrl: String, val apiKey: String = "") {
             return out
         }
 
-        /** Parse GET /calls/turn-credentials: {"ice_servers":[{urls,username,credential}],"fetched_at":...}. */
+        /** Parse GET /calls/turn-credentials: ice_servers, optional stun_url, fetched_at. */
         fun parseTurnCredentials(json: String): TurnCredentials {
             val servers = extractJsonObjects(json, "ice_servers").mapNotNull { obj ->
                 val urls = extractJsonStringArrayGeneric(obj, "urls")
@@ -335,7 +381,11 @@ class NodeClient(var baseUrl: String, val apiKey: String = "") {
                     credential = extractJsonString(obj, "credential") ?: "",
                 )
             }
-            return TurnCredentials(servers, extractJsonLong(json, "fetched_at") ?: 0L)
+            return TurnCredentials(
+                servers,
+                extractJsonLong(json, "fetched_at") ?: 0L,
+                extractJsonString(json, "stun_url"),
+            )
         }
 
         fun extractJsonStringArray(json: String, key: String): List<String> {
@@ -351,6 +401,19 @@ class NodeClient(var baseUrl: String, val apiKey: String = "") {
     }
 
     // ---- Setup / enrollment ----
+
+    /** GET /node/info — unauthenticated box discovery (TLS pin when HTTPS). */
+    fun nodeInfo(): NodeInfo {
+        val (code, bytes) = openConnection("GET", "/node/info", "", null, null, null)
+        if (!(code == 200)) throw httpFailure("node info", bytes, code)
+        val text = String(bytes, Charsets.UTF_8)
+        tlsPinFromResponse(text)
+        return NodeInfo(
+            tlsCertSha256 = extractJsonString(text, "tls_cert_sha256"),
+            status = extractJsonString(text, "status"),
+            service = extractJsonString(text, "service"),
+        )
+    }
 
     fun setupStatus(): Pair<Boolean, Int> {
         val (code, bytes) = openConnection("GET", "/setup/status", "", null, null, null)
@@ -394,7 +457,14 @@ class NodeClient(var baseUrl: String, val apiKey: String = "") {
         val text = String(bytes, Charsets.UTF_8)
         val pairingCode = extractJsonString(text, "code")
             ?: throw IllegalStateException("The family box sent an incomplete reply. Try again.")
-        return BeginResult(pairingCode, extractJsonLong(text, "expires_at") ?: 0L, extractJsonString(text, "status") ?: "pending", Hex.encode(cert.serialize()))
+        val tlsPin = tlsPinFromResponse(text)
+        return BeginResult(
+            pairingCode,
+            extractJsonLong(text, "expires_at") ?: 0L,
+            extractJsonString(text, "status") ?: "pending",
+            Hex.encode(cert.serialize()),
+            tlsPin,
+        )
     }
 
     fun enrollStatus(code: String): EnrollStatusResult {

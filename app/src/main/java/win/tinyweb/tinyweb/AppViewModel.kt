@@ -189,7 +189,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun family(): Family? = _state.value.families.getOrNull(_state.value.activeFamily)
     private fun identity(): Identity? = family()?.identity
-    private fun client(): NodeClient = NodeClient(identity()?.nodeBaseUrl?.ifEmpty { _state.value.nodeUrl } ?: _state.value.nodeUrl, BuildConfig.TW_DEV_KEY)
+    private fun nodeUrlFor(fam: Family? = family()): String =
+        fam?.identity?.nodeBaseUrl?.ifEmpty { _state.value.nodeUrl }
+            ?: identity()?.nodeBaseUrl?.ifEmpty { _state.value.nodeUrl }
+            ?: _state.value.nodeUrl
+
+    private fun client(fam: Family? = family()): NodeClient =
+        NodeClient(nodeUrlFor(fam), BuildConfig.TW_DEV_KEY, fam?.tlsCertSha256)
+
     private fun persist() {
         val s = _state.value
         // The location service/publisher may have advanced a family's stamp
@@ -230,12 +237,21 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setupFounder(name: String) = run {
         val trimmed = name.trim(); require(trimmed.isNotEmpty()) { "Enter your name first." }
-        val nodeUrl = _state.value.nodeUrl; val id = Identity.generate(trimmed); val c = NodeClient(nodeUrl, BuildConfig.TW_DEV_KEY)
-        val (fresh, count) = c.setupStatus()
+        val nodeUrl = _state.value.nodeUrl
+        val id = Identity.generate(trimmed)
+        val bootstrap = NodeClient(nodeUrl, BuildConfig.TW_DEV_KEY)
+        val (fresh, count) = bootstrap.setupStatus()
         check(fresh && count == 0) { "This box is already set up. Joining happens in person — ask a parent in the family to let you in." }
+        var pin = bootstrap.tlsPinFromResponse(null)
+        if (pin == null) {
+            val info = bootstrap.nodeInfo()
+            pin = bootstrap.tlsPinFromResponse("""{"tls_cert_sha256":"${info.tlsCertSha256.orEmpty()}"}""")
+        }
+        val c = NodeClient(nodeUrl, BuildConfig.TW_DEV_KEY, pin)
         val (recoveryPub, recoverySec) = Crypto.generateEd25519Keypair()
         c.setupFounder(id, recoveryPub)
-        val fam = Family(id.copy(enrolled = true, nodeBaseUrl = nodeUrl), Hex.encode(recoverySec))
+        pin = c.tlsPinFromResponse(null) ?: pin
+        val fam = Family(id.copy(enrolled = true, nodeBaseUrl = nodeUrl), Hex.encode(recoverySec), tlsCertSha256 = pin)
         fam.lastEntered["__init__"] = System.currentTimeMillis() / 1000
         val fams = _state.value.families + fam
         _state.update { it.copy(families = fams, activeFamily = fams.lastIndex, screen = Screen.HOUSE, notice = "Founder setup complete. You are the first member.", pairingCode = null) }
@@ -246,11 +262,20 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         android.util.Log.i(BLE_LOG_TAG, "join flow: enroll begin requested name=${name.trim()} inviteIdPrefix=${inviteId?.take(8)} hasInviteCode=${inviteCode != null} inviteCodePrefix=${inviteCode?.take(8)}")
         require(inviteCode != null || inviteId != null) { "Scan a code first." }
         val trimmed = name.trim(); require(trimmed.isNotEmpty()) { "Enter your name first." }
-        val nodeUrl = _state.value.nodeUrl; val id = Identity.generate(trimmed); val c = NodeClient(nodeUrl, BuildConfig.TW_DEV_KEY)
+        val nodeUrl = _state.value.nodeUrl
+        val id = Identity.generate(trimmed)
+        val c = NodeClient(nodeUrl, BuildConfig.TW_DEV_KEY)
         android.util.Log.i(BLE_LOG_TAG, "join flow: calling enroll begin on the family box now inviteIdPrefix=${inviteId?.take(8)} hasInviteCode=${inviteCode != null} name=$trimmed")
         val result = c.enrollBegin(id, inviteCode, inviteId)
         android.util.Log.i(BLE_LOG_TAG, "join flow: enroll begin succeeded inviteIdPrefix=${inviteId?.take(8)} status=${result.status} expiresAt=${result.expiresAt} (pairing code kept off the log)")
-        val fam = Family(id.copy(enrolled = false, nodeBaseUrl = nodeUrl), null, pairingCode = result.code, pairingCertHex = result.certHex)
+        val pin = result.tlsCertSha256 ?: c.tlsPinFromResponse(null)
+        val fam = Family(
+            id.copy(enrolled = false, nodeBaseUrl = nodeUrl),
+            null,
+            pairingCode = result.code,
+            pairingCertHex = result.certHex,
+            tlsCertSha256 = pin,
+        )
         fam.lastEntered["__init__"] = System.currentTimeMillis() / 1000
         val fams = _state.value.families + fam
         _state.update { it.copy(families = fams, activeFamily = fams.lastIndex, screen = Screen.PENDING, pairingCode = result.code, enrollmentStatus = "pending", notice = "Keep this screen open. A parent nearby will let you in.", scannedJoinInvite = null, scannedInviteId = null, entryRoute = null) }
@@ -273,7 +298,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             stopPolling(); stopJoinerPresence()
             val fam = family()
             val fams = _state.value.families.toMutableList()
-            fams[_state.value.activeFamily] = fam?.copy(identity = id.copy(enrolled = true)) ?: Family(id.copy(enrolled = true), null)
+            fams[_state.value.activeFamily] = fam?.copy(identity = id.copy(enrolled = true))
+                ?: Family(id.copy(enrolled = true), null, tlsCertSha256 = fam?.tlsCertSha256)
             _state.update { it.copy(families = fams, screen = Screen.HOUSE, notice = "Approved — welcome to the family.", pairingCode = null) }
             groupSessions = GroupSessions(fams[_state.value.activeFamily].identity); persist(); PushRegistrar.registerCurrentToken(getApplication()); loadHouseInternal()
         } else if (status.status == "expired" || status.status == "unknown") {
@@ -1255,8 +1281,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             TurnCredentialsFetch.resolve(turnCredentialsCache, now) { client().turnCredentials(id) }
         }) {
             is TurnCredentialsFetch.Result.Relay -> {
-                android.util.Log.i(CALL_LOG_TAG, "relay: relay servers included count=${result.credentials.iceServers.size}")
-                result.credentials.iceServers
+                val servers = result.credentials.allIceServers()
+                android.util.Log.i(CALL_LOG_TAG, "relay: ICE servers included count=${servers.size} (turn=${result.credentials.iceServers.size} stun=${if (result.credentials.stunUrl.isNullOrBlank()) 0 else 1})")
+                servers
             }
             is TurnCredentialsFetch.Result.HostOnly -> {
                 android.util.Log.i(CALL_LOG_TAG, "relay: relay servers included count=0 (host candidates only, reason=${result.reason})")

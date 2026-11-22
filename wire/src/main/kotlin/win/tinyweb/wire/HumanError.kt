@@ -37,6 +37,11 @@ object HumanError {
     fun forThrowable(error: Throwable?): String {
         if (error == null) return SOMETHING_WRONG
         if (error is NodeHttpException) return forHttp(error.statusCode, error.responseBody)
+        if (error is TlsPinException) {
+            val msg = error.message?.trim().orEmpty()
+            if (msg.isNotEmpty() && looksLikePlainWords(msg)) return msg
+            return SOMETHING_WRONG
+        }
         // Connection failures anywhere in the cause chain.
         var cursor: Throwable? = error
         val seen = mutableSetOf<Throwable>()
