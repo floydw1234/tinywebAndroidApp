@@ -2,6 +2,8 @@ package win.tinyweb.wire
 
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -47,10 +49,66 @@ class WireTest {
     fun requestDigestVerify() {
         val identity = Identity.generate("Bob")
         val headers = identity.signedHeaders("GET", "/users", "", 1700000000L)
-        val digest = Digests.requestDigest("GET", "/users", "", "1700000000", identity.memberPubkey)
+        val nonce = Hex.decode(headers.getValue("X-Nonce"))
+        val digest = Digests.requestDigest("GET", "/users", "", "1700000000", identity.memberPubkey, nonce = nonce)
         val sig = Hex.decode(headers.getValue("X-Signature"))
         assertTrue(Crypto.ed25519Verify(sig, digest, identity.memberPubkey))
         assertEquals(identity.memberHex(), headers["X-User-Pubkey"])
+        // The nonce must be covered by the signature: the legacy (nonce-less) digest must not verify.
+        val legacyDigest = Digests.requestDigest("GET", "/users", "", "1700000000", identity.memberPubkey)
+        assertFalse(Crypto.ed25519Verify(sig, legacyDigest, identity.memberPubkey))
+    }
+
+    @Test
+    fun signedHeadersNonceMakesSameRequestSignaturesDiffer() {
+        val identity = Identity.generate("Bob")
+        val body = "payload".toByteArray(Charsets.UTF_8)
+        val first = identity.signedHeaders("POST", "/messages", "user=ab", 1700000000L, body)
+        val second = identity.signedHeaders("POST", "/messages", "user=ab", 1700000000L, body)
+        // Every signed request carries a fresh 16-byte nonce as 32 lowercase hex chars.
+        for (headers in listOf(first, second)) {
+            val nonceHex = headers.getValue("X-Nonce")
+            assertEquals(32, nonceHex.length)
+            assertTrue(nonceHex.all { it in '0'..'9' || it in 'a'..'f' })
+            assertEquals(16, Hex.decode(nonceHex).size)
+        }
+        assertNotEquals(first.getValue("X-Nonce"), second.getValue("X-Nonce"))
+        assertNotEquals(first.getValue("X-Signature"), second.getValue("X-Signature"))
+        // Each signature verifies only against the digest that includes its own raw nonce bytes.
+        for (headers in listOf(first, second)) {
+            val nonce = Hex.decode(headers.getValue("X-Nonce"))
+            val digest = Digests.requestDigest(
+                "POST", "/messages", "user=ab", "1700000000", identity.memberPubkey, body, nonce,
+            )
+            val sig = Hex.decode(headers.getValue("X-Signature"))
+            assertTrue(Crypto.ed25519Verify(sig, digest, identity.memberPubkey))
+        }
+    }
+
+    @Test
+    fun requestDigestWithNonceKnownAnswer() {
+        val pubkey = ByteArray(32) { 3 }
+        val nonce = ByteArray(16) { it.toByte() }
+        val body = "payload".toByteArray(Charsets.UTF_8)
+        val digest = Digests.requestDigest("GET", "/messages/recent", "user=ab", "1700000000", pubkey, body, nonce)
+        val expected = Crypto.sha256(
+            "TWREQUEST\u0000".toByteArray(Charsets.UTF_8),
+            "GET".toByteArray(Charsets.UTF_8),
+            "/messages/recent".toByteArray(Charsets.UTF_8),
+            "user=ab".toByteArray(Charsets.UTF_8),
+            "1700000000".toByteArray(Charsets.UTF_8),
+            pubkey,
+            nonce,
+            Crypto.sha256(body),
+        )
+        assertArrayEquals(expected, digest)
+        // Omitting the nonce keeps the legacy digest, and a different nonce changes it.
+        val legacy = Digests.requestDigest("GET", "/messages/recent", "user=ab", "1700000000", pubkey, body)
+        assertFalse(digest.contentEquals(legacy))
+        val otherNonce = Digests.requestDigest(
+            "GET", "/messages/recent", "user=ab", "1700000000", pubkey, body, ByteArray(16) { 9 },
+        )
+        assertFalse(digest.contentEquals(otherNonce))
     }
 
     /** Pinned to rust `request_digest_matches_manual_sha256` in api.rs. */

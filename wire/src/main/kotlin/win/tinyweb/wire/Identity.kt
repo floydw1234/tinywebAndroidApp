@@ -1,5 +1,7 @@
 package win.tinyweb.wire
 
+import java.security.SecureRandom
+
 /** This device's identity: a member keypair and a device keypair (both Ed25519, 32-byte seeds). */
 data class Identity(
     val memberPubkey: ByteArray,
@@ -21,18 +23,20 @@ data class Identity(
         return DeviceCertificate(memberPubkey, devicePubkey, deviceLabel, nowSeconds, 0L, signature)
     }
 
-    /** Signed-request headers signed with the MEMBER key (TWREQUEST). */
+    /** Signed-request headers signed with the MEMBER key (TWREQUEST). A fresh 16-byte SecureRandom nonce is generated for every call (retries must re-sign), sent as lowercase-hex X-Nonce, and covered by the signature after the pubkey, before the body hash. */
     fun signedHeaders(
         method: String, path: String, query: String, timestampSeconds: Long,
         body: ByteArray = ByteArray(0),
     ): Map<String, String> {
         val ts = timestampSeconds.toString()
-        val digest = Digests.requestDigest(method, path, query, ts, memberPubkey, body)
+        val nonce = ByteArray(16).also { SecureRandom().nextBytes(it) }
+        val digest = Digests.requestDigest(method, path, query, ts, memberPubkey, body, nonce)
         val sig = Crypto.ed25519Sign(digest, memberSecret)
         return mapOf(
             "X-User-Pubkey" to Hex.encode(memberPubkey),
             "X-Signature" to Hex.encode(sig),
             "X-Timestamp" to ts,
+            "X-Nonce" to Hex.encode(nonce),
         )
     }
 

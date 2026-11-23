@@ -15,12 +15,14 @@ object Digests {
     fun u64leBytes(v: Long): ByteArray = u64le(v)
     fun u32leBytes(v: Int): ByteArray = u32le(v)
 
-    /** SHA256("TWREQUEST\0" || method || path || query || timestamp || pubkey32 || SHA256(body)) — query only when non-empty per Rust (always concatenated, empty = no-op). */
+    /** SHA256("TWREQUEST\0" || method || path || query || timestamp || pubkey32 || nonce16? || SHA256(body)) — query only when non-empty; nonce (16 raw bytes) only when non-null, inserted after pubkey before body hash; null keeps the legacy digest. */
     fun requestDigest(
         method: String, path: String, query: String, timestamp: String, pubkey: ByteArray,
         body: ByteArray = ByteArray(0),
+        nonce: ByteArray? = null,
     ): ByteArray {
         require(pubkey.size == 32)
+        if (nonce != null) require(nonce.size == 16)
         val parts = mutableListOf<ByteArray>()
         parts.add("TWREQUEST\u0000".toByteArray(Charsets.UTF_8))
         parts.add(method.toByteArray(Charsets.UTF_8))
@@ -28,6 +30,7 @@ object Digests {
         if (query.isNotEmpty()) parts.add(query.toByteArray(Charsets.UTF_8))
         parts.add(timestamp.toByteArray(Charsets.UTF_8))
         parts.add(pubkey)
+        if (nonce != null) parts.add(nonce)
         parts.add(Crypto.sha256(body))
         return Crypto.sha256(*parts.toTypedArray())
     }
