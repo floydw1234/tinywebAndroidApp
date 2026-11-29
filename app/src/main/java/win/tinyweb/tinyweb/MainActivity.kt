@@ -96,6 +96,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -141,6 +142,9 @@ import win.tinyweb.tinyweb.ui.theme.PlayerOnBackground
 import win.tinyweb.tinyweb.ui.theme.TinyWebTheme
 import win.tinyweb.wire.Records
 import win.tinyweb.wire.CallPhase
+import win.tinyweb.wire.EventRsvps
+import win.tinyweb.wire.NodeClient
+import win.tinyweb.wire.NodeEventRsvp
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -1257,6 +1261,7 @@ private fun KitchenScreen(vm: AppViewModel, s: UiState) {
         LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(s.events, key = { it.eventIdHex }) { e -> Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(12.dp)) {
                 Text(e.title, fontWeight = FontWeight.SemiBold); Text("${fmtEvent(e.startUnix)} → ${fmtEvent(e.endUnix)}")
+                EventRsvpSection(vm, s, e)
             } } }
         }
         if (s.events.isEmpty()) Text("No events yet.")
@@ -1268,6 +1273,68 @@ private fun KitchenScreen(vm: AppViewModel, s: UiState) {
             try { vm.createEvent(title, fmt.parse(start.trim())!!.time / 1000, fmt.parse(end.trim())!!.time / 1000); title = "" }
             catch (e: Exception) { /* VM/parse error surfaces via form; keep simple */ }
         }, enabled = !s.busy && title.isNotBlank(), modifier = Modifier.fillMaxWidth()) { IconText(Icons.Filled.Add, "Create event") }
+    }
+}
+
+/**
+ * One event's answers, shown in its Kitchen card: your own Going /
+ * Not going buttons, then the names under each answer. Members
+ * with no response are not listed anywhere.
+ */
+@Composable
+private fun EventRsvpSection(vm: AppViewModel, s: UiState, event: NodeClient.EventRow) {
+    val key = event.eventIdHex.trim().lowercase()
+    val rsvps = s.rsvpsByEvent[key] ?: emptyList()
+    val error = s.rsvpErrorsByEvent[key]
+    val posting = s.rsvpPostingEventIds.contains(key)
+    val myStatus = EventRsvps.myStatus(rsvps, s.identity?.memberHex())
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 6.dp)) {
+        HorizontalDivider()
+        if (error != null) {
+            Text(
+                "Answers aren't available right now. $error",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+            )
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            RsvpAnswerButton("Going", EventRsvps.GOING_STATUS, myStatus, posting) { vm.postRsvp(event.eventIdHex, it) }
+            RsvpAnswerButton("Not going", EventRsvps.NOT_GOING_STATUS, myStatus, posting) { vm.postRsvp(event.eventIdHex, it) }
+        }
+        if (rsvps.isEmpty() && error == null) {
+            Text(
+                "No answers yet.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        RsvpNameGroup("Going", EventRsvps.going(rsvps), s)
+        RsvpNameGroup("Not going", EventRsvps.notGoing(rsvps), s)
+    }
+}
+
+@Composable
+private fun RsvpAnswerButton(
+    title: String, status: String, myStatus: String?, posting: Boolean,
+    onAnswer: (String) -> Unit,
+) {
+    if (myStatus == status) {
+        Button(onClick = { onAnswer(status) }, enabled = !posting) { Text(title) }
+    } else {
+        OutlinedButton(onClick = { onAnswer(status) }, enabled = !posting) { Text(title) }
+    }
+}
+
+@Composable
+private fun RsvpNameGroup(title: String, group: List<NodeEventRsvp>, s: UiState) {
+    if (group.isEmpty()) return
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+        for (rsvp in group) {
+            val name = s.members.firstOrNull { it.pubkeyHex.lowercase() == rsvp.memberHex.lowercase() }?.username
+                ?: rsvp.memberHex.lowercase().take(8)
+            Text(name, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
     }
 }
 

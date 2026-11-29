@@ -12,10 +12,12 @@ import kotlinx.coroutines.withContext
 import win.tinyweb.wire.Chat
 import win.tinyweb.wire.Crypto
 import win.tinyweb.wire.Digests
+import win.tinyweb.wire.EventRsvps
 import win.tinyweb.wire.GroupSessions
 import win.tinyweb.wire.Hex
 import win.tinyweb.wire.Identity
 import win.tinyweb.wire.NodeClient
+import win.tinyweb.wire.NodeEventRsvp
 import win.tinyweb.wire.HumanError
 import win.tinyweb.wire.NodeGroup
 import win.tinyweb.wire.NodeUser
@@ -105,6 +107,12 @@ data class UiState(
     val chatPartner: NodeUser? = null, val bedroomMember: NodeUser? = null,
     val chatLines: List<ChatLine> = emptyList(), val replyTo: ChatLine? = null,
     val events: List<NodeClient.EventRow> = emptyList(),
+    // RSVPs: latest answer per member for each event, by event id hex.
+    val rsvpsByEvent: Map<String, List<NodeEventRsvp>> = emptyMap(),
+    // Plain-words failure loading or posting answers for one event, by event id hex.
+    val rsvpErrorsByEvent: Map<String, String> = emptyMap(),
+    // Event ids whose own answer is currently being posted.
+    val rsvpPostingEventIds: Set<String> = emptySet(),
     val enabledApps: List<String>? = null, val configWarning: Boolean = false,
     val configRefusal: String? = null,
     // K3: first-run entry + Bluetooth presence.
@@ -2861,6 +2869,77 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val id = identity() ?: return@run
         val evs = client().events(id)
         _state.update { it.copy(events = evs) }
+        loadRsvpsForEvents(id, evs)
+    }
+
+    private fun rsvpKey(eventIdHex: String): String = eventIdHex.trim().lowercase()
+
+    /** Resolved answers (latest per member) already loaded for one event. */
+    fun rsvpsForEvent(eventIdHex: String): List<NodeEventRsvp> =
+        _state.value.rsvpsByEvent[rsvpKey(eventIdHex)] ?: emptyList()
+
+    /** This phone's current answer for one event: "yes", "no", or null when there is no response yet. */
+    fun myRsvpStatus(eventIdHex: String): String? =
+        EventRsvps.myStatus(rsvpsForEvent(eventIdHex), identity()?.memberHex())
+
+    /**
+     * Fetches answers for one event and folds them latest-per-member.
+     * A failure is recorded on that event in plain words and the
+     * last good answers are kept — it never reads as an empty list.
+     */
+    private suspend fun loadRsvpsForEvent(id: Identity, eventIdHex: String) {
+        val key = rsvpKey(eventIdHex)
+        try {
+            val fetched = client().eventRsvps(id, key)
+            _state.update {
+                it.copy(
+                    rsvpsByEvent = it.rsvpsByEvent + (key to EventRsvps.resolve(fetched)),
+                    rsvpErrorsByEvent = it.rsvpErrorsByEvent - key,
+                )
+            }
+        } catch (e: Exception) {
+            android.util.Log.w("TinyWeb", "event answers fetch failed event=${key.take(8)}: ${HumanError.detail(e)}")
+            _state.update { it.copy(rsvpErrorsByEvent = it.rsvpErrorsByEvent + (key to HumanError.forThrowable(e))) }
+        }
+    }
+
+    /** Refreshes answers for every loaded event, one event at a time. */
+    private suspend fun loadRsvpsForEvents(id: Identity, evs: List<NodeClient.EventRow>) {
+        for (event in evs) loadRsvpsForEvent(id, event.eventIdHex)
+    }
+
+    /**
+     * Posts this phone's answer for one event ("yes" or "no") as a
+     * newer type-180 RSVP, then reloads that event's answers so the
+     * screen shows the box's answer, not just the tap. A failure is
+     * recorded on that event's answer section.
+     */
+    fun postRsvp(eventIdHex: String, status: String) {
+        val key = rsvpKey(eventIdHex)
+        if (status != EventRsvps.GOING_STATUS && status != EventRsvps.NOT_GOING_STATUS) {
+            _state.update { it.copy(rsvpErrorsByEvent = it.rsvpErrorsByEvent + (key to "That answer could not be sent. Please try again.")) }
+            return
+        }
+        val id = identity() ?: return
+        if (_state.value.rsvpPostingEventIds.contains(key)) return
+        // Tapping your current answer again posts nothing new.
+        if (myRsvpStatus(key) == status) return
+        _state.update { it.copy(rsvpPostingEventIds = it.rsvpPostingEventIds + key) }
+        viewModelScope.launch {
+            try {
+                val now = System.currentTimeMillis() / 1000
+                val envelope = withContext(Dispatchers.IO) {
+                    EventRsvps.buildEnvelope(id, key, status, now)
+                }
+                withContext(Dispatchers.IO) { client().submitEventRsvp(id, envelope) }
+                loadRsvpsForEvent(id, key)
+            } catch (e: Exception) {
+                android.util.Log.w("TinyWeb", "event answer post failed event=${key.take(8)}: ${HumanError.detail(e)}")
+                _state.update { it.copy(rsvpErrorsByEvent = it.rsvpErrorsByEvent + (key to HumanError.forThrowable(e))) }
+            } finally {
+                _state.update { it.copy(rsvpPostingEventIds = it.rsvpPostingEventIds - key) }
+            }
+        }
     }
 
     fun createEvent(title: String, startUnix: Long, endUnix: Long) {
@@ -2873,6 +2952,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             client().submitContent(id, env)
             _state.update { it.copy(notice = "Event created.") }
             val evs = client().events(id); _state.update { it.copy(events = evs) }
+            loadRsvpsForEvents(id, evs)
         }
     }
 
@@ -2887,7 +2967,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         callMachine?.endCall(); callMachine = null; callSince = 0L; closeCallEngine()
         val missed = fams.getOrNull(index)?.missedCalls?.toMap() ?: emptyMap()
         _state.update { it.copy(call = CallSnapshot(), missedCalls = missed, callError = null) }
-        _state.update { it.copy(activeFamily = index, screen = if (id?.enrolled == true) Screen.HOUSE else Screen.PENDING, members = emptyList(), groups = emptyList(), bulletin = null, chatLines = emptyList(), replyTo = null, locations = emptyList(), placeNames = emptyMap(), locationMessage = null, pairingCode = fams.getOrNull(index)?.pairingCode, parentInviteId = fams.getOrNull(index)?.parentInviteId, parentInviteCreatedAt = fams.getOrNull(index)?.parentInviteCreatedAt ?: 0L, expectedJoinerName = null, nearbyJoiners = emptyList()) }
+        _state.update { it.copy(activeFamily = index, screen = if (id?.enrolled == true) Screen.HOUSE else Screen.PENDING, members = emptyList(), groups = emptyList(), bulletin = null, chatLines = emptyList(), replyTo = null, locations = emptyList(), placeNames = emptyMap(), locationMessage = null, rsvpsByEvent = emptyMap(), rsvpErrorsByEvent = emptyMap(), rsvpPostingEventIds = emptySet(), pairingCode = fams.getOrNull(index)?.pairingCode, parentInviteId = fams.getOrNull(index)?.parentInviteId, parentInviteCreatedAt = fams.getOrNull(index)?.parentInviteCreatedAt ?: 0L, expectedJoinerName = null, nearbyJoiners = emptyList()) }
         persist(); syncLocationRuntime(); if (id?.enrolled == true) loadHouse() else if (fams.getOrNull(index)?.pairingCode != null) startPolling()
     }
 
