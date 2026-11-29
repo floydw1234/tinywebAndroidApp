@@ -260,6 +260,19 @@ class NodeClient(
             .replace("\\", "\\\\").replace("\"", "\\\"")
             .replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")
 
+        /** Rows of a GET /events/rsvps reply, decoded with the box's exact field names. Rows with no member are skipped. */
+        fun parseEventRsvps(json: String): List<NodeEventRsvp> =
+            extractJsonObjects(json, "rsvps").mapNotNull { obj ->
+                val member = extractJsonString(obj, "member_pubkey") ?: return@mapNotNull null
+                NodeEventRsvp(
+                    eventHex = extractJsonString(obj, "event") ?: "",
+                    status = extractJsonString(obj, "status") ?: "",
+                    memberHex = member,
+                    deviceHex = extractJsonString(obj, "device_pubkey") ?: "",
+                    updatedAt = extractJsonLong(obj, "updated_at") ?: 0L,
+                )
+            }
+
         /** POST /enroll/begin body. invite_id rides only when the joiner scanned an invite. */
         fun enrollBeginBody(
             memberHex: String, deviceHex: String, displayName: String, certHex: String,
@@ -1037,6 +1050,18 @@ class NodeClient(
             )
         }
     }
+
+    /** GET /events/rsvps?event= (signed). Latest RSVP per member for one event; members with no RSVP are omitted. */
+    fun eventRsvps(identity: Identity, eventIdHex: String): List<NodeEventRsvp> {
+        val q = "event=${URLEncoder.encode(eventIdHex.trim().lowercase(), "UTF-8")}"
+        val (code, bytes) = openConnection("GET", "/events/rsvps", q, identity, null, null)
+        if (!(code == 200)) throw httpFailure("event answers", bytes, code)
+        return parseEventRsvps(String(bytes, Charsets.UTF_8))
+    }
+
+    /** POST /content/submit — the event-RSVP envelope path, same as the other signed records (content type 180). */
+    fun submitEventRsvp(identity: Identity, envelope: Envelope): String =
+        submitContent(identity, envelope)
 
     fun events(identity: Identity): List<EventRow> {
         val (code, bytes) = openConnection("GET", "/events", "from=0&to=4102444800", identity, null, null)

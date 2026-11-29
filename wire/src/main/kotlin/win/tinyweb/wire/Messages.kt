@@ -403,6 +403,7 @@ object ContentTypes {
     const val GROUP_CALL_NOTE = 173
     const val GAME_RECORD = 174
     const val GAME_CHAT = 175
+    const val EVENT_RSVP = 180
 }
 
 /** MessageReaction (content.proto fields 1-8), signed-not-encrypted record. */
