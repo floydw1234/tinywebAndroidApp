@@ -40,6 +40,8 @@ data class Family(
     val missedCalls: MutableMap<String, MissedCallNote> = mutableMapOf(),
     /** SHA-256 (hex) of the family box TLS certificate; pins HTTPS API traffic. */
     val tlsCertSha256: String? = null,
+    /** Game Room redesign: the voice-lobby explanation shows only until a join lands for this family. */
+    val hasJoinedLobbyOnce: Boolean = false,
 ) {
     val id: String get() = identity.memberHex()
 }
@@ -82,6 +84,7 @@ class FamilyStore(context: Context) {
                 parentInviteCreatedAt = p.getOrNull(21)?.toLongOrNull() ?: 0L,
                 missedCalls = MissedCallNotesCodec.decode(p.getOrNull(22) ?: ""),
                 tlsCertSha256 = p.getOrNull(23)?.takeIf { it.isNotEmpty() },
+                hasJoinedLobbyOnce = p.getOrNull(24) == "1",
             )
         }
     }
@@ -109,6 +112,7 @@ class FamilyStore(context: Context) {
                 f.parentInviteCreatedAt.toString(),
                 MissedCallNotesCodec.encode(f.missedCalls),
                 f.tlsCertSha256 ?: "",
+                if (f.hasJoinedLobbyOnce) "1" else "0",
             ).joinToString(SEP)
         }
         val cipher = Cipher.getInstance(TRANSFORMATION); cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())

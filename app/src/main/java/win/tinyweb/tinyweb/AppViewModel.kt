@@ -63,7 +63,7 @@ data class ChatLine(
     val replyToId: String? = null, val replyPreview: String? = null,
 )
 
-enum class Screen { FIRST_RUN, PENDING, HOUSE, LIVING_ROOM, KITCHEN, BEDROOM, CHAT, SETTINGS, FRONT_DOOR, ADD_FAMILY, SCAN_ENTRY, FAMILY_MAP, TV_PLAYER, GAME_ROOM, GAME_MATCH }
+enum class Screen { FIRST_RUN, PENDING, HOUSE, LIVING_ROOM, KITCHEN, BEDROOM, CHAT, SETTINGS, FRONT_DOOR, ADD_FAMILY, SCAN_ENTRY, FAMILY_MAP, TV_PLAYER, GAME_ROOM, GAME_MATCH, TROPHY_SHELF }
 
 /** A missed call left at the top of that person's bedroom (persisted per family on this device). */
 data class MissedCallNote(val memberHex: String, val atSeconds: Long, val isVideo: Boolean)
@@ -175,6 +175,29 @@ data class UiState(
     val identity: Identity? get() = families.getOrNull(activeFamily)?.identity
 }
 
+/**
+ * The plain-words set-out failure for [gameName], mirroring iOS
+ * `surfaceSetOutError` (AppModel.swift): the known friendly lines
+ * become a short reason, anything else keeps its first line with
+ * the trailing full stop dropped and the first letter lowered.
+ */
+internal fun setOutErrorMessage(error: Throwable, gameName: String): String {
+    val friendly = HumanError.forThrowable(error)
+    val reason = when (friendly) {
+        HumanError.BOX_NOT_ANSWERING -> "the box didn't answer"
+        HumanError.NO_CONNECTION -> "the family box can't be reached"
+        HumanError.NOT_A_MEMBER -> "this phone isn't part of the family yet"
+        HumanError.SOMETHING_WRONG -> "something went wrong"
+        else -> {
+            var text = friendly
+            while (text.endsWith(".")) text = text.dropLast(1)
+            if (text.isNotEmpty()) text = text.first().lowercase() + text.drop(1)
+            text
+        }
+    }
+    return "$gameName didn't set out — $reason."
+}
+
 class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val store = FamilyStore(app)
     private val _state = MutableStateFlow(UiState())
@@ -232,14 +255,32 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
     fun setNodeUrl(url: String) = _state.update { it.copy(nodeUrl = url.trim()) }
 
-    private fun run(block: suspend () -> Unit) {
+    private fun run(block: suspend () -> Unit) = runWithError(block, null)
+
+    private fun runWithError(block: suspend () -> Unit, onError: ((Exception) -> Unit)?) {
         _state.update { it.copy(busy = true, error = null) }
         viewModelScope.launch {
             try { withContext(Dispatchers.IO) { block() } }
-            catch (e: Exception) { android.util.Log.e("TinyWeb", "action failed: ${HumanError.detail(e)}", e); _state.update { it.copy(error = HumanError.forThrowable(e)) } }
+            catch (e: Exception) {
+                android.util.Log.e("TinyWeb", "action failed: ${HumanError.detail(e)}", e)
+                if (onError != null) onError(e) else _state.update { it.copy(error = HumanError.forThrowable(e)) }
+            }
             finally { _state.update { it.copy(busy = false) } }
         }
     }
+
+    /**
+     * Game set-out failures name the game and the failure in plain
+     * words (Game Room redesign, Nov 27, 2026), mirroring iOS
+     * `surfaceSetOutError`, e.g. "Chess didn't set out — the box
+     * didn't answer." All other failures keep the existing wording.
+     */
+    private fun surfaceSetOutError(error: Exception, gameName: String) {
+        _state.update { it.copy(gameError = setOutErrorMessage(error, gameName)) }
+    }
+
+    private fun runSetOut(gameName: String, block: suspend () -> Unit) =
+        runWithError(block) { e -> surfaceSetOutError(e, gameName) }
 
     // ---- first run / enrollment (K1 flow, now per-family) ----
 
@@ -1835,6 +1876,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 myGroupCallGroupHex = group.groupIdHex.lowercase()
                 groupPairEndedPeers.clear()
                 _state.update { it.copy(inGroupCall = true, groupCallGroupIdHex = group.groupIdHex.lowercase(), callSpeakerOn = true, callCameraOn = false, groupCallMinimized = false) }
+                markLobbyJoinedOnce(group)
                 publishGroupCallUi()
                 reconcileGroupMesh()
             } catch (e: Exception) {
@@ -1867,6 +1909,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 myGroupCallGroupHex = group.groupIdHex.lowercase()
                 groupPairEndedPeers.clear()
                 _state.update { it.copy(inGroupCall = true, groupCallGroupIdHex = group.groupIdHex.lowercase(), callSpeakerOn = true, callCameraOn = false, groupCallMinimized = false) }
+                markLobbyJoinedOnce(group)
                 publishGroupCallUi()
                 reconcileGroupMesh()
             } catch (e: Exception) {
@@ -2185,6 +2228,22 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         startGamePolling()
     }
 
+    fun openTrophyShelf() {
+        _state.update { it.copy(screen = Screen.TROPHY_SHELF) }
+    }
+
+    /**
+     * The lobby explanation hides once a join actually lands
+     * (iOS `hasJoinedLobbyOnce`, set only after a join succeeds):
+     * remembered per family on this device, only for the bulletin
+     * group that is the game-room voice lobby.
+     */
+    private fun markLobbyJoinedOnce(group: NodeGroup) {
+        if (!group.groupIdHex.equals(_state.value.bulletin?.groupIdHex, ignoreCase = true)) return
+        if (family()?.hasJoinedLobbyOnce == true) return
+        updateActiveFamily { it.copy(hasJoinedLobbyOnce = true) }
+    }
+
     fun openGame(gameIdHex: String) {
         _state.update { it.copy(screen = Screen.GAME_MATCH, openGameIdHex = gameIdHex.lowercase(), gameError = null) }
         refreshGames()
@@ -2308,10 +2367,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Pass out the books: a telephone game seats 3–6 —
      *  me plus the picked players, in pick order. */
-    fun setOutTelephone(opponents: List<NodeUser>) = run {
-        if (opponents.size + 1 < win.tinyweb.wire.Telephone.MIN_PLAYERS) return@run
-        if (opponents.size + 1 > win.tinyweb.wire.Telephone.MAX_PLAYERS) return@run
-        val id = identity() ?: return@run
+    fun setOutTelephone(opponents: List<NodeUser>) = runSetOut("Drawing Telephone") {
+        if (opponents.size + 1 < win.tinyweb.wire.Telephone.MIN_PLAYERS) return@runSetOut
+        if (opponents.size + 1 > win.tinyweb.wire.Telephone.MAX_PLAYERS) return@runSetOut
+        val id = identity() ?: return@runSetOut
         val gameId = win.tinyweb.wire.Crypto.randomBytes(16)
         val record = GameRecord(
             gameId = gameId,
@@ -2329,10 +2388,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Trivia night seats 2–6 — me plus the picked
      *  players, in pick order. Played live in the lobby. */
-    fun setOutTrivia(opponents: List<NodeUser>) = run {
-        if (opponents.size + 1 < 2) return@run
-        if (opponents.size + 1 > 6) return@run
-        val id = identity() ?: return@run
+    fun setOutTrivia(opponents: List<NodeUser>) = runSetOut("Trivia night") {
+        if (opponents.size + 1 < 2) return@runSetOut
+        if (opponents.size + 1 > 6) return@runSetOut
+        val id = identity() ?: return@runSetOut
         val gameId = win.tinyweb.wire.Crypto.randomBytes(16)
         val record = GameRecord(
             gameId = gameId,
@@ -2364,10 +2423,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** The prompt games seat 3–6 — me plus the picked
      *  players, in pick order. Played live in the lobby. */
-    fun setOutPromptGame(kind: String, opponents: List<NodeUser>) = run {
-        if (opponents.size + 1 < win.tinyweb.wire.PromptGame.MIN_PLAYERS) return@run
-        if (opponents.size + 1 > win.tinyweb.wire.PromptGame.MAX_PLAYERS) return@run
-        val id = identity() ?: return@run
+    fun setOutPromptGame(kind: String, opponents: List<NodeUser>) = runSetOut(gameKindTitle(kind)) {
+        if (opponents.size + 1 < win.tinyweb.wire.PromptGame.MIN_PLAYERS) return@runSetOut
+        if (opponents.size + 1 > win.tinyweb.wire.PromptGame.MAX_PLAYERS) return@runSetOut
+        val id = identity() ?: return@runSetOut
         val gameId = win.tinyweb.wire.Crypto.randomBytes(16)
         val record = GameRecord(
             gameId = gameId,
@@ -2412,10 +2471,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Start a family cup: the setout names the bracket
      *  kind in its payload and the seeds in its players
      *  (me first, then the picks in pick order). */
-    fun setOutTournament(bracketKind: String, opponents: List<NodeUser>) = run {
-        if (opponents.size + 1 < 2) return@run
-        if (opponents.size + 1 > 6) return@run
-        val id = identity() ?: return@run
+    fun setOutTournament(bracketKind: String, opponents: List<NodeUser>) = runSetOut("Tournament") {
+        if (opponents.size + 1 < 2) return@runSetOut
+        if (opponents.size + 1 > 6) return@runSetOut
+        val id = identity() ?: return@runSetOut
         val gameId = win.tinyweb.wire.Crypto.randomBytes(16)
         val record = GameRecord(
             gameId = gameId,
@@ -2528,8 +2587,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
 
-    private fun setOut(gameKind: String, opponent: NodeUser) = run {
-        val id = identity() ?: return@run
+    private fun setOut(gameKind: String, opponent: NodeUser) = runSetOut(gameKindTitle(gameKind)) {
+        val id = identity() ?: return@runSetOut
         // One live match per kind against the same player:
         // if one is already on the table, go back to it
         // instead of setting out a second one.
@@ -2543,7 +2602,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (existing != null) {
             _state.update { it.copy(openGameIdHex = existing.gameIdHex, screen = Screen.GAME_MATCH) }
             startGamePolling()
-            return@run
+            return@runSetOut
         }
         val gameId = Crypto.randomBytes(16)
         val record = GameRecord(
