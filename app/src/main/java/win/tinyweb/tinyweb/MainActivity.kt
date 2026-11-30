@@ -27,7 +27,17 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Brush
 import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.Casino
+import androidx.compose.material.icons.filled.Draw
+import androidx.compose.material.icons.filled.EmojiEvents
+import androidx.compose.material.icons.filled.GpsFixed
+import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.HelpOutline
+import androidx.compose.material.icons.filled.Layers
+import androidx.compose.material.icons.filled.ViewColumn
+import androidx.compose.material.icons.filled.ViewModule
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Handyman
 import androidx.compose.material.icons.filled.Kitchen
@@ -249,6 +259,7 @@ fun TinyWebApp(vm: AppViewModel = viewModel()) {
             Screen.TV_PLAYER -> TvPlayerScreen(vm, s)
             Screen.GAME_ROOM -> GameRoomScreen(vm, s)
             Screen.GAME_MATCH -> GameMatchScreen(vm, s)
+            Screen.TROPHY_SHELF -> TrophyShelfDetailScreen(vm, s)
         }
     }
     if (s.call.phase != CallPhase.IDLE) CallOverlay(vm, s)
@@ -1847,15 +1858,56 @@ private fun gameStatusText(s: UiState, g: win.tinyweb.wire.FoldedGame): String {
     }
 }
 
+/** Simple text/emoji-free mark for a game kind, shared by the table cards and the shelf tiles (iOS `gameIcon`). */
+@Composable
+private fun GameKindMark(gameKind: String) {
+    if (gameKind == "chess") {
+        Text("♞", style = MaterialTheme.typography.headlineMedium)
+        return
+    }
+    val icon = when (gameKind) {
+        "connectfour" -> Icons.Filled.ViewModule
+        "dominoes" -> Icons.Filled.ViewColumn
+        "backgammon" -> Icons.Filled.Casino
+        "battleship" -> Icons.Filled.GpsFixed
+        "crazyeights" -> Icons.Filled.Layers
+        "telephone" -> Icons.Filled.Draw
+        "tournament" -> Icons.Filled.EmojiEvents
+        "trivia" -> Icons.Filled.HelpOutline
+        "pictionary" -> Icons.Filled.Brush
+        else -> Icons.Filled.GridView
+    }
+    Icon(icon, contentDescription = null, modifier = Modifier.size(28.dp))
+}
+
 @Composable
 private fun GameTableRow(vm: AppViewModel, s: UiState, g: win.tinyweb.wire.FoldedGame) {
     val names = g.players.map { hex ->
         s.members.firstOrNull { it.pubkeyHex.equals(hex, true) }?.username ?: "Someone"
     }
+    val meHex = s.identity?.memberHex()
+    val iPlay = meHex != null && g.players.any { it.equals(meHex, ignoreCase = true) }
     Card(onClick = { vm.openGame(g.gameIdHex) }, modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(14.dp)) {
-            Text("${gameKindTitle(g.gameKind)} — ${names.joinToString(" vs ")}", fontWeight = FontWeight.SemiBold)
-            Text(gameStatusText(s, g), color = MaterialTheme.colorScheme.primary)
+        Row(
+            Modifier.padding(14.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            GameKindMark(g.gameKind)
+            Column(Modifier.weight(1f)) {
+                Text(gameKindTitle(g.gameKind), fontWeight = FontWeight.SemiBold, maxLines = 1)
+                Text(names.joinToString(" vs "), style = MaterialTheme.typography.bodyMedium, maxLines = 1)
+                Text(gameStatusText(s, g), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            // The iOS Play/Watch capsule is a label on this same
+            // open-match action; there is no separate watch path.
+            Text(
+                if (iPlay) "Play" else "Watch",
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.background(MaterialTheme.colorScheme.surfaceVariant, CircleShape).padding(horizontal = 8.dp, vertical = 4.dp),
+            )
+            Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
@@ -1866,10 +1918,14 @@ private fun GameTableRow(vm: AppViewModel, s: UiState, g: win.tinyweb.wire.Folde
  * — no records of its own, the games are the truth.
  * Telephone books crown nobody.
  */
-@Composable
-private fun TrophyShelf(s: UiState) {
+private data class TrophyShelfData(
+    val leaderLine: String?,
+    val lines: List<Pair<String, String>>,
+    val recentResults: List<String>,
+)
+
+private fun trophyShelfData(s: UiState): TrophyShelfData {
     val finished = s.games.filter { it.finished && it.gameKind != "telephone" }
-    if (finished.isEmpty()) return
     val totals = mutableMapOf<String, Int>()
     val byKind = mutableMapOf<String, MutableMap<String, Int>>()
     for (g in finished) {
@@ -1880,38 +1936,157 @@ private fun TrophyShelf(s: UiState) {
     }
     fun nameOf(hex: String): String =
         s.members.firstOrNull { it.pubkeyHex.equals(hex, ignoreCase = true) }?.username ?: "Someone"
+    val leader = totals.maxByOrNull { it.value }
+    val leaderLine = if (leader != null && leader.value > 0) {
+        "🏆 ${nameOf(leader.key)} leads the family cup — ${leader.value} wins"
+    } else null
+    val lines = byKind.toSortedMap().map { (kind, board) ->
+        kind to board.entries.sortedByDescending { it.value }
+            .joinToString(" · ") { "${nameOf(it.key)} ${it.value}" }
+    }
+    val recentResults = finished.take(3).map { g ->
+        val w = g.winnerHex
+        if (w != null) {
+            val loser = g.players.firstOrNull { !it.equals(w, ignoreCase = true) }
+            "${gameKindTitle(g.gameKind)} — ${nameOf(w)} beat ${loser?.let { nameOf(it) } ?: "the table"}"
+        } else {
+            "${gameKindTitle(g.gameKind)} — a draw"
+        }
+    }
+    return TrophyShelfData(leaderLine, lines, recentResults)
+}
+
+/** Compact trophy card in the Game Room: the leader line and See all only (iOS `trophySection`). */
+@Composable
+private fun TrophyShelf(vm: AppViewModel, s: UiState) {
+    val finished = s.games.filter { it.finished && it.gameKind != "telephone" }
+    if (finished.isEmpty()) return
+    val data = trophyShelfData(s)
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text("Trophy shelf", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-        val leader = totals.maxByOrNull { it.value }
-        if (leader != null && leader.value > 0) {
-            Text(
-                "🏆 ${nameOf(leader.key)} leads the family cup — ${leader.value} wins",
-                fontWeight = FontWeight.SemiBold,
-            )
+        Column(
+            Modifier.fillMaxWidth().glass(RoundedCornerShape(20.dp)).padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            data.leaderLine?.let { Text(it, fontWeight = FontWeight.SemiBold) }
+            TextButton(onClick = { vm.openTrophyShelf() }) { Text("See all") }
         }
-        for ((kind, board) in byKind.toSortedMap()) {
+    }
+}
+
+/**
+ * Full trophy shelf: standings and recent results, one tap
+ * down from the compact card in the Game Room. Content is the
+ * existing rendering, moved unchanged from the room
+ * (iOS `TrophyShelfDetailView`).
+ */
+@Composable
+private fun TrophyShelfDetailScreen(vm: AppViewModel, s: UiState) {
+    val data = trophyShelfData(s)
+    Column(
+        Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = { vm.backToGameRoom() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
+            Text("Trophy shelf", style = MaterialTheme.typography.titleLarge)
+        }
+        data.leaderLine?.let { Text(it, fontWeight = FontWeight.SemiBold) }
+        for ((kind, text) in data.lines) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text(gameKindTitle(kind))
-                Text(
-                    board.entries.sortedByDescending { it.value }
-                        .joinToString(" · ") { "${nameOf(it.key)} ${it.value}" },
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                Text(text, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
-        for (g in finished.take(3)) {
-            val w = g.winnerHex
+        for (result in data.recentResults) {
             Text(
-                if (w != null) {
-                    val loser = g.players.firstOrNull { !it.equals(w, ignoreCase = true) }
-                    "${gameKindTitle(g.gameKind)} — ${nameOf(w)} beat ${loser?.let { nameOf(it) } ?: "the table"}"
-                } else {
-                    "${gameKindTitle(g.gameKind)} — a draw"
-                },
+                result,
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
+    }
+}
+
+private data class GameShelfTile(val kind: String, val name: String, val caption: String)
+
+/** The game shelf catalog, exactly the iOS `shelfTiles` (GameViews.swift): kind, name, player count and typical length. */
+private val gameShelfTiles = listOf(
+    GameShelfTile("checkers", "Checkers", "2 players · 10 min"),
+    GameShelfTile("chess", "Chess", "2 players · 20 min"),
+    GameShelfTile("connectfour", "Connect Four", "2 players · 5 min"),
+    GameShelfTile("dominoes", "Dominoes", "2–4 players · 15 min"),
+    GameShelfTile("backgammon", "Backgammon", "2 players · 15 min"),
+    GameShelfTile("battleship", "Battleship", "2 players · 10 min"),
+    GameShelfTile("crazyeights", "Crazy Eights", "2–5 players · 10 min"),
+    GameShelfTile("telephone", "Drawing Telephone", "4+ players · 15 min"),
+    GameShelfTile("pictionary", "Pictionary", "4+ players · 15 min"),
+)
+
+/**
+ * The slim voice-lobby bar (iOS `GameRoomVoiceLobbySection`):
+ * who's in, or "Quiet right now", plus Join. Joining rides the
+ * existing bulletin group-call flow, mic permission included.
+ */
+@Composable
+private fun GameRoomLobbyBar(vm: AppViewModel, s: UiState, group: win.tinyweb.wire.NodeGroup) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var pendingAction by remember { mutableStateOf<String?>(null) }
+    val launcher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        val action = pendingAction; pendingAction = null
+        if (action != null && results.values.all { it }) {
+            if (action == "join") vm.joinGroupCall(group) else vm.startGroupCall(group)
+        }
+    }
+    fun request(action: String) {
+        // Voice-only lobby (William, Nov 20, 2026): the
+        // mic is all a group call ever asks for.
+        val needed = arrayOf(android.Manifest.permission.RECORD_AUDIO)
+        val missing = needed.filter {
+            androidx.core.content.ContextCompat.checkSelfPermission(context, it) != android.content.pm.PackageManager.PERMISSION_GRANTED
+        }
+        if (missing.isEmpty()) {
+            if (action == "join") vm.joinGroupCall(group) else vm.startGroupCall(group)
+        } else { pendingAction = action; launcher.launch(missing.toTypedArray()) }
+    }
+    val live = s.groupCallLiveByGroup[group.groupIdHex.lowercase()]
+    val inThisLobby = s.inGroupCall && s.groupCallGroupIdHex.equals(group.groupIdHex, ignoreCase = true)
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(
+            Modifier.fillMaxWidth().glass(RoundedCornerShape(16.dp)).padding(horizontal = 12.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(Icons.Filled.Person, contentDescription = null)
+            Column(Modifier.weight(1f)) {
+                if (inThisLobby) {
+                    Text("You're in the voice lobby", fontWeight = FontWeight.Bold)
+                } else if (live != null) {
+                    val names = live.participantHexes.map { hex ->
+                        s.members.firstOrNull { it.pubkeyHex.equals(hex, true) }?.username ?: "Someone"
+                    }
+                    Text("In the lobby: ${names.joinToString(", ")}", fontWeight = FontWeight.Bold)
+                } else {
+                    Text("Quiet right now", fontWeight = FontWeight.Bold)
+                }
+                if (live?.isFull == true && !inThisLobby) {
+                    Text("Full — ${win.tinyweb.wire.GroupCalls.MAX_PARTICIPANTS} people max", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+            if (!inThisLobby) {
+                if (live?.isFull == true) {
+                    Text("Full", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                } else {
+                    Button(onClick = { request(if (live != null) "join" else "start") }) { Text("Join") }
+                }
+            }
+        }
+        s.groupCallSummaries[group.groupIdHex.lowercase()]?.let {
+            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        s.groupCallError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
     }
 }
 
@@ -1932,7 +2107,7 @@ private fun GameRoomScreen(vm: AppViewModel, s: UiState) {
             IconButton(onClick = { vm.goHouse() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
             Text("Game Room", style = MaterialTheme.typography.titleLarge)
         }
-        Text("The table", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+        Text("On the table", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
         // Finished games put themselves away (William,
         // Nov 20, 2026): the table holds only live games;
         // finished ones live on the trophy shelf.
@@ -1941,7 +2116,65 @@ private fun GameRoomScreen(vm: AppViewModel, s: UiState) {
             Text("No games on the table right now. Set one out and someone will wander over.")
         }
         onTable.forEach { g -> GameTableRow(vm, s, g) }
-        TrophyShelf(s)
+        Text("Game shelf", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+        Text(
+            "Tap one to set it out",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        gameShelfTiles.chunked(3).forEach { rowTiles ->
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                rowTiles.forEach { tile ->
+                    Column(
+                        Modifier.weight(1f).glass(RoundedCornerShape(20.dp)).clickable { pickingFor = tile.kind }
+                            .padding(vertical = 12.dp, horizontal = 4.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        GameKindMark(tile.kind)
+                        Text(tile.name, fontWeight = FontWeight.Bold, maxLines = 1)
+                        Text(
+                            tile.caption,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                        )
+                    }
+                }
+                if (rowTiles.size < 3) {
+                    repeat(3 - rowTiles.size) { Spacer(Modifier.weight(1f)) }
+                }
+            }
+        }
+        // Charades stays off the shelf while the lobby is
+        // voice-only (William, Nov 20, 2026) — it needs
+        // a camera. The game itself stays in the code.
+        Text("Group events", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+            Row(
+                Modifier.weight(1f).glass(RoundedCornerShape(16.dp)).clickable { pickingTournamentKind = true }
+                    .padding(vertical = 10.dp, horizontal = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Filled.EmojiEvents, contentDescription = null)
+                Column {
+                    Text("Tournament", fontWeight = FontWeight.Bold)
+                    Text("Family cup", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+            Row(
+                Modifier.weight(1f).glass(RoundedCornerShape(16.dp)).clickable { pickingFor = "trivia" }
+                    .padding(vertical = 10.dp, horizontal = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Filled.HelpOutline, contentDescription = null)
+                Column {
+                    Text("Trivia night", fontWeight = FontWeight.Bold)
+                    Text("Group quiz", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
         val kind = pickingFor
         if (pickingTournamentKind) {
             Text("What is the cup played at?", fontWeight = FontWeight.SemiBold)
@@ -2109,34 +2342,23 @@ private fun GameRoomScreen(vm: AppViewModel, s: UiState) {
                     }
                 }
             IconButton(onClick = { pickingFor = null }) { Icon(Icons.Filled.Close, contentDescription = "Cancel") }
-        } else {
-            Button(onClick = { pickingFor = "checkers" }, modifier = Modifier.fillMaxWidth()) { IconText(Icons.Filled.SportsEsports, "Set out checkers") }
-            OutlinedButton(onClick = { pickingFor = "chess" }, modifier = Modifier.fillMaxWidth()) { IconText(Icons.Filled.SportsEsports, "Set out chess") }
-            OutlinedButton(onClick = { pickingFor = "connectfour" }, modifier = Modifier.fillMaxWidth()) { IconText(Icons.Filled.SportsEsports, "Set out Connect Four") }
-            OutlinedButton(onClick = { pickingFor = "dominoes" }, modifier = Modifier.fillMaxWidth()) { IconText(Icons.Filled.SportsEsports, "Set out dominoes") }
-            OutlinedButton(onClick = { pickingFor = "backgammon" }, modifier = Modifier.fillMaxWidth()) { IconText(Icons.Filled.SportsEsports, "Set out backgammon") }
-            OutlinedButton(onClick = { pickingFor = "battleship" }, modifier = Modifier.fillMaxWidth()) { IconText(Icons.Filled.SportsEsports, "Set out battleship") }
-            OutlinedButton(onClick = { pickingFor = "crazyeights" }, modifier = Modifier.fillMaxWidth()) { IconText(Icons.Filled.SportsEsports, "Set out crazy eights") }
-            OutlinedButton(onClick = { pickingFor = "telephone" }, modifier = Modifier.fillMaxWidth()) { IconText(Icons.Filled.SportsEsports, "Set out drawing telephone") }
-            OutlinedButton(onClick = { pickingTournamentKind = true }, modifier = Modifier.fillMaxWidth()) { IconText(Icons.Filled.SportsEsports, "Set out a tournament") }
-            OutlinedButton(onClick = { pickingFor = "trivia" }, modifier = Modifier.fillMaxWidth()) { IconText(Icons.Filled.SportsEsports, "Set out trivia night") }
-            OutlinedButton(onClick = { pickingFor = "pictionary" }, modifier = Modifier.fillMaxWidth()) { IconText(Icons.Filled.SportsEsports, "Set out pictionary") }
-            // Charades is off the list while the lobby is
-            // voice-only (William, Nov 20, 2026) - it needs
-            // a camera. The game code stays for if video returns.
         }
+        TrophyShelf(vm, s)
         s.gameError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         Text("Voice lobby", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-        Text(
-            "The lobby is the room's standing call — join it and talk while you play. It never rings anyone.",
-            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+        val hasJoinedLobbyOnce = s.families.getOrNull(s.activeFamily)?.hasJoinedLobbyOnce == true
+        if (!hasJoinedLobbyOnce) {
+            Text(
+                "Step in and talk while you play — a standing room, not a call. It never rings anyone.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
         if (s.inGroupCall && s.groupCallMinimized) LobbyBar(vm, s)
         val bulletin = s.bulletin
-        if (bulletin != null) {
-            GroupCallSection(vm, s, bulletin)
-        } else {
+        if (bulletin == null) {
             Text("The lobby rides on the family bulletin — open the Living Room once and it will be ready here.")
+        } else if (!(s.inGroupCall && s.groupCallMinimized)) {
+            GameRoomLobbyBar(vm, s, bulletin)
         }
     }
 }
@@ -2247,7 +2469,7 @@ private fun CheckersBoard(vm: AppViewModel, s: UiState, g: win.tinyweb.wire.Fold
 }
 
 
-private fun gameKindTitle(gameKind: String): String = when (gameKind) {
+internal fun gameKindTitle(gameKind: String): String = when (gameKind) {
     "chess" -> "Chess"
     "checkers" -> "Checkers"
     "connectfour" -> "Connect Four"

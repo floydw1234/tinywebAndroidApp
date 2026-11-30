@@ -55,6 +55,7 @@ fun backActionFor(state: UiState): BackAction {
         Screen.FAMILY_MAP -> BackAction.OpenKitchen
         Screen.GAME_ROOM -> BackAction.GoHouse
         Screen.GAME_MATCH -> BackAction.OpenGameRoom
+        Screen.TROPHY_SHELF -> BackAction.OpenGameRoom
         Screen.TV_PLAYER -> BackAction.CloseTvPlayer
     }
 }
