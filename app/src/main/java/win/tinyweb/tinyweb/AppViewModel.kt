@@ -12,7 +12,12 @@ import kotlinx.coroutines.withContext
 import win.tinyweb.wire.Chat
 import win.tinyweb.wire.Crypto
 import win.tinyweb.wire.Digests
+import win.tinyweb.wire.ChoreRepeat
+import win.tinyweb.wire.ChoreUpdateAction
+import win.tinyweb.wire.Chores
 import win.tinyweb.wire.EventRsvps
+import win.tinyweb.wire.NodeChore
+import win.tinyweb.wire.NodeFamilyRole
 import win.tinyweb.wire.GroupSessions
 import win.tinyweb.wire.Hex
 import win.tinyweb.wire.Identity
@@ -113,6 +118,16 @@ data class UiState(
     val rsvpErrorsByEvent: Map<String, String> = emptyMap(),
     // Event ids whose own answer is currently being posted.
     val rsvpPostingEventIds: Set<String> = emptySet(),
+    // Chore chart (Kitchen fridge; definitions 181, updates 182): the folded chart from GET /chores, in the box's order.
+    val chores: List<NodeChore> = emptyList(),
+    // Last chore-chart fetch failure, shown on the chart itself; known-good chores are kept on failure.
+    val choresError: String? = null,
+    // Plain failure for the last chore action (add, mark done, confirm, send back, delete); null when it went through.
+    val choreNotice: String? = null,
+    // Chore ids (or "new" for the composer) whose action is currently being posted.
+    val chorePostingIds: Set<String> = emptySet(),
+    // Flat family roles from GET /family/roles; parents are founders and super users.
+    val familyRoles: List<NodeFamilyRole> = emptyList(),
     val enabledApps: List<String>? = null, val configWarning: Boolean = false,
     val configRefusal: String? = null,
     // K3: first-run entry + Bluetooth presence.
@@ -850,6 +865,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(members = users, groups = allGroups, bulletin = bulletin, badges = badges, enabledApps = cfg, configWarning = cfg == null) }
         persist()
         startCallPolling()
+        loadChoresInternal(id)
         loadLocationsInternal()
         refreshMissedNotes()
         try { refreshGamesInternal() } catch (e: Exception) { /* the table is best-effort on house load */ }
@@ -2761,7 +2777,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         refreshGamesInternal()
     }
 
-    fun openKitchen() { _state.update { it.copy(screen = Screen.KITCHEN) }; loadEvents(); loadLocations() }
+    fun openKitchen() { _state.update { it.copy(screen = Screen.KITCHEN) }; loadEvents(); loadChores(); loadLocations() }
     fun openSettings() { _state.update { it.copy(screen = Screen.SETTINGS) }; loadHouse(); loadSyncStatus() }
 
     fun loadSyncStatus() {
@@ -3001,6 +3017,134 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    // ---- Chore chart (Kitchen fridge; definitions 181, updates 182) ----
+
+    /** True when this phone belongs to a household parent (founder or super user in the flat roles). */
+    fun iAmHouseholdParent(): Boolean =
+        Chores.isParent(identity()?.memberHex(), _state.value.familyRoles)
+
+    /** True when this phone belongs to the kid a chore is assigned to. */
+    fun isMyChore(chore: NodeChore): Boolean =
+        Chores.isMyChore(chore, identity()?.memberHex())
+
+    /** The assigned kid's name, from the loaded family members. */
+    fun choreKidName(chore: NodeChore): String =
+        _state.value.members.firstOrNull { it.pubkeyHex.lowercase() == chore.kidPubkey.lowercase() }?.username
+            ?: "Family member"
+
+    fun clearChoreNotice() = _state.update { it.copy(choreNotice = null) }
+
+    /**
+     * Fetches `GET /chores` (and the flat roles that gate the parent
+     * controls). A failure keeps the last-good chart and records
+     * `choresError` — never an empty chart that looks like no chores.
+     */
+    fun loadChores() {
+        val id = identity() ?: return
+        if (!id.enrolled) return
+        val familyIndex = _state.value.activeFamily
+        viewModelScope.launch { loadChoresInternal(id, familyIndex) }
+    }
+
+    private suspend fun loadChoresInternal(id: Identity, familyIndex: Int = _state.value.activeFamily) {
+        try {
+            val roles = withContext(Dispatchers.IO) { client().familyRoles(id) }
+            if (_state.value.activeFamily != familyIndex) return
+            _state.update { it.copy(familyRoles = roles) }
+        } catch (e: Exception) {
+            android.util.Log.w("TinyWeb", "family roles fetch failed: ${HumanError.detail(e)}")
+        }
+        try {
+            val fetched = withContext(Dispatchers.IO) { client().chores(id) }
+            if (_state.value.activeFamily != familyIndex) return
+            _state.update { it.copy(chores = fetched, choresError = null) }
+        } catch (e: Exception) {
+            android.util.Log.w("TinyWeb", "chores fetch failed: ${HumanError.detail(e)}")
+            if (_state.value.activeFamily != familyIndex) return
+            _state.update { it.copy(choresError = HumanError.forThrowable(e)) }
+        }
+    }
+
+    /** Adds a chore for one kid (parents only — the box enforces it too, and a refusal lands in `choreNotice`). */
+    fun createChore(title: String, kidPubkeyHex: String, repeat: ChoreRepeat) {
+        val trimmed = title.trim()
+        if (trimmed.isEmpty()) { _state.update { it.copy(choreNotice = "Give the chore a name first.") }; return }
+        if (trimmed.toByteArray(Charsets.UTF_8).size > 512) { _state.update { it.copy(choreNotice = "That chore name is too long.") }; return }
+        if (kidPubkeyHex.isBlank()) { _state.update { it.copy(choreNotice = "Choose who the chore is for.") }; return }
+        if (!iAmHouseholdParent()) { _state.update { it.copy(choreNotice = "Only parents can add chores.") }; return }
+        val id = identity()
+        if (id == null) { _state.update { it.copy(choreNotice = "Not connected to the family box.") }; return }
+        if (_state.value.chorePostingIds.contains("new")) return
+        _state.update { it.copy(choreNotice = null, chorePostingIds = it.chorePostingIds + "new") }
+        val familyIndex = _state.value.activeFamily
+        viewModelScope.launch {
+            try {
+                val now = System.currentTimeMillis() / 1000
+                val envelope = withContext(Dispatchers.IO) {
+                    Chores.buildDefinitionEnvelope(id, trimmed, kidPubkeyHex, repeat, now)
+                }
+                withContext(Dispatchers.IO) { client().submitChoreDefinition(id, envelope) }
+                loadChoresInternal(id, familyIndex)
+            } catch (e: Exception) {
+                android.util.Log.w("TinyWeb", "chore add failed: ${HumanError.detail(e)}")
+                _state.update { it.copy(choreNotice = HumanError.forThrowable(e)) }
+            } finally {
+                _state.update { it.copy(chorePostingIds = it.chorePostingIds - "new") }
+            }
+        }
+    }
+
+    /** The assigned kid says the chore is done; a parent checks it. */
+    fun markChoreDone(chore: NodeChore) = postChoreUpdate(chore, ChoreUpdateAction.MARK_DONE)
+
+    /** A parent confirms a chore that is waiting to be checked. */
+    fun confirmChore(chore: NodeChore) = postChoreUpdate(chore, ChoreUpdateAction.CONFIRM)
+
+    /** A parent sends a chore back to "to do". */
+    fun reopenChore(chore: NodeChore) = postChoreUpdate(chore, ChoreUpdateAction.REOPEN)
+
+    /** A parent takes a chore off the chart. */
+    fun deleteChore(chore: NodeChore) = postChoreUpdate(chore, ChoreUpdateAction.DELETE)
+
+    /**
+     * Posts one type-182 update and refreshes the chart. The UI only
+     * offers each action to the member the box allows, but the box is
+     * the real gate: any refusal surfaces in plain words.
+     */
+    private fun postChoreUpdate(chore: NodeChore, action: ChoreUpdateAction) {
+        when (action) {
+            ChoreUpdateAction.MARK_DONE -> if (!isMyChore(chore)) {
+                _state.update { it.copy(choreNotice = "Only ${choreKidName(chore)} can mark this chore done.") }
+                return
+            }
+            ChoreUpdateAction.CONFIRM, ChoreUpdateAction.REOPEN, ChoreUpdateAction.DELETE ->
+                if (!iAmHouseholdParent()) {
+                    _state.update { it.copy(choreNotice = "Only parents can check chores.") }
+                    return
+                }
+        }
+        val id = identity()
+        if (id == null) { _state.update { it.copy(choreNotice = "Not connected to the family box.") }; return }
+        if (_state.value.chorePostingIds.contains(chore.choreId)) return
+        _state.update { it.copy(choreNotice = null, chorePostingIds = it.chorePostingIds + chore.choreId) }
+        val familyIndex = _state.value.activeFamily
+        viewModelScope.launch {
+            try {
+                val now = System.currentTimeMillis() / 1000
+                val envelope = withContext(Dispatchers.IO) {
+                    Chores.buildUpdateEnvelope(id, chore.choreId, action, now)
+                }
+                withContext(Dispatchers.IO) { client().submitChoreUpdate(id, envelope) }
+                loadChoresInternal(id, familyIndex)
+            } catch (e: Exception) {
+                android.util.Log.w("TinyWeb", "chore update failed chore=${chore.choreId.take(8)}: ${HumanError.detail(e)}")
+                _state.update { it.copy(choreNotice = HumanError.forThrowable(e)) }
+            } finally {
+                _state.update { it.copy(chorePostingIds = it.chorePostingIds - chore.choreId) }
+            }
+        }
+    }
+
     fun createEvent(title: String, startUnix: Long, endUnix: Long) {
         val id = identity() ?: return
         run {
@@ -3026,7 +3170,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         callMachine?.endCall(); callMachine = null; callSince = 0L; closeCallEngine()
         val missed = fams.getOrNull(index)?.missedCalls?.toMap() ?: emptyMap()
         _state.update { it.copy(call = CallSnapshot(), missedCalls = missed, callError = null) }
-        _state.update { it.copy(activeFamily = index, screen = if (id?.enrolled == true) Screen.HOUSE else Screen.PENDING, members = emptyList(), groups = emptyList(), bulletin = null, chatLines = emptyList(), replyTo = null, locations = emptyList(), placeNames = emptyMap(), locationMessage = null, rsvpsByEvent = emptyMap(), rsvpErrorsByEvent = emptyMap(), rsvpPostingEventIds = emptySet(), pairingCode = fams.getOrNull(index)?.pairingCode, parentInviteId = fams.getOrNull(index)?.parentInviteId, parentInviteCreatedAt = fams.getOrNull(index)?.parentInviteCreatedAt ?: 0L, expectedJoinerName = null, nearbyJoiners = emptyList()) }
+        _state.update { it.copy(activeFamily = index, screen = if (id?.enrolled == true) Screen.HOUSE else Screen.PENDING, members = emptyList(), groups = emptyList(), bulletin = null, chatLines = emptyList(), replyTo = null, locations = emptyList(), placeNames = emptyMap(), locationMessage = null, rsvpsByEvent = emptyMap(), rsvpErrorsByEvent = emptyMap(), rsvpPostingEventIds = emptySet(), chores = emptyList(), choresError = null, choreNotice = null, chorePostingIds = emptySet(), familyRoles = emptyList(), pairingCode = fams.getOrNull(index)?.pairingCode, parentInviteId = fams.getOrNull(index)?.parentInviteId, parentInviteCreatedAt = fams.getOrNull(index)?.parentInviteCreatedAt ?: 0L, expectedJoinerName = null, nearbyJoiners = emptyList()) }
         persist(); syncLocationRuntime(); if (id?.enrolled == true) loadHouse() else if (fams.getOrNull(index)?.pairingCode != null) startPolling()
     }
 

@@ -47,6 +47,7 @@ import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Chat
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.Done
 import androidx.compose.material.icons.filled.DoorFront
@@ -152,7 +153,9 @@ import win.tinyweb.tinyweb.ui.theme.PlayerOnBackground
 import win.tinyweb.tinyweb.ui.theme.TinyWebTheme
 import win.tinyweb.wire.Records
 import win.tinyweb.wire.CallPhase
+import win.tinyweb.wire.ChoreRepeat
 import win.tinyweb.wire.EventRsvps
+import win.tinyweb.wire.NodeChore
 import win.tinyweb.wire.NodeClient
 import win.tinyweb.wire.NodeEventRsvp
 import java.text.SimpleDateFormat
@@ -1259,7 +1262,7 @@ private fun KitchenScreen(vm: AppViewModel, s: UiState) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             IconButton(onClick = { vm.goHouse() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
             Text("Kitchen — Family calendar", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
-            IconButton(onClick = { vm.loadEvents() }, enabled = !s.busy) { Icon(Icons.Filled.Refresh, contentDescription = "Refresh") }
+            IconButton(onClick = { vm.loadEvents(); vm.loadChores() }, enabled = !s.busy) { Icon(Icons.Filled.Refresh, contentDescription = "Refresh") }
         }
         Card(onClick = { vm.openFamilyMap(null) }, modifier = Modifier.fillMaxWidth()) { Column(Modifier.padding(14.dp)) {
             Text("🗺 Family map", fontWeight = FontWeight.SemiBold)
@@ -1269,6 +1272,7 @@ private fun KitchenScreen(vm: AppViewModel, s: UiState) {
                 else -> "${s.locations.size} people are sharing their location."
             }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         } }
+        ChoreChartSection(vm, s)
         LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(s.events, key = { it.eventIdHex }) { e -> Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(12.dp)) {
                 Text(e.title, fontWeight = FontWeight.SemiBold); Text("${fmtEvent(e.startUnix)} → ${fmtEvent(e.endUnix)}")
@@ -1285,6 +1289,124 @@ private fun KitchenScreen(vm: AppViewModel, s: UiState) {
             catch (e: Exception) { /* VM/parse error surfaces via form; keep simple */ }
         }, enabled = !s.busy && title.isNotBlank(), modifier = Modifier.fillMaxWidth()) { IconText(Icons.Filled.Add, "Create event") }
     }
+}
+
+/**
+ * The chore chart on the fridge: every chore with its kid, its
+ * repeat and its state in plain words, plus the one right action
+ * for whoever is looking. A failed fetch says so here instead of
+ * showing an empty chart.
+ */
+@Composable
+private fun ChoreChartSection(vm: AppViewModel, s: UiState) {
+    var showAddChore by remember { mutableStateOf(false) }
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Chore chart", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                if (vm.iAmHouseholdParent()) {
+                    TextButton(onClick = { vm.clearChoreNotice(); showAddChore = true }) { IconText(Icons.Filled.Add, "Add a chore") }
+                }
+            }
+            s.choreNotice?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+            when {
+                s.choresError != null && s.chores.isEmpty() ->
+                    Text("Chores couldn't load: ${s.choresError}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
+                s.chores.isEmpty() ->
+                    Text("No chores yet — the chart is clear.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                else -> {
+                    s.choresError?.let { Text("Couldn't refresh the chart: $it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+                    s.chores.forEachIndexed { index, chore ->
+                        ChoreRow(vm, s, chore)
+                        if (index != s.chores.lastIndex) HorizontalDivider()
+                    }
+                }
+            }
+        }
+    }
+    if (showAddChore) AddChoreDialog(vm, s, onDismiss = { showAddChore = false })
+}
+
+/** One chore on the chart, with the action the viewer may take. */
+@Composable
+private fun ChoreRow(vm: AppViewModel, s: UiState, chore: NodeChore) {
+    val posting = s.chorePostingIds.contains(chore.choreId)
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(chore.title, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+            if (vm.iAmHouseholdParent()) {
+                IconButton(onClick = { vm.deleteChore(chore) }, enabled = !posting) {
+                    Icon(Icons.Filled.Delete, contentDescription = "Delete ${chore.title}")
+                }
+            }
+        }
+        // "Sam · to do · every day" — the repeat shows only when the chore actually repeats.
+        val detail = buildList {
+            add(vm.choreKidName(chore))
+            add(chore.stateLabel)
+            chore.repeatKind.chartLabel?.let { add(it) }
+        }.joinToString(" · ")
+        Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (vm.isMyChore(chore) && chore.state == "open") {
+                Button(onClick = { vm.markChoreDone(chore) }, enabled = !posting) { Text("Mark done") }
+            }
+            if (vm.iAmHouseholdParent() && chore.state == "awaiting_confirmation") {
+                Button(onClick = { vm.confirmChore(chore) }, enabled = !posting) { Text("Confirm") }
+                OutlinedButton(onClick = { vm.reopenChore(chore) }, enabled = !posting) { Text("Send back") }
+            }
+        }
+    }
+}
+
+/** Parent-only composer for a new chore: a title, one kid, and how often it repeats. */
+@Composable
+private fun AddChoreDialog(vm: AppViewModel, s: UiState, onDismiss: () -> Unit) {
+    var title by remember { mutableStateOf("") }
+    var kidHex by remember { mutableStateOf(s.members.firstOrNull()?.pubkeyHex ?: "") }
+    var repeat by remember { mutableStateOf(ChoreRepeat.NONE) }
+    var kidMenuOpen by remember { mutableStateOf(false) }
+    var repeatMenuOpen by remember { mutableStateOf(false) }
+    val kidName = s.members.firstOrNull { it.pubkeyHex == kidHex }?.username ?: ""
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Add a chore") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(title, { title = it }, label = { Text("Title") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                Text("Who is it for?", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                if (s.members.isEmpty()) {
+                    Text("No family members to choose from yet.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                } else {
+                    Box {
+                        OutlinedButton(onClick = { kidMenuOpen = true }, modifier = Modifier.fillMaxWidth()) { Text(if (kidName.isEmpty()) "Kid" else kidName) }
+                        DropdownMenu(expanded = kidMenuOpen, onDismissRequest = { kidMenuOpen = false }) {
+                            s.members.forEach { member ->
+                                DropdownMenuItem(text = { Text(member.username) }, onClick = { kidHex = member.pubkeyHex; kidMenuOpen = false })
+                            }
+                        }
+                    }
+                }
+                Text("How often?", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                Box {
+                    OutlinedButton(onClick = { repeatMenuOpen = true }, modifier = Modifier.fillMaxWidth()) { Text(repeat.pickerLabel) }
+                    DropdownMenu(expanded = repeatMenuOpen, onDismissRequest = { repeatMenuOpen = false }) {
+                        ChoreRepeat.entries.forEach { kind ->
+                            DropdownMenuItem(text = { Text(kind.pickerLabel) }, onClick = { repeat = kind; repeatMenuOpen = false })
+                        }
+                    }
+                }
+                s.choreNotice?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { vm.createChore(title, kidHex, repeat); onDismiss() },
+                enabled = title.trim().isNotEmpty() && kidHex.isNotEmpty() && !s.chorePostingIds.contains("new"),
+            ) { Text("Add") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
 }
 
 /**
