@@ -260,6 +260,31 @@ class NodeClient(
             .replace("\\", "\\\\").replace("\"", "\\\"")
             .replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")
 
+        /** Rows of a GET /chores reply, decoded with the box's exact field names. Rows with no chore id are skipped. */
+        fun parseChores(json: String): List<NodeChore> =
+            extractJsonObjects(json, "chores").mapNotNull { obj ->
+                val choreId = extractJsonString(obj, "chore_id") ?: return@mapNotNull null
+                NodeChore(
+                    choreId = choreId,
+                    title = extractJsonString(obj, "title") ?: "",
+                    kidPubkey = extractJsonString(obj, "kid_pubkey") ?: "",
+                    repeatValue = extractJsonString(obj, "repeat") ?: "none",
+                    state = extractJsonString(obj, "state") ?: "open",
+                    createdAt = extractJsonLong(obj, "created_at") ?: 0L,
+                    creatorPubkey = extractJsonString(obj, "creator_pubkey") ?: "",
+                )
+            }
+
+        /** Rows of a GET /family/roles reply (`members`), decoded with the box's exact field names. */
+        fun parseFamilyRoles(json: String): List<NodeFamilyRole> =
+            extractJsonObjects(json, "members").mapNotNull { obj ->
+                val member = extractJsonString(obj, "member_pubkey") ?: return@mapNotNull null
+                NodeFamilyRole(
+                    memberHex = member,
+                    role = extractJsonString(obj, "role") ?: "",
+                )
+            }
+
         /** Rows of a GET /events/rsvps reply, decoded with the box's exact field names. Rows with no member are skipped. */
         fun parseEventRsvps(json: String): List<NodeEventRsvp> =
             extractJsonObjects(json, "rsvps").mapNotNull { obj ->
@@ -1062,6 +1087,28 @@ class NodeClient(
     /** POST /content/submit — the event-RSVP envelope path, same as the other signed records (content type 180). */
     fun submitEventRsvp(identity: Identity, envelope: Envelope): String =
         submitContent(identity, envelope)
+
+    /** GET /chores (signed). The box's folded view of the chart: every chore with its current state. */
+    fun chores(identity: Identity): List<NodeChore> {
+        val (code, bytes) = openConnection("GET", "/chores", "", identity, null, null)
+        if (!(code == 200)) throw httpFailure("chores", bytes, code)
+        return parseChores(String(bytes, Charsets.UTF_8))
+    }
+
+    /** POST /content/submit — the chore-definition envelope path (content type 181). */
+    fun submitChoreDefinition(identity: Identity, envelope: Envelope): String =
+        submitContent(identity, envelope)
+
+    /** POST /content/submit — the chore-update envelope path (content type 182). */
+    fun submitChoreUpdate(identity: Identity, envelope: Envelope): String =
+        submitContent(identity, envelope)
+
+    /** GET /family/roles (signed). Every member with their role; parents are founders and super users. */
+    fun familyRoles(identity: Identity): List<NodeFamilyRole> {
+        val (code, bytes) = openConnection("GET", "/family/roles", "", identity, null, null)
+        if (!(code == 200)) throw httpFailure("family roles", bytes, code)
+        return parseFamilyRoles(String(bytes, Charsets.UTF_8))
+    }
 
     fun events(identity: Identity): List<EventRow> {
         val (code, bytes) = openConnection("GET", "/events", "from=0&to=4102444800", identity, null, null)
