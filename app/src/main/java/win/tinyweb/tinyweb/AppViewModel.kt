@@ -28,6 +28,7 @@ import win.tinyweb.wire.NodeGroup
 import win.tinyweb.wire.NodeUser
 import win.tinyweb.wire.PayloadV2
 import win.tinyweb.wire.Records
+import win.tinyweb.wire.ShareRecipientSet
 import win.tinyweb.wire.EntryCode
 import win.tinyweb.wire.EntryCodeException
 import win.tinyweb.wire.EntryRoute
@@ -1141,7 +1142,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val live = win.tinyweb.wire.TvMath.livePositionSeconds(tv, nowSec)
             val deviceHex = withContext(Dispatchers.IO) {
                 val bulletin = _state.value.bulletin ?: return@withContext null
-                try { client().groupShareRecipients(id, bulletin.groupIdHex).firstOrNull { it.first.equals(member.pubkeyHex, ignoreCase = true) }?.second } catch (e: Exception) { null }
+                try { client().groupShareRecipients(id, bulletin.groupIdHex).devices.firstOrNull { it.first.equals(member.pubkeyHex, ignoreCase = true) }?.second } catch (e: Exception) { null }
             }
             if (deviceHex == null) {
                 _state.update { it.copy(tvRefusal = "We could not find ${member.username}'s phone in this family, so the remote cannot go to them yet.") }
@@ -1482,7 +1483,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         g.membersHex.map { h -> h.lowercase() }.sorted() == _state.value.members.map { u -> u.pubkeyHex.lowercase() }.sorted()
                     }
                     val group = bulletin ?: _state.value.bulletin ?: return@withContext null
-                    client().groupShareRecipients(id, group.groupIdHex)
+                    client().groupShareRecipients(id, group.groupIdHex).devices
                         .firstOrNull { it.first.equals(member.pubkeyHex, ignoreCase = true) }?.second
                 }
                 if (deviceHex == null) {
@@ -2094,7 +2095,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             try {
                 val deviceHex = withContext(Dispatchers.IO) {
-                    client().groupShareRecipients(me, groupHex)
+                    client().groupShareRecipients(me, groupHex).devices
                         .firstOrNull { it.first.equals(plan.peerMemberHex, ignoreCase = true) }?.second
                 }
                 if (deviceHex == null) {
@@ -2908,10 +2909,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 if (session == null) {
                     val (created, root) = gs.createOwn(Hex.decode(group.groupIdHex))
                     session = created
-                    val recipients = try { c.groupShareRecipients(id, group.groupIdHex) } catch (e: Exception) { emptyList() }
-                    for ((mHex, dHex) in recipients) {
-                        try { c.submitContent(id, Chat.buildShareEnvelope(id, Hex.decode(mHex), Hex.decode(dHex), Hex.decode(group.groupIdHex), created.sessionId, root, now)) } catch (e: Exception) { }
-                    }
+                    val recipients = try { c.groupShareRecipients(id, group.groupIdHex) } catch (e: Exception) { ShareRecipientSet(emptyList(), emptyList()) }
+                    // Device shares, then one share per box reader (member=device=reader).
+                    // A failed share is a warning; distributeSessionShares throws only
+                    // when every attempted share failed, so the send fails loudly then.
+                    val shareWarnings = Chat.distributeSessionShares(id, recipients, Hex.decode(group.groupIdHex), created.sessionId, root, now) { env -> c.submitContent(id, env) }
+                    for (warning in shareWarnings) android.util.Log.w("TinyWeb", warning)
                     // Also share to own device so own session is on record.
                 }
                 val msg = Chat.buildSessionMessage(id, session, group.membersHex.map { Hex.decode(it) }, payload, now)
