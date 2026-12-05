@@ -92,6 +92,51 @@ object Chat {
         return Envelope(header, ByteArray(24), ephPub, shareBytes, listOf(wrap), envSignature)
     }
 
+    /** Webui shortHex: first and last 12 hex chars when longer than 24. */
+    private fun shortHex(hex: String): String =
+        if (hex.length > 24) "${hex.take(12)}…${hex.takeLast(12)}" else hex
+
+    /**
+     * Hand [rootKey] to every share target in [recipients], through the
+     * same [buildShareEnvelope] path for device and box-reader shares
+     * (webui startGroupSession): devices first, then one share per box
+     * reader addressed to that pubkey as both member and device.
+     * Each failed share becomes a warning; it throws only when every
+     * attempted share failed. [submit] delivers one built envelope.
+     * Returns the warnings (empty when every share landed).
+     */
+    fun distributeSessionShares(
+        sender: Identity,
+        recipients: ShareRecipientSet,
+        groupId: ByteArray,
+        sessionId: ByteArray,
+        rootKey: ByteArray,
+        createdAt: Long,
+        submit: (Envelope) -> Unit,
+    ): List<String> {
+        val warnings = mutableListOf<String>()
+        for ((memberHex, deviceHex) in recipients.devices) {
+            try {
+                submit(buildShareEnvelope(sender, Hex.decode(memberHex), Hex.decode(deviceHex), groupId, sessionId, rootKey, createdAt))
+            } catch (e: Exception) {
+                warnings.add("share to device ${shortHex(deviceHex)} failed: ${e.message ?: e.toString()}")
+            }
+        }
+        for (readerPubkey in recipients.boxReaderPubkeys) {
+            try {
+                val reader = Hex.decode(readerPubkey)
+                submit(buildShareEnvelope(sender, reader, reader, groupId, sessionId, rootKey, createdAt))
+            } catch (e: Exception) {
+                warnings.add("share to box reader ${shortHex(readerPubkey)} failed: ${e.message ?: e.toString()}")
+            }
+        }
+        val attemptedShares = recipients.devices.size + recipients.boxReaderPubkeys.size
+        if (attemptedShares > 0 && warnings.size == attemptedShares) {
+            throw IllegalStateException("Could not hand out the group key to any device: ${warnings.joinToString("; ")}")
+        }
+        return warnings
+    }
+
     /** Verify and unwrap a share envelope addressed to [me]; returns (sessionId, rootKey). */
     fun openShareEnvelope(envelope: Envelope, me: Identity): Pair<ByteArray, ByteArray>? {
         return try {

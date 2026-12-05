@@ -14,6 +14,21 @@ data class NodeGroup(
     val membersHex: List<String>,
 )
 
+/**
+ * The node's share distribution for one group (GET /groups/:id/share-recipients):
+ * trusted member devices plus the family box's reader pubkeys. Each box reader
+ * receives a session share addressed to its pubkey as both member and device
+ * (webui ShareRecipientSet in api.ts).
+ */
+data class ShareRecipientSet(
+    val devices: List<Pair<String, String>>,
+    val boxReaderPubkeys: List<String>,
+) {
+    /** Every (member, device) share target: device shares first, then one per box reader. */
+    val shareTargets: List<Pair<String, String>>
+        get() = devices + boxReaderPubkeys.map { it to it }
+}
+
 data class BeginResult(
     val code: String,
     val expiresAt: Long,
@@ -259,6 +274,29 @@ class NodeClient(
         fun jsonEscapeValue(s: String): String = s
             .replace("\\", "\\\\").replace("\"", "\\\"")
             .replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")
+
+        /**
+         * Decode a GET /groups/:id/share-recipients reply, keeping the
+         * existing device precedence ("recipients" rows first, "devices"
+         * as fallback). A missing or absent "box_reader_pubkeys" field
+         * decodes as an empty list.
+         */
+        fun parseShareRecipients(json: String): ShareRecipientSet {
+            val devices = mutableListOf<Pair<String, String>>()
+            for (obj in extractJsonObjects(json, "recipients")) {
+                val m = extractJsonString(obj, "member_pubkey")
+                val d = extractJsonString(obj, "device_pubkey")
+                if (m != null && d != null) devices.add(m to d)
+            }
+            if (devices.isEmpty()) {
+                for (obj in extractJsonObjects(json, "devices")) {
+                    val m = extractJsonString(obj, "member_pubkey")
+                    val d = extractJsonString(obj, "device_pubkey")
+                    if (m != null && d != null) devices.add(m to d)
+                }
+            }
+            return ShareRecipientSet(devices, extractJsonStringArray(json, "box_reader_pubkeys"))
+        }
 
         /** Rows of a GET /chores reply, decoded with the box's exact field names. Rows with no chore id are skipped. */
         fun parseChores(json: String): List<NodeChore> =
@@ -679,27 +717,12 @@ class NodeClient(
         return NodeGroup(id, extractJsonString(text, "name") ?: name, identity.memberHex(), extractJsonStringArray(text, "members"))
     }
 
-    /** GET /groups/:id/share-recipients?sender_device=<hex> -> device list for share distribution. */
-    fun groupShareRecipients(identity: Identity, groupIdHex: String): List<Pair<String, String>> {
+    /** GET /groups/:id/share-recipients?sender_device=<hex> -> devices + box reader pubkeys for share distribution. */
+    fun groupShareRecipients(identity: Identity, groupIdHex: String): ShareRecipientSet {
         val q = "sender_device=${identity.deviceHex()}"
         val (code, bytes) = openConnection("GET", "/groups/$groupIdHex/share-recipients", q, identity, null, null)
         if (!(code == 200)) throw httpFailure("share-recipients", bytes, code)
-        val text = String(bytes, Charsets.UTF_8)
-        val out = mutableListOf<Pair<String, String>>()
-        // Shape: {"recipients":[{"member_pubkey":..,"device_pubkey":..},...]} (fallbacks handled in caller).
-        for (obj in extractJsonObjects(text, "recipients")) {
-            val m = extractJsonString(obj, "member_pubkey")
-            val d = extractJsonString(obj, "device_pubkey")
-            if (m != null && d != null) out.add(m to d)
-        }
-        if (out.isEmpty()) {
-            for (obj in extractJsonObjects(text, "devices")) {
-                val m = extractJsonString(obj, "member_pubkey")
-                val d = extractJsonString(obj, "device_pubkey")
-                if (m != null && d != null) out.add(m to d)
-            }
-        }
-        return out
+        return parseShareRecipients(String(bytes, Charsets.UTF_8))
     }
 
     // ---- Content path ----
