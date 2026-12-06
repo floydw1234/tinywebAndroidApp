@@ -40,9 +40,9 @@ class K2LiveScratchTest {
         val founderSessions = GroupSessions(founder); val joinerSessions = GroupSessions(joiner)
         val (session, root) = founderSessions.createOwn(groupId)
         val recipients = client.groupShareRecipients(founder, group.groupIdHex)
-        assertTrue("expected share recipients, got $recipients", recipients.isNotEmpty())
+        assertTrue("expected share recipients, got $recipients", recipients.devices.isNotEmpty())
         val now = System.currentTimeMillis() / 1000
-        for ((mHex, dHex) in recipients) {
+        for ((mHex, dHex) in recipients.devices) {
             client.submitContent(founder, Chat.buildShareEnvelope(founder, Hex.decode(mHex), Hex.decode(dHex), groupId, session.sessionId, root, now))
         }
         // Joiner accepts its share.
