@@ -1,59 +1,39 @@
-# Worker report — Android monitoring view (A2 + A3)
+# Worker report — Android photo wall mirror (types 184 + 165 + 176)
 
-Branch: `feat/android-monitoring-view` (off Android main 965e4db). Not merged, not pushed.
+Branch: `feat/android-photos` (off Android main 23821a9). Not merged, not pushed.
 
 ## Files changed
 
 Added:
-- `wire/src/main/kotlin/win/tinyweb/wire/Monitoring.kt` — wire types, parsers, logic, presentation, gating (below).
-- `wire/src/test/kotlin/win/tinyweb/wire/MonitoringTest.kt` — 19 wire tests mirroring iOS MonitoringTests + MonitoringVisibilityTests.
-- `app/src/test/java/win/tinyweb/tinyweb/MonitoringUiTest.kt` — 9 app tests (pure UI helpers + wiring source checks, ChoresUiTest style).
-- `WORKER-REPORT.md` — this report.
+- `wire/src/main/kotlin/win/tinyweb/wire/Photos.kt` — PhotoPostPayload + build/encode/verify, NodePhotoPost tolerant decode, PhotoCommentPayload + build/encode/verify, NodePhotoComment decode (member_pubkey naming + author_member_pubkey alias), NodeWallPhoto derivation from BlobAnnouncement (reuse, not re-implemented), type-165 photo announcement builder with fresh blob key wrapped to own device, PhotoWallSeen marker/unseen logic.
+- `wire/src/test/kotlin/win/tinyweb/wire/PhotosTest.kt` — 15 wire tests.
+- `app/src/main/java/win/tinyweb/tinyweb/PhotoWall.kt` — PhotoWallSlideshow state machine (6s interval, wrap, pause, clamp, timer epoch) + PhotoWallImagePrep caps (2048px longest side, JPEG 85).
+- `app/src/test/java/win/tinyweb/tinyweb/PhotosUiTest.kt` — 11 app tests.
 
 Changed:
-- `wire/src/main/kotlin/win/tinyweb/wire/NodeClient.kt` — signed monitoring/visibility methods.
-- `app/src/main/java/win/tinyweb/tinyweb/AppViewModel.kt` — UiState monitoring/visibility state, pure UI helpers, loaders, decryption, writes, navigation.
-- `app/src/main/java/win/tinyweb/tinyweb/MainActivity.kt` — People & permissions section in the Utility Room, person page, monitoring member screen, read-only thread screen.
-- `app/src/main/java/win/tinyweb/tinyweb/Navigation.kt` — back decisions for the three new screens.
-- `app/src/test/java/win/tinyweb/tinyweb/SystemBackTest.kt` — extended the every-screen map for the new screens (existing contract, not weakened).
+- `wire/src/main/kotlin/win/tinyweb/wire/Digests.kt` — TWPOST, TWPOSTID (derivedPhotoPostId), TWPHOTO digest helpers. TWBLOB already existed, not duplicated.
+- `wire/src/main/kotlin/win/tinyweb/wire/Messages.kt` — ContentTypes.PHOTO_COMMENT (176) + PHOTO_POST (184); 165 already existed as BLOB_ANNOUNCEMENT.
+- `wire/src/main/kotlin/win/tinyweb/wire/NodeClient.kt` — `photoPosts(identity)`, `photoComments(identity, photoHex, since=0)`, `submitPhotoPost`, `submitPhotoComment`; reuses submitContent/contentRecent/putBlob/getBlob.
+- `app/src/main/java/win/tinyweb/tinyweb/AppViewModel.kt` — UiState photo-wall state, refreshPhotoPosts on Living Room entry, wall strip load, image cache/fetch with content-hash check, post flow (prep → announce 165 → putBlob → submit 184), comment load/submit, SharedPreferences seen-store (`photos.seen.v1.<familyId>`) + unseen count, family-switch clearing. Errors go to state + log, never silent.
+- `app/src/main/java/win/tinyweb/tinyweb/MainActivity.kt` — Living Room tiles gated on `appOn("photos")` ("Photo Wall" + "N new" badge, "Photo Wall"/"Slideshow"), PhotoWallScreen (feed cards, Add photo picker + caption sheet, "Posting…" disabled state), PhotoDetailScreen, PhotoSlideshowScreen (auto-advance, tap pause/resume, swipe/buttons next/prev, caption+author overlay, prefetch next).
+- `app/src/main/java/win/tinyweb/tinyweb/Navigation.kt` — PHOTO_WALL/PHOTO_DETAIL/PHOTO_SLIDESHOW back decisions.
+- `app/src/test/java/win/tinyweb/tinyweb/SystemBackTest.kt` — exhaustive screen map extended for the three new screens (existing contract, not weakened).
+- `WORKER-REPORT.md` — this report.
 
-## What was built
+## Box contract check
 
-Wire (`Monitoring.kt`, Chores.kt house style, no JSON library — `NodeClient.extractJson*` parsing):
-- `VisibilityLevel` (wire `none`/`recipients_and_times`/`full`, exact displayNames, tolerant `fromWire`), `FlexibleID` (Number/Text, `stringValue`, `isHexDigest`).
-- Parsers: `MonitoringConversationsResponse`, `MonitoringRecord` + `MonitoringEnvelope`, `MonitoringThreadResponse`, `MonitoringMessagesResponse`, `MonitoringFlagsResponse` (flexible `flag_id`/`message_id`; numeric and 64-hex forms covered), `FamilyVisibilityResponse` (single + list forms), `FamilyVisibilityWriteResult`, and `Monitoring.familyVisibilityPutBody` (level always present; `monitored` only when non-null — switch flip carries current level, level change omits it).
-- `Monitoring.envelopeToMessage` / `recordToMessage` rebuild the existing `TinyMessage` from the stored envelope.
-- `MonitoringLogic`: `sortedConversations`, `newestRecordByGroup`, `targetRecord(flag, records)` by `message_id` equality, `search(query, feed, texts)`, `showsContents`.
-- `FamilyVisibilityPresentation` with `liveLevel = (monitoringEnabled && monitored) ? effectiveLevel : none`, exact `dormantNote` / `switchOffNote` strings, and `FamilyPermissions.canChangeVisibility` (admin viewer + `user` target only) / `showsMonitoringControls` (`user` targets only).
-
-NodeClient (signed via the existing TWREQUEST machinery, errors keep `NodeHttpException` status): `monitoringConversations`, `monitoringThread(…, limit=100, before?)`, `monitoringMessages(…, limit=searchIndexLimit)`, `monitoringFlags`, `familyVisibility` (list), `familyVisibilityFor` (single), `setFamilyVisibility(…, monitored?)` returning the stored write result.
-
-App (A2): Utility Room → "People & permissions" section listing household members with flag-count badges for `user`-role members (best effort; 403 leaves no badge) → person page → "Messages" (user-role members only). Monitoring member screen: "Messages of <name>" + "Full access"/"People & times only" banner, 403 → "Monitoring isn't on for this member", Flagged section pinned on top with the exact honesty line, Full-only search over the decrypted feed ("No matches."), conversation list with feed previews at Full only. Thread screen is strictly read-only (no compose/reply/reactions/edit/delete), shows "Message contents are off at this level." at metadata level without calling thread, "Load older messages" paging with `before` = smallest held id, flag/search jump with brief highlight, "Flagged message not in this thread view" and the can't-be-matched note. Only the four monitoring GETs (+ visibility GETs) are issued; no writes in the monitoring view.
-
-App (A3): person page for admin viewer + `user` target only (nothing, not even a disabled switch, for founder/super_user/fledgling targets): Monitored toggle (PUT carries current level), visibility picker with the three display names (PUT omits monitored), "Sharing right now: <liveLevel>", dormant/switch-off notes, master-off 403 surfaced as the plain dormant note, stored PUT values rendered after success. Kid's own read-only "Monitoring" section (Monitored / Your visibility level / Sharing right now + notes) shows directly in the Utility Room people card for `user`-role sign-ins — no controls, not hidden behind a menu. Founder master-switch UI, box key-holder promotion, removal/role changing were not built (out of scope).
-
-## Decryption reuse
-
-No new crypto. `Monitoring.recordToMessage` rebuilds a `TinyMessage`, then `AppViewModel.decryptMonitoringText` reuses the existing chat path exactly as the normal thread loader does: `Chat.decryptDirectMessage` (backed by `PayloadCrypto`) for keywrap records (`session_id` null), `GroupSessions.decrypt` (Records.kt, which parses `GroupMessagePayload`) for sender-session records — after accepting group key shares the same way `loadChatInternal` does — followed by `PayloadV2.parse` text extraction in both cases.
-
-## Messages limit
-
-`/monitoring/messages` index fetch limit: **500** (`MonitoringLogic.searchIndexLimit`, same value as iOS). Thread page size 100 (`threadPageLimit`).
-
-## Undecryptable records
-
-A record that cannot be decrypted with held keys (bad envelope hex, no keywrap for us, no receiver session) yields no entry in the texts map and renders the existing chat placeholder **"[could not decrypt]"** in the thread (and no preview/snippet elsewhere). The row is never dropped and never crashes.
-
-## Server source vs brief
-
-Re-verified every field name against `~/TinyWebC/rust/src/api.rs` (`monitoring_authorize`, `monitoring_message_json`, `monitoring_flag_ref_json`, the four monitoring handlers, `handle_family_visibility_get/put`) before coding. **No disagreements** — shapes, status codes (400 malformed, 403 everything else), flexible flag ids, and the single-GET `effective_level = monitoring ? level : none` behavior all match the brief; the presentation-layer compensation is mirrored, not "fixed".
+Every wire shape was field-checked against `~/TinyWebC/rust/src/photoposts.rs`, `photocomments.rs`, `blobs.rs` and `api.rs` (`handle_photo_posts`, `handle_photo_comments`), not just iOS. No iOS/Rust disagreements found: seven-field payloads, derived post_id (first 16 bytes of SHA256("TWPOSTID\0"||blob_id)), TWPOST/TWPHOTO digest layouts, random 16-byte comment_id, reply renaming actor_* → member_pubkey/device_pubkey, /photo-posts aux fields, and the live-announcement wrap requirement (non-library blobs) all match. Blob bytes are verified against their SHA-256 id on download, as iOS fetchBlob does.
 
 ## Tests
 
-Fresh run (SDK via local `local.properties`, gitignored): `./gradlew :wire:test :app:testDebugUnitTest :app:assembleDebug --rerun-tasks`
+Fresh run: `./gradlew :app:testDebugUnitTest :wire:test :app:assembleDebug`
 
-- `:wire:test` — **328 tests, 0 failures, 0 errors** (8 skipped, pre-existing live-scratch skips), including 19 new `MonitoringTest` tests.
-- `:app:testDebugUnitTest` — **138 tests, 0 failures, 0 errors**, including 9 new `MonitoringUiTest` tests.
+- `:wire:test` — **343 tests, 0 failures, 0 errors** (8 skipped, pre-existing live-scratch skips), including 15 new `PhotosTest` tests.
+- `:app:testDebugUnitTest` — **149 tests, 0 failures, 0 errors**, including 11 new `PhotosUiTest` tests.
 - `:app:assembleDebug` — **success**.
 
-One intermediate failure (`SystemBackTest.everyScreenHasABackDecision`) was the existing exhaustive screen map needing the three new screens; it was extended and the suite is green.
+Note: the brief's literal `:wire:testDebugUnitTest` task does not exist — `:wire` is a pure JVM module whose test task is `:wire:test` (same as the previous mirror's report). The brief command therefore fails on task lookup before running anything; the equivalent green command above was used.
+
+## UNPROVEN live
+
+No live box run was performed (none expected per the brief): the 184/176 submit paths, the announce-then-PUT ordering, /photo-posts and /photo-comments replies, blob upload/download, and the slideshow/feed on a real device are all UNPROVEN live. Everything above is unit-test and compile evidence only.
