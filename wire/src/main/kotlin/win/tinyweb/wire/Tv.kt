@@ -269,6 +269,24 @@ object TvMath {
     fun shouldResync(localPositionSeconds: Long, livePositionSeconds: Long): Boolean =
         kotlin.math.abs(localPositionSeconds - livePositionSeconds) > DRIFT_THRESHOLD_SECONDS
 
+    /**
+     * Skip/seek clamp (mirrors iOS PlayerSeekMath): current + delta
+     * clamped to [0, runtime]; an unknown runtime (<= 0) clamps only at 0.
+     */
+    fun clampedSkipSeconds(currentSeconds: Long, deltaSeconds: Long, runtimeSeconds: Long): Long {
+        val target = currentSeconds + deltaSeconds
+        if (target <= 0L) return 0L
+        return if (runtimeSeconds > 0L) minOf(target, runtimeSeconds) else target
+    }
+
+    /** Same clamp in fractional seconds for the local player seek. */
+    fun clampedSkip(currentSeconds: Double, deltaSeconds: Double, runtimeSeconds: Double): Double {
+        if (!currentSeconds.isFinite()) return 0.0
+        val target = currentSeconds + deltaSeconds
+        if (!runtimeSeconds.isFinite() || runtimeSeconds <= 0.0) return maxOf(target, 0.0)
+        return target.coerceIn(0.0, runtimeSeconds)
+    }
+
     /** Seconds after the end is reached before the holder turns the TV off. */
     const val STANDBY_AUTO_OFF_SECONDS: Long = 60L
 

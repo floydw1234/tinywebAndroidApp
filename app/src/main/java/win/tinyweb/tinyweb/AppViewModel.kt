@@ -165,6 +165,7 @@ data class UiState(
     val couchSeats: List<win.tinyweb.wire.CouchSeatRow> = emptyList(),
     val couchChat: List<win.tinyweb.wire.CouchChatRow> = emptyList(),
     val tvRefusal: String? = null,
+    val tvNotice: String? = null,
     val tvSeated: Boolean = false,
     val tvPlayerItem: win.tinyweb.wire.WatchItem? = null,
     val tvPlayerUrl: String? = null,
@@ -1152,12 +1153,28 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** One-shot player notice (mirrors iOS tvNotice); the player clears it after showing it. */
+    fun showTvNotice(text: String) { _state.update { it.copy(tvNotice = text) } }
+
+    fun clearTvNotice() { _state.update { it.copy(tvNotice = null) } }
+
+    /**
+     * Where the TV should start [item] for the acting member: their
+     * saved resume position when a valid one exists, via the Watch
+     * data layer's helper over the loaded progress rows — no second
+     * resume rule (see WatchMath.resumePositionSeconds).
+     */
+    fun tvStartPositionSeconds(item: win.tinyweb.wire.WatchItem): Long =
+        win.tinyweb.wire.WatchMath.resumePositionSeconds(
+            _state.value.watchProgress[item.itemIdHex.lowercase()], item.runtimeSeconds,
+        )
+
     fun turnOnTv(item: win.tinyweb.wire.WatchItem) {
         val id = identity() ?: return
         viewModelScope.launch {
             val stamp = nextWatchStamp()
             val state = win.tinyweb.wire.TvState(
-                itemId = Hex.decode(item.itemIdHex), status = "playing", positionSeconds = 0, stampedAt = stamp,
+                itemId = Hex.decode(item.itemIdHex), status = "playing", positionSeconds = tvStartPositionSeconds(item), stampedAt = stamp,
                 sessionId = win.tinyweb.wire.Crypto.randomBytes(16), updatedAt = stamp,
             )
             val ok = withContext(Dispatchers.IO) { publishTvEnvelope(id, win.tinyweb.wire.Tv.buildTvStateEnvelope(id, state)) }

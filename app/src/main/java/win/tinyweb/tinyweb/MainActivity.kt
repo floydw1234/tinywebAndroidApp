@@ -69,7 +69,6 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Replay30
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Shuffle
@@ -917,13 +916,8 @@ private fun ShelfList(vm: AppViewModel, s: UiState) {
         }
         s.watchItems.forEach { item ->
             Card(modifier = Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(12.dp)) {
-                    Text(item.title, fontWeight = FontWeight.SemiBold)
-                    Text(
-                        if (item.kind == "episode") "${item.showTitle} · S${item.season} E${item.episode}" else "Movie",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                Box(Modifier.padding(12.dp)) {
+                    WatchPickerRow(s, item, onClick = null, contentColor = MaterialTheme.colorScheme.onSurface)
                 }
             }
         }
@@ -947,14 +941,7 @@ private fun TvCard(vm: AppViewModel, s: UiState) {
                     Text("Pick something from the shelf below to turn it on — you will hold the remote.")
                     if (s.watchItems.isEmpty()) Text("Nothing on the shelf yet — the shelf is filled from the family web page.")
                     s.watchItems.forEach { item ->
-                        Row(
-                            Modifier.fillMaxWidth().clickable { vm.turnOnTv(item) }.padding(vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Icon(Icons.Filled.PlayArrow, contentDescription = null)
-                            Text("Turn on with ${item.title}", fontWeight = FontWeight.SemiBold)
-                        }
+                        WatchPickerRow(s, item, onClick = { vm.turnOnTv(item) }, contentColor = PlayerOnBackground)
                     }
                 } else {
                     val item = s.watchItems.firstOrNull { it.itemIdHex.equals(tv.itemIdHex, ignoreCase = true) }
@@ -1037,134 +1024,6 @@ private fun TvCard(vm: AppViewModel, s: UiState) {
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun TvPlayerScreen(vm: AppViewModel, s: UiState) {
-    val item = s.tvPlayerItem
-    val tv = s.tvState
-    if (item == null || tv == null || !tv.isOn) {
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            BackTitleRow("Living Room") { vm.closeTvPlayer() }
-            Text("The TV is off.")
-        }
-        return
-    }
-    val context = androidx.compose.ui.platform.LocalContext.current
-    val player = remember(item.itemIdHex) { androidx.media3.exoplayer.ExoPlayer.Builder(context).build() }
-    var joined by remember(item.itemIdHex) { mutableStateOf(false) }
-    // Load the stream-token URL; joining syncs to the live position once ready.
-    androidx.compose.runtime.LaunchedEffect(player, s.tvPlayerUrl) {
-        val url = s.tvPlayerUrl ?: return@LaunchedEffect
-        joined = false
-        player.setMediaItem(androidx.media3.common.MediaItem.fromUri(url))
-        player.prepare()
-    }
-    androidx.compose.runtime.DisposableEffect(player) {
-        val listener = object : androidx.media3.common.Player.Listener {
-            override fun onPlaybackStateChanged(state: Int) {
-                if (state == androidx.media3.common.Player.STATE_READY && !joined) {
-                    joined = true
-                    val cur = s.tvState ?: tv
-                    val live = win.tinyweb.wire.TvMath.displayPositionSeconds(cur, item.runtimeSeconds, System.currentTimeMillis() / 1000)
-                    player.seekTo(live * 1000)
-                    player.playWhenReady = cur.status == "playing" &&
-                        !win.tinyweb.wire.TvMath.isStandingBy(cur, item.runtimeSeconds, System.currentTimeMillis() / 1000)
-                }
-                if (state == androidx.media3.common.Player.STATE_ENDED) {
-                    // The player reached the end: stop here and refresh
-                    // the TV state at once so the derived standing-by
-                    // state (and the holder's auto-off timer) engages
-                    // promptly instead of waiting for the next poll.
-                    player.pause()
-                    vm.loadTv()
-                }
-            }
-        }
-        player.addListener(listener)
-        onDispose { player.removeListener(listener); player.release() }
-    }
-    // Follow holder publishes: play/pause, item change (URL swap above) and drift correction past 2 s. The holder is the source and never follows itself.
-    val meHex = s.identity?.memberHex() ?: ""
-    val meDevice = s.identity?.deviceHex() ?: ""
-    val iHoldRemote = win.tinyweb.wire.TvMath.isRemoteHolder(tv, meHex, meDevice)
-    androidx.compose.runtime.LaunchedEffect(player, tv.updatedAt, tv.status, tv.itemIdHex) {
-        if (joined && !iHoldRemote) {
-            val standingByNow = win.tinyweb.wire.TvMath.isStandingBy(tv, item.runtimeSeconds, System.currentTimeMillis() / 1000)
-            if (standingByNow && player.isPlaying) player.pause()
-            else if (tv.status == "paused" && player.isPlaying) player.pause()
-            else if (tv.status == "playing" && !standingByNow && !player.isPlaying) player.play()
-        }
-    }
-    androidx.compose.runtime.LaunchedEffect(player) {
-        while (true) {
-            kotlinx.coroutines.delay(2000)
-            val cur = vm.state.value.tvState ?: continue
-            if (!joined || iHoldRemote) continue
-            if (cur.status == "playing") {
-                val nowSec = System.currentTimeMillis() / 1000
-                // Standing by: stay parked at the end, no resync past it.
-                if (win.tinyweb.wire.TvMath.isStandingBy(cur, item.runtimeSeconds, nowSec)) {
-                    if (player.isPlaying) player.pause()
-                    continue
-                }
-                val live = win.tinyweb.wire.TvMath.livePositionSeconds(cur, nowSec)
-                val local = player.currentPosition / 1000
-                if (win.tinyweb.wire.TvMath.shouldResync(local, live)) player.seekTo(live * 1000)
-            }
-        }
-    }
-    CompositionLocalProvider(LocalContentColor provides PlayerOnBackground) {
-    Column(Modifier.fillMaxSize().background(PlayerBackground).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            IconButton(onClick = { vm.closeTvPlayer() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
-            Text(item.title, style = MaterialTheme.typography.titleLarge)
-        }
-        if (s.tvPlayerUrl == null) {
-            Text("Joining the TV…")
-        } else {
-            androidx.compose.ui.viewinterop.AndroidView(
-                factory = { ctx -> androidx.media3.ui.PlayerView(ctx).apply { this.player = player; useController = false } },
-                update = { view -> view.player = player },
-                modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f),
-            )
-        }
-        val nowSecPlayer = System.currentTimeMillis() / 1000
-        val standingByPlayer = win.tinyweb.wire.TvMath.isStandingBy(tv, item.runtimeSeconds, nowSecPlayer)
-        val liveNow = win.tinyweb.wire.TvMath.displayPositionSeconds(tv, item.runtimeSeconds, nowSecPlayer)
-        if (standingByPlayer) Text("Standing by — ${item.title} finished", fontWeight = FontWeight.SemiBold)
-        Text(
-            if (standingByPlayer) "Finished at ${liveNow / 60}:${(liveNow % 60).toString().padStart(2, '0')}. Couch chat stays open on the TV card until the TV turns off."
-            else if (iHoldRemote) "You hold the remote." else "Following the TV — drift past ${win.tinyweb.wire.TvMath.DRIFT_THRESHOLD_SECONDS}s is corrected.",
-            style = MaterialTheme.typography.bodySmall, color = PlayerOnBackground.copy(alpha = 0.7f),
-        )
-        Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-            LabeledIconButton(
-                if (tv.status == "playing") Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                if (tv.status == "playing") "Pause" else "Play",
-                onClick = { vm.tvPlayPause(player.currentPosition / 1000) },
-                enabled = win.tinyweb.wire.TvMath.canControl(tv, meHex, meDevice),
-            )
-            LabeledIconButton(
-                Icons.Filled.Replay30, "-30s",
-                onClick = { vm.tvSeekTo((player.currentPosition / 1000 - 30).coerceAtLeast(0L)) },
-                enabled = win.tinyweb.wire.TvMath.canControl(tv, meHex, meDevice),
-            )
-            LabeledIconButton(
-                Icons.Filled.Forward30, "+30s",
-                onClick = { vm.tvSeekTo(player.currentPosition / 1000 + 30) },
-                enabled = win.tinyweb.wire.TvMath.canControl(tv, meHex, meDevice),
-            )
-            LabeledIconButton(
-                Icons.Filled.PowerSettingsNew, "Turn off",
-                onClick = { vm.turnOffTv() },
-                enabled = win.tinyweb.wire.TvMath.canControl(tv, meHex, meDevice),
-            )
-        }
-        if (!iHoldRemote) IconPillButton(Icons.Filled.PanTool, "Ask for remote", onClick = { vm.askForRemote() })
-        s.tvRefusal?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-    }
     }
 }
 

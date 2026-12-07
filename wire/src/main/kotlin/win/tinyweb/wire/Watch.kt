@@ -362,6 +362,23 @@ object WatchMath {
         return (positionSeconds.toFloat() / effective.toFloat()).coerceIn(0f, 1f)
     }
 
+    /** Saved positions below this are treated as not started. */
+    const val RESUME_MIN_SECONDS: Long = 10L
+
+    /**
+     * Where the TV should start an item: the saved position when a
+     * valid one exists, else 0. Invalid when there is no row, the row
+     * is marked watched, the position is under [RESUME_MIN_SECONDS],
+     * or the position is at/past the watched threshold ([isWatched])
+     * for the item's runtime.
+     */
+    fun resumePositionSeconds(progress: WatchProgressRow?, runtimeSeconds: Long): Long {
+        if (progress == null || progress.watched) return 0L
+        if (progress.positionSeconds < RESUME_MIN_SECONDS) return 0L
+        if (isWatched(progress.positionSeconds, runtimeSeconds, 0L)) return 0L
+        return progress.positionSeconds
+    }
+
     /** Continue Watching: started (>0), not finished, most recent first. */
     fun continueWatching(items: List<WatchItem>, progressByItem: Map<String, WatchProgressRow>): List<WatchItem> =
         items.filter { item ->
