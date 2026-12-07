@@ -100,6 +100,29 @@ object Digests {
         )
     }
 
+    /** SHA256("TWBACKUPREG\0" || member_pk || backup_pk || u64le(timestamp)). Signed with the MEMBER key. */
+    fun backupRegistrationDigest(memberPubkey: ByteArray, backupPubkey: ByteArray, timestamp: Long): ByteArray {
+        require(memberPubkey.size == 32 && backupPubkey.size == 32)
+        return Crypto.sha256(
+            "TWBACKUPREG\u0000".toByteArray(Charsets.UTF_8),
+            memberPubkey,
+            backupPubkey,
+            u64le(timestamp),
+        )
+    }
+
+    /** SHA256("TWBACKUPBLESS\0" || member_pk || device_pk || SHA256(utf8(device_label)) || u64le(timestamp)). Signed with the BACKUP key. */
+    fun backupBlessingDigest(memberPubkey: ByteArray, devicePubkey: ByteArray, deviceLabel: String, timestamp: Long): ByteArray {
+        require(memberPubkey.size == 32 && devicePubkey.size == 32)
+        return Crypto.sha256(
+            "TWBACKUPBLESS\u0000".toByteArray(Charsets.UTF_8),
+            memberPubkey,
+            devicePubkey,
+            Crypto.sha256(deviceLabel.toByteArray(Charsets.UTF_8)),
+            u64le(timestamp),
+        )
+    }
+
     /** SHA256("TWPRESENCE\0" || nonce || enrollmentId(=codeHash) || parentDevicePubkey) */
     fun presenceDigest(nonce: ByteArray, enrollmentId: ByteArray, parentDevicePubkey: ByteArray): ByteArray {
         require(nonce.size == 32 && enrollmentId.size == 32 && parentDevicePubkey.size == 32)

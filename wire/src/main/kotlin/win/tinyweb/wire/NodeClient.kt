@@ -1265,6 +1265,44 @@ class NodeClient(
         return code to String(bytes, Charsets.UTF_8)
     }
 
+    // ---- Backup keys (BK2): register / status / remove / bless ----
+
+    /** POST /members/backup-key (signed). An undecodable 200 body yields empty status, as iOS. */
+    fun registerBackupKey(identity: Identity, registration: BackupKeyRegistration): BackupKeyStatus {
+        val body = BackupKeys.registrationBody(registration)
+        val (code, bytes) = openConnection(
+            "POST", "/members/backup-key", "", identity,
+            body.toByteArray(Charsets.UTF_8), "application/json",
+        )
+        if (!(code == 200)) throw httpFailure("backup key register", bytes, code)
+        return BackupKeys.decodeStatus(String(bytes, Charsets.UTF_8))
+    }
+
+    /** GET /members/backup-key?member= (signed). Callers map 404 to none, as iOS does. */
+    fun getBackupKey(identity: Identity, memberHex: String): BackupKeyStatus {
+        val q = "member=${URLEncoder.encode(memberHex.trim().lowercase(), "UTF-8")}"
+        val (code, bytes) = openConnection("GET", "/members/backup-key", q, identity, null, null)
+        if (!(code == 200)) throw httpFailure("backup key get", bytes, code)
+        return BackupKeys.decodeStatus(String(bytes, Charsets.UTF_8))
+    }
+
+    /** DELETE /members/backup-key (signed, NO body, no query): clears the caller's own key. */
+    fun deleteBackupKey(identity: Identity) {
+        val (code, bytes) = openConnection("DELETE", "/members/backup-key", "", identity, null, null)
+        if (!(code == 200)) throw httpFailure("backup key delete", bytes, code)
+    }
+
+    /** POST /enroll/backup-approve (UNSIGNED: the backup signature is the authorization). */
+    fun backupApprove(blessing: BackupBlessing): BackupApproveResult {
+        val body = BackupKeys.blessingBody(blessing)
+        val (code, bytes) = openConnection(
+            "POST", "/enroll/backup-approve", "", null,
+            body.toByteArray(Charsets.UTF_8), "application/json",
+        )
+        if (!(code == 200)) throw httpFailure("backup approve", bytes, code)
+        return BackupKeys.decodeApproveResult(String(bytes, Charsets.UTF_8))
+    }
+
     fun recentMessages(identity: Identity, userHex: String, limit: Int = 50): List<TinyMessage> {
         val q = "user=$userHex&limit=$limit"
         val (code, bytes) = openConnection("GET", "/messages/recent", q, identity, null, null)
