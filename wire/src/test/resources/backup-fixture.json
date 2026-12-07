@@ -1,0 +1,17 @@
+{
+  "backup_pubkey": "4fd099ccd47d7893dfe9ec24414ecb0d9b5420232aad30d91c465be33cbe65c4",
+  "cipher": {
+    "algorithm": "ChaCha20-Poly1305",
+    "ciphertext": "c14037e9b35d5233dade1359fc54fd56237537263156a297594ef581e8e3175dc7c420d6f4c4208142f90965a40847364f0e096404baf8a691609ccce23a641d86eb0e5253285a2ae9a7e90eeb6b9a50c33b32ace1fee3592027dcf1e1c6f97cbb53fdc620b6ac9a160f098fb253489415dc1824ce3c13a95b56fc3ab1a685b069bbc568c849fc87fc53580f6b3f87a5f5a850b6d5fc96dc1837d10ef18107686fffb29db38d69f48274ec6a2a2c4d18b768a2",
+    "nonce": "0c0d0e0f1011121314151617"
+  },
+  "created_at": 1764800000,
+  "kdf": {
+    "algorithm": "PBKDF2-HMAC-SHA256",
+    "iterations": 210000,
+    "salt": "00112233445566778899aabbccddeeff"
+  },
+  "kind": "tinyweb-backup",
+  "member_pubkey": "03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8",
+  "version": 1
+}

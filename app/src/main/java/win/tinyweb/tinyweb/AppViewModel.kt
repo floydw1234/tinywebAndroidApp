@@ -43,6 +43,12 @@ import win.tinyweb.wire.NodePhotoPost
 import win.tinyweb.wire.NodeWallPhoto
 import win.tinyweb.wire.PhotoWallSeen
 import win.tinyweb.wire.Photos
+import win.tinyweb.wire.BackupBlessing
+import win.tinyweb.wire.BackupFileError
+import win.tinyweb.wire.BackupKeyError
+import win.tinyweb.wire.BackupKeyRegistration
+import win.tinyweb.wire.BackupKeyStatus
+import win.tinyweb.wire.TinyWebBackupFile
 import win.tinyweb.wire.PayloadV2
 import win.tinyweb.wire.Records
 import win.tinyweb.wire.ShareRecipientSet
@@ -246,6 +252,15 @@ data class UiState(
     val photoImages: Map<String, android.graphics.Bitmap> = emptyMap(),
     val wallPhotoFailedIds: Set<String> = emptySet(),
     val photoDetailBlobId: String = "",
+    // Backup key (Utility Room, BK2): registered state, plain-words error, busy flag.
+    val backupKeyStatus: BackupKeyStatus? = null,
+    val backupKeyError: String? = null,
+    val isBackupKeyBusy: Boolean = false,
+    // The newly made backup file (JSON text) that still has to be saved; registration alone is not success.
+    val pendingBackupFileData: String? = null,
+    // Recovery with a backup (not-enrolled side): plain-words error + busy flag.
+    val backupRecoveryError: String? = null,
+    val isRecoveringWithBackup: Boolean = false,
 ) {
     val identity: Identity? get() = families.getOrNull(activeFamily)?.identity
 }
@@ -350,6 +365,50 @@ fun photoAuthorLabel(pubkeyHex: String, myMemberHex: String?, members: List<Node
 
 /** Comment-count wording for the slideshow detail ("1 comment" / "N comments"). */
 fun photoCommentCountLabel(count: Int): String = if (count == 1) "1 comment" else "$count comments"
+
+/** True when a newly registered backup key's file still has to be saved (iOS `backupFileSavePending`). */
+fun backupFileSavePending(pendingBackupFileData: String?): Boolean = pendingBackupFileData != null
+
+/** Plain words for backup failures, mirroring iOS `AppModel.backupPlainMessage`. */
+fun backupPlainMessage(error: Throwable): String = when (error) {
+    is BackupFileError.EmptyPassphrase -> "Enter the passphrase for your backup file."
+    is BackupFileError.DecryptionFailed -> "That passphrase doesn't open this backup file. Check it and try again."
+    is BackupFileError.MalformedFile, is BackupFileError.UnsupportedKind,
+    is BackupFileError.UnsupportedVersion, is BackupFileError.UnsupportedKDF,
+    is BackupFileError.UnsupportedCipher, is BackupFileError.KeyMismatch,
+    is BackupFileError.InvalidSeed ->
+        "That isn't a tinyweb backup file. Pick the backup file you saved and try again."
+    is BackupKeyError.BackupKeyEqualsMemberKey -> "That backup key is the same as your member key. Try again."
+    else -> HumanError.forThrowable(error)
+}
+
+/** Create-flow guard, in plain words; null when the create may proceed. */
+fun backupCreateGuardError(passphrase: String, connected: Boolean): String? = when {
+    passphrase.isEmpty() -> "Choose a passphrase for your backup file."
+    !connected -> "Not connected to the family box."
+    else -> null
+}
+
+/** Recovery guards, in plain words (iOS order: name first, then passphrase); null when recovery may proceed. */
+fun backupRecoveryGuardError(displayName: String, passphrase: String): String? = when {
+    displayName.trim().isEmpty() -> "Enter your name."
+    passphrase.isEmpty() -> "Enter the passphrase for your backup file."
+    else -> null
+}
+
+/** Short pubkey for display: first/last 12 hex digits with an ellipsis (iOS `TinyWebHex.short`). */
+fun backupShortPubkey(hex: String): String =
+    if (hex.length > 24) "${hex.take(12)}…${hex.takeLast(12)}" else hex
+
+/** Pending-save transition: the file is held pending, never yet shown as success. */
+fun UiState.withPendingBackupFile(data: String): UiState =
+    copy(pendingBackupFileData = data, backupKeyError = null)
+
+/** After "I've saved it": pending clears (the caller then reloads the registered state). */
+fun UiState.afterConfirmBackupFileSaved(): UiState = copy(pendingBackupFileData = null)
+
+/** After "Save later": pending clears without claiming success (the caller then reloads the state). */
+fun UiState.afterDismissPendingBackupFile(): UiState = copy(pendingBackupFileData = null)
 
 /** Plain-words role for the people list. */
 fun familyRoleDisplayName(role: String): String = when (role) {
@@ -4061,6 +4120,155 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    // ---- Backup key (Utility Room only, BK2) + recovery ----
+
+    /** Loads the box's registered backup-key state; failures keep last-good and land in `backupKeyError`. */
+    fun loadBackupKeyStatus() {
+        val id = identity() ?: return
+        if (!id.enrolled) return
+        val familyIndex = _state.value.activeFamily
+        viewModelScope.launch { loadBackupKeyStatusInternal(id, familyIndex) }
+    }
+
+    private suspend fun loadBackupKeyStatusInternal(id: Identity, familyIndex: Int) {
+        _state.update { it.copy(isBackupKeyBusy = true) }
+        try {
+            val status = withContext(Dispatchers.IO) {
+                try {
+                    client().getBackupKey(id, id.memberHex())
+                } catch (e: NodeHttpException) {
+                    if (e.statusCode == 404) BackupKeyStatus() else throw e
+                }
+            }
+            if (_state.value.activeFamily != familyIndex) return
+            _state.update { it.copy(backupKeyStatus = status, backupKeyError = null) }
+        } catch (e: Exception) {
+            android.util.Log.w("TinyWeb", "backup key status failed: ${HumanError.detail(e)}")
+            if (_state.value.activeFamily != familyIndex) return
+            _state.update { it.copy(backupKeyError = HumanError.forThrowable(e)) }
+        } finally {
+            _state.update { it.copy(isBackupKeyBusy = false) }
+        }
+    }
+
+    /**
+     * Creates (or replaces) the backup key: fresh keypair, register it,
+     * then build the encrypted file and hold it PENDING. Registration
+     * alone is never shown as success — the save step comes first.
+     */
+    fun createBackupKey(passphrase: String) {
+        val id = identity()
+        val guard = backupCreateGuardError(passphrase, id != null && id.enrolled)
+        if (guard != null) { _state.update { it.copy(backupKeyError = guard) }; return }
+        if (_state.value.isBackupKeyBusy) return
+        val familyIndex = _state.value.activeFamily
+        viewModelScope.launch {
+            _state.update { it.copy(isBackupKeyBusy = true) }
+            try {
+                val now = System.currentTimeMillis() / 1000
+                val data = withContext(Dispatchers.IO) {
+                    var backup = Crypto.generateEd25519Keypair()
+                    while (backup.first.contentEquals(id!!.memberPubkey)) backup = Crypto.generateEd25519Keypair()
+                    val registration = BackupKeyRegistration.make(id, backup.first, now)
+                    client().registerBackupKey(id, registration)
+                    TinyWebBackupFile.make(id, backup.first, backup.second, passphrase, now).encoded()
+                }
+                if (_state.value.activeFamily != familyIndex) return@launch
+                _state.update { it.withPendingBackupFile(data) }
+            } catch (e: Exception) {
+                android.util.Log.w("TinyWeb", "backup key create failed: ${HumanError.detail(e)}")
+                if (_state.value.activeFamily != familyIndex) return@launch
+                _state.update { it.copy(backupKeyError = backupPlainMessage(e)) }
+            } finally {
+                _state.update { it.copy(isBackupKeyBusy = false) }
+            }
+        }
+    }
+
+    /** The member confirms the backup file is saved: only now is the new key treated as done. Reloads state. */
+    fun confirmBackupFileSaved() {
+        _state.update { it.afterConfirmBackupFileSaved() }
+        loadBackupKeyStatus()
+    }
+
+    /** Drops the pending-save prompt without claiming success; registration stands, state is reloaded. */
+    fun dismissPendingBackupFile() {
+        _state.update { it.afterDismissPendingBackupFile() }
+        loadBackupKeyStatus()
+    }
+
+    /** Removes the registered backup key (DELETE, no body). Saved backup files stop working. */
+    fun removeBackupKey() {
+        val id = identity()
+        if (id == null || !id.enrolled) {
+            _state.update { it.copy(backupKeyError = "Not connected to the family box.") }
+            return
+        }
+        if (_state.value.isBackupKeyBusy) return
+        val familyIndex = _state.value.activeFamily
+        viewModelScope.launch {
+            _state.update { it.copy(isBackupKeyBusy = true) }
+            try {
+                withContext(Dispatchers.IO) { client().deleteBackupKey(id) }
+                if (_state.value.activeFamily != familyIndex) return@launch
+                _state.update { it.copy(pendingBackupFileData = null, backupKeyError = null) }
+            } catch (e: Exception) {
+                android.util.Log.w("TinyWeb", "backup key remove failed: ${HumanError.detail(e)}")
+                if (_state.value.activeFamily != familyIndex) return@launch
+                _state.update { it.copy(backupKeyError = backupPlainMessage(e), isBackupKeyBusy = false) }
+                return@launch
+            } finally {
+                _state.update { it.copy(isBackupKeyBusy = false) }
+            }
+            loadBackupKeyStatusInternal(id, familyIndex)
+        }
+    }
+
+    /**
+     * Recovers this member on a new phone, step for step as iOS: decrypt
+     * the file, fresh device keypair (label "android"), backup-signed
+     * blessing POSTed unsigned to the current node URL, and ONLY on box
+     * acceptance persist the restored family and land on the House.
+     * Nothing is written to FamilyStore before acceptance.
+     */
+    fun recoverWithBackup(fileBytes: ByteArray, passphrase: String, displayName: String) {
+        val guard = backupRecoveryGuardError(displayName, passphrase)
+        if (guard != null) { _state.update { it.copy(backupRecoveryError = guard) }; return }
+        if (_state.value.isRecoveringWithBackup) return
+        val name = displayName.trim()
+        val nodeUrl = _state.value.nodeUrl
+        viewModelScope.launch {
+            _state.update { it.copy(isRecoveringWithBackup = true, backupRecoveryError = null) }
+            try {
+                val fam = withContext(Dispatchers.IO) {
+                    val keys = TinyWebBackupFile.decoded(fileBytes).decrypt(passphrase)
+                    val (devicePub, deviceSec) = Crypto.generateEd25519Keypair()
+                    val now = System.currentTimeMillis() / 1000
+                    val blessing = BackupBlessing.make(keys.memberPubkey, devicePub, "android", now, keys.backupSeed)
+                    NodeClient(nodeUrl, BuildConfig.TW_DEV_KEY).backupApprove(blessing)
+                    // Positional Identity(member, memberSeed, device, deviceSeed, name, label, enrolled, nodeUrl).
+                    val restored = Identity(keys.memberPubkey, keys.memberSeed, devicePub, deviceSec, name, "android", true, nodeUrl)
+                    Family(restored, null)
+                }
+                val fams = _state.value.families + fam
+                _state.update {
+                    it.copy(
+                        families = fams, activeFamily = fams.lastIndex, screen = Screen.HOUSE,
+                        backupRecoveryError = null, pairingCode = null, enrollmentStatus = null,
+                    )
+                }
+                groupSessions = GroupSessions(fam.identity); persist()
+                PushRegistrar.registerCurrentToken(getApplication())
+                try { loadHouseInternal() } catch (e: Exception) { /* house reload is best-effort after enrollment */ }
+            } catch (e: Exception) {
+                android.util.Log.w("TinyWeb", "backup recovery failed: ${HumanError.detail(e)}")
+                _state.update { it.copy(backupRecoveryError = backupPlainMessage(e)) }
+            } finally {
+                _state.update { it.copy(isRecoveringWithBackup = false) }
+            }
+        }
+    }
+
     fun switchFamily(index: Int) {
         if (index == _state.value.activeFamily) return
         teardownGroupCallLocal(); groupRosters.clear(); groupCallNotesSeen.clear(); groupPairIds.clear()
@@ -4070,7 +4278,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         callMachine?.endCall(); callMachine = null; callSince = 0L; closeCallEngine()
         val missed = fams.getOrNull(index)?.missedCalls?.toMap() ?: emptyMap()
         _state.update { it.copy(call = CallSnapshot(), missedCalls = missed, callError = null) }
-        _state.update { it.copy(activeFamily = index, screen = if (id?.enrolled == true) Screen.HOUSE else Screen.PENDING, members = emptyList(), groups = emptyList(), bulletin = null, chatLines = emptyList(), replyTo = null, locations = emptyList(), placeNames = emptyMap(), locationMessage = null, rsvpsByEvent = emptyMap(), rsvpErrorsByEvent = emptyMap(), rsvpPostingEventIds = emptySet(), chores = emptyList(), choresError = null, choreNotice = null, chorePostingIds = emptySet(), familyRoles = emptyList(), houseLoadBanner = null, wallPosts = emptyList(), wallPhotos = emptyList(), unseenPhotoCount = 0, photoWallError = null, wallPhotoPostError = null, isPostingWallPhoto = false, feedComments = emptyMap(), feedCommentErrors = emptyMap(), photoImages = emptyMap(), wallPhotoFailedIds = emptySet(), photoDetailBlobId = "", pairingCode = fams.getOrNull(index)?.pairingCode, parentInviteId = fams.getOrNull(index)?.parentInviteId, parentInviteCreatedAt = fams.getOrNull(index)?.parentInviteCreatedAt ?: 0L, expectedJoinerName = null, nearbyJoiners = emptyList()) }
+        _state.update { it.copy(activeFamily = index, screen = if (id?.enrolled == true) Screen.HOUSE else Screen.PENDING, members = emptyList(), groups = emptyList(), bulletin = null, chatLines = emptyList(), replyTo = null, locations = emptyList(), placeNames = emptyMap(), locationMessage = null, rsvpsByEvent = emptyMap(), rsvpErrorsByEvent = emptyMap(), rsvpPostingEventIds = emptySet(), chores = emptyList(), choresError = null, choreNotice = null, chorePostingIds = emptySet(), familyRoles = emptyList(), houseLoadBanner = null, wallPosts = emptyList(), wallPhotos = emptyList(), unseenPhotoCount = 0, photoWallError = null, wallPhotoPostError = null, isPostingWallPhoto = false, feedComments = emptyMap(), feedCommentErrors = emptyMap(), photoImages = emptyMap(), wallPhotoFailedIds = emptySet(), photoDetailBlobId = "", pairingCode = fams.getOrNull(index)?.pairingCode, parentInviteId = fams.getOrNull(index)?.parentInviteId, parentInviteCreatedAt = fams.getOrNull(index)?.parentInviteCreatedAt ?: 0L, expectedJoinerName = null, nearbyJoiners = emptyList(), backupKeyStatus = null, backupKeyError = null, isBackupKeyBusy = false, pendingBackupFileData = null, backupRecoveryError = null, isRecoveringWithBackup = false) }
         persist(); syncLocationRuntime(); if (id?.enrolled == true) loadHouse() else if (fams.getOrNull(index)?.pairingCode != null) startPolling()
     }
 

@@ -310,6 +310,28 @@ object Crypto {
         return out.copyOfRange(0, len)
     }
 
+    /** IETF ChaCha20-Poly1305 encrypt (12-byte nonce, no AAD); output is ciphertext || 16-byte tag. */
+    fun chacha20Poly1305Encrypt(key: ByteArray, nonce: ByteArray, plaintext: ByteArray): ByteArray {
+        require(key.size == 32 && nonce.size == 12)
+        val cipher = ChaCha20Poly1305()
+        cipher.init(true, AEADParameters(KeyParameter(key), 128, nonce, ByteArray(0)))
+        val out = ByteArray(cipher.getOutputSize(plaintext.size))
+        var len = cipher.processBytes(plaintext, 0, plaintext.size, out, 0)
+        len += cipher.doFinal(out, len)
+        return out.copyOfRange(0, len)
+    }
+
+    /** IETF ChaCha20-Poly1305 decrypt (12-byte nonce, no AAD); input is ciphertext || 16-byte tag. Throws on tag mismatch. */
+    fun chacha20Poly1305Decrypt(key: ByteArray, nonce: ByteArray, ciphertext: ByteArray): ByteArray {
+        require(key.size == 32 && nonce.size == 12)
+        val cipher = ChaCha20Poly1305()
+        cipher.init(false, AEADParameters(KeyParameter(key), 128, nonce, ByteArray(0)))
+        val out = ByteArray(cipher.getOutputSize(ciphertext.size))
+        var len = cipher.processBytes(ciphertext, 0, ciphertext.size, out, 0)
+        len += cipher.doFinal(out, len)
+        return out.copyOfRange(0, len)
+    }
+
     fun xchachaDecrypt(key: ByteArray, nonce: ByteArray, aad: ByteArray, ciphertext: ByteArray): ByteArray {
         require(key.size == 32 && nonce.size == 24)
         val subkey = hchacha20(key, nonce.copyOfRange(0, 16))
