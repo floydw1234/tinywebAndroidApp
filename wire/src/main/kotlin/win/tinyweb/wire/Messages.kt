@@ -403,9 +403,11 @@ object ContentTypes {
     const val GROUP_CALL_NOTE = 173
     const val GAME_RECORD = 174
     const val GAME_CHAT = 175
+    const val PHOTO_COMMENT = 176
     const val EVENT_RSVP = 180
     const val CHORE_DEFINITION = 181
     const val CHORE_UPDATE = 182
+    const val PHOTO_POST = 184
 }
 
 /** MessageReaction (content.proto fields 1-8), signed-not-encrypted record. */

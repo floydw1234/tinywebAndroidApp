@@ -1126,6 +1126,31 @@ class NodeClient(
     fun submitChoreUpdate(identity: Identity, envelope: Envelope): String =
         submitContent(identity, envelope)
 
+    // ---- Photo wall (types 184 + 165 + 176) ----
+
+    /** GET /photo-posts (signed, enrolled). The photo wall feed, newest first; legacy photos have a null post_id. */
+    fun photoPosts(identity: Identity): List<NodePhotoPost> {
+        val (code, bytes) = openConnection("GET", "/photo-posts", "", identity, null, null)
+        if (!(code == 200)) throw httpFailure("photo posts", bytes, code)
+        return Photos.parsePhotoPosts(String(bytes, Charsets.UTF_8))
+    }
+
+    /** GET /photo-comments?photo=<hex>&since=<u64> (signed). One photo's comments, posting order. */
+    fun photoComments(identity: Identity, photoHex: String, since: Long = 0L): List<NodePhotoComment> {
+        val q = "photo=${URLEncoder.encode(photoHex.trim().lowercase(), "UTF-8")}&since=$since"
+        val (code, bytes) = openConnection("GET", "/photo-comments", q, identity, null, null)
+        if (!(code == 200)) throw httpFailure("photo comments", bytes, code)
+        return Photos.parsePhotoComments(String(bytes, Charsets.UTF_8))
+    }
+
+    /** POST /content/submit — the photo-post envelope path (content type 184). */
+    fun submitPhotoPost(identity: Identity, envelope: Envelope): String =
+        submitContent(identity, envelope)
+
+    /** POST /content/submit — the photo-comment envelope path (content type 176). */
+    fun submitPhotoComment(identity: Identity, envelope: Envelope): String =
+        submitContent(identity, envelope)
+
     /** GET /family/roles (signed). Every member with their role; parents are founders and super users. */
     fun familyRoles(identity: Identity): List<NodeFamilyRole> {
         val (code, bytes) = openConnection("GET", "/family/roles", "", identity, null, null)

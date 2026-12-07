@@ -297,6 +297,42 @@ object Digests {
         u64le(c.createdAt), lp(c.text),
     )
 
+    /** TWPOSTID: first 16 bytes of SHA256("TWPOSTID\0" || blobId raw32). The box derives post_id this way and rejects a mismatch. */
+    fun derivedPhotoPostId(blobId: ByteArray): ByteArray {
+        require(blobId.size == 32)
+        return Crypto.sha256("TWPOSTID\u0000".toByteArray(Charsets.UTF_8), blobId).copyOfRange(0, 16)
+    }
+
+    /** TWPOST: SHA256("TWPOST\0" || blobId raw32 || postId raw16 || posterMember raw32 || posterDevice raw32 || createdAt u64le || lp(caption)). Signature excluded; signed with the poster DEVICE key. */
+    fun photoPostDigest(
+        blobId: ByteArray, postId: ByteArray,
+        posterMemberPubkey: ByteArray, posterDevicePubkey: ByteArray,
+        createdAt: Long, caption: String,
+    ): ByteArray {
+        require(blobId.size == 32 && postId.size == 16)
+        require(posterMemberPubkey.size == 32 && posterDevicePubkey.size == 32)
+        return Crypto.sha256(
+            "TWPOST\u0000".toByteArray(Charsets.UTF_8),
+            blobId, postId, posterMemberPubkey, posterDevicePubkey,
+            u64le(createdAt), lp(caption),
+        )
+    }
+
+    /** TWPHOTO: SHA256("TWPHOTO\0" || photo raw32 || commentId raw16 || actorMember raw32 || actorDevice raw32 || createdAt u64le || lp(text)). Signature excluded; signed with the actor DEVICE key. */
+    fun photoCommentDigest(
+        photoBlobId: ByteArray, commentId: ByteArray,
+        actorMemberPubkey: ByteArray, actorDevicePubkey: ByteArray,
+        createdAt: Long, text: String,
+    ): ByteArray {
+        require(photoBlobId.size == 32 && commentId.size == 16)
+        require(actorMemberPubkey.size == 32 && actorDevicePubkey.size == 32)
+        return Crypto.sha256(
+            "TWPHOTO\u0000".toByteArray(Charsets.UTF_8),
+            photoBlobId, commentId, actorMemberPubkey, actorDevicePubkey,
+            u64le(createdAt), lp(text),
+        )
+    }
+
     /** TWEVENT: SHA256("TWEVENT\0" || eventId || lp(title) || lp(notes) || lp(location) || start i64le || end i64le || lp(tz) || allDay byte || lp(rrule) || createdBy || actorMember || actorDevice || created u64le || updated u64le || deleted byte). */
     fun calendarEventDigest(e: CalendarEvent): ByteArray = Crypto.sha256(
         "TWEVENT\u0000".toByteArray(Charsets.UTF_8),
