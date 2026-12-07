@@ -35,6 +35,7 @@ import win.tinyweb.wire.MonitoringLogic
 import win.tinyweb.wire.MonitoringRecord
 import win.tinyweb.wire.NodeGroup
 import win.tinyweb.wire.NodeHttpException
+import win.tinyweb.wire.RefreshRetry
 import win.tinyweb.wire.NodeUser
 import win.tinyweb.wire.VisibilityLevel
 import win.tinyweb.wire.NodePhotoComment
@@ -147,6 +148,8 @@ data class UiState(
     val familyRoles: List<NodeFamilyRole> = emptyList(),
     val enabledApps: List<String>? = null, val configWarning: Boolean = false,
     val configRefusal: String? = null,
+    // Per-step house-load failures in iOS banner wording; null when the last load fully succeeded.
+    val houseLoadBanner: String? = null,
     // K3: first-run entry + Bluetooth presence.
     val entryRoute: EntryRoute? = null, val scanMessage: String? = null,
     val setupFresh: Boolean? = null, val scannedJoinInvite: String? = null,
@@ -928,8 +931,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun loadLocations() = run { loadLocationsInternal() }
 
     private suspend fun loadLocationsInternal() {
+        try { loadLocationsThrowing() } catch (e: Exception) { /* best-effort outside the house load */ }
+    }
+
+    /** Locations fetch that throws on failure, for the house load's Locations step. */
+    private suspend fun loadLocationsThrowing() {
         val id = identity() ?: return; if (!id.enrolled) return
-        val rows = try { client().locations(id) } catch (e: Exception) { return }
+        val rows = client().locations(id)
         _state.update { it.copy(locations = rows) }
         // Reverse-geocode on this phone, lazily, for rows we have not named yet.
         val missing = rows.filter { !_state.value.placeNames.containsKey(it.memberHex.lowercase()) }
@@ -948,42 +956,132 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun loadHouse() = run { loadHouseInternal() }
 
+    /** Injectable backoff seam for house-step retries; tests replace it so they never sleep. */
+    internal var houseStepSleep: suspend (Long) -> Unit = { kotlinx.coroutines.delay(it) }
+
+    /** One named house-load step plus its idempotent (read-only GET) tag, kept for the post-pass re-run. */
+    private class HouseStep(val name: String, val idempotent: Boolean, val run: suspend () -> Unit)
+
+    /** Runs one house step with retry (see [RefreshRetry]); records the final failure in [failures]. */
+    private suspend fun runHouseStep(step: HouseStep, failures: LinkedHashMap<String, Throwable>) {
+        for (attempt in 0..RefreshRetry.BACKOFF_MS.size) {
+            try {
+                step.run()
+                failures.remove(step.name)
+                return
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (attempt == RefreshRetry.BACKOFF_MS.size ||
+                    !RefreshRetry.isRefreshRetryable(e, step.idempotent)
+                ) {
+                    failures[step.name] = e
+                    return
+                }
+                houseStepSleep(RefreshRetry.BACKOFF_MS[attempt])
+            }
+        }
+    }
+
+    /** One single attempt of a step, with no retry: the post-pass re-run. */
+    private suspend fun runHouseStepOnce(step: HouseStep, failures: LinkedHashMap<String, Throwable>) {
+        try {
+            step.run()
+            failures.remove(step.name)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            failures[step.name] = e
+        }
+    }
+
     private suspend fun loadHouseInternal() {
         val id = identity() ?: return; if (!id.enrolled) return
+        val familyIndex = _state.value.activeFamily
+        // Family-switch guard (as in loadChoresInternal): a step finishing
+        // after a switch must not write the old family's stale state.
+        fun current() = _state.value.activeFamily == familyIndex
         if (groupSessions == null) groupSessions = GroupSessions(id)
-        val c = client(); val users = c.users(id)
-        val groups = try { c.groups(id) } catch (e: Exception) { emptyList() }
-        val cfg = c.householdConfig(id)
-        val fam = family()!!
+        val c = client()
+        val fam = family() ?: return
         if (!fam.lastEntered.containsKey("__init__")) fam.lastEntered["__init__"] = System.currentTimeMillis() / 1000
-        // Bulletin: all-member group; create it if missing.
-        var bulletin = groups.firstOrNull { g -> g.membersHex.map { it.lowercase() }.sorted() == users.map { it.pubkeyHex.lowercase() }.sorted() && users.size > 1 }
-        if (bulletin == null && users.size > 1) {
-            try { bulletin = c.createGroup(id, "Living Room", users.map { it.pubkeyHex }) } catch (e: Exception) { /* surfaced via empty bulletin */ }
+        var users: List<NodeUser>? = null
+        var groups: List<NodeGroup>? = null
+        var bulletin: NodeGroup? = null
+        // Every step is a read-only GET except Bulletin, whose missing-bulletin
+        // path creates the group (a write), so Bulletin alone is not idempotent.
+        val steps = listOf(
+            HouseStep("Members", idempotent = true) {
+                val fetched = c.users(id)
+                users = fetched
+                if (current()) _state.update { it.copy(members = fetched) }
+            },
+            HouseStep("Groups", idempotent = true) {
+                val fetched = c.groups(id)
+                groups = fetched
+                if (current()) _state.update { it.copy(groups = fetched) }
+            },
+            HouseStep("Household config", idempotent = true) {
+                // householdConfig returns null on a non-200 reply (its contract);
+                // transport/pin failures still throw and are recorded here.
+                val cfg = c.householdConfig(id)
+                if (current()) _state.update { it.copy(enabledApps = cfg, configWarning = cfg == null) }
+            },
+            HouseStep("Bulletin", idempotent = false) {
+                val effUsers = users ?: _state.value.members
+                val effGroups = groups ?: _state.value.groups
+                if (effUsers.isNotEmpty()) {
+                    var b = effGroups.firstOrNull { g -> g.membersHex.map { it.lowercase() }.sorted() == effUsers.map { it.pubkeyHex.lowercase() }.sorted() && effUsers.size > 1 }
+                    if (b == null && effUsers.size > 1 && current()) {
+                        b = c.createGroup(id, "Living Room", effUsers.map { it.pubkeyHex })
+                    }
+                    bulletin = b
+                    val allGroups = if (b != null && effGroups.none { it.groupIdHex == b.groupIdHex }) effGroups + b else effGroups
+                    if (current()) _state.update { it.copy(groups = allGroups, bulletin = b) }
+                }
+            },
+            HouseStep("Badges", idempotent = true) {
+                val effUsers = users ?: _state.value.members
+                val b = bulletin ?: _state.value.bulletin
+                val recent = c.recentMessages(id, id.memberHex(), 100)
+                val computed = mutableMapOf<String, Int>()
+                for (u in effUsers) {
+                    if (u.pubkeyHex.equals(id.memberHex(), true)) continue
+                    val since = fam.lastEntered[u.pubkeyHex.lowercase()] ?: fam.lastEntered["__init__"] ?: 0L
+                    computed[u.pubkeyHex.lowercase()] = recent.count { it.sessionId.isEmpty() && it.header.timestamp > since && (it.header.senderPubkey.contentEquals(Hex.decode(u.pubkeyHex))) }
+                }
+                if (b != null) {
+                    val since = fam.lastEntered[b.groupIdHex.lowercase()] ?: fam.lastEntered["__init__"] ?: 0L
+                    computed[b.groupIdHex.lowercase()] = recent.count { it.sessionId.isNotEmpty() && Hex.encode(it.header.groupId).equals(b.groupIdHex, true) && it.header.timestamp > since && !it.header.senderPubkey.contentEquals(id.memberPubkey) }
+                }
+                if (current()) _state.update { it.copy(badges = computed) }
+            },
+            HouseStep("Chores", idempotent = true) { loadChoresThrowing(id, familyIndex) },
+            HouseStep("Locations", idempotent = true) { loadLocationsThrowing() },
+            HouseStep("Missed-call notes", idempotent = true) { refreshMissedNotesThrowing(id) },
+            // Games can post a finish for an open game, so it keeps the non-idempotent tag.
+            HouseStep("Games", idempotent = false) { refreshGamesInternal() },
+        )
+        val failures = linkedMapOf<String, Throwable>()
+        for (step in steps) {
+            if (!current()) return
+            runHouseStep(step, failures)
+            if (step.name == "Badges" && current()) {
+                persist()
+                startCallPolling()
+            }
         }
-        val allGroups = if (bulletin != null && groups.none { it.groupIdHex == bulletin.groupIdHex }) groups + bulletin else groups
-        // Badges: items newer than last-entered per door/thread.
-        val badges = mutableMapOf<String, Int>()
-        try {
-            val recent = c.recentMessages(id, id.memberHex(), 100)
-            for (u in users) {
-                if (u.pubkeyHex.equals(id.memberHex(), true)) continue
-                val since = fam.lastEntered[u.pubkeyHex.lowercase()] ?: fam.lastEntered["__init__"] ?: 0L
-                badges[u.pubkeyHex.lowercase()] = recent.count { it.sessionId.isEmpty() && it.header.timestamp > since && (it.header.senderPubkey.contentEquals(Hex.decode(u.pubkeyHex))) }
-            }
-            val b = bulletin
-            if (b != null) {
-                val since = fam.lastEntered[b.groupIdHex.lowercase()] ?: fam.lastEntered["__init__"] ?: 0L
-                badges[b.groupIdHex.lowercase()] = recent.count { it.sessionId.isNotEmpty() && Hex.encode(it.header.groupId).equals(b.groupIdHex, true) && it.header.timestamp > since && !it.header.senderPubkey.contentEquals(id.memberPubkey) }
-            }
-        } catch (e: Exception) { /* badges are best-effort */ }
-        _state.update { it.copy(members = users, groups = allGroups, bulletin = bulletin, badges = badges, enabledApps = cfg, configWarning = cfg == null) }
-        persist()
-        startCallPolling()
-        loadChoresInternal(id)
-        loadLocationsInternal()
-        refreshMissedNotes()
-        try { refreshGamesInternal() } catch (e: Exception) { /* the table is best-effort on house load */ }
+        if (!current()) return
+        // Post-pass: one more single attempt for each idempotent step that
+        // still failed, in the same relative order the steps ran.
+        for (step in steps) {
+            if (!current()) return
+            if (step.idempotent && failures.containsKey(step.name)) runHouseStepOnce(step, failures)
+        }
+        if (!current()) return
+        _state.update {
+            it.copy(houseLoadBanner = RefreshRetry.bannerText(failures.entries.map { e -> e.key to e.value }))
+        }
     }
 
     fun enterBedroom(member: NodeUser) {
@@ -1902,11 +2000,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun refreshMissedNotes() {
         val id = identity() ?: return
         viewModelScope.launch {
-            try {
-                val notes = withContext(Dispatchers.IO) { client().missedNotes(id) }
-                _state.update { it.copy(missedNotes = notes) }
-            } catch (e: Exception) { /* best-effort, like badges */ }
+            try { refreshMissedNotesThrowing(id) } catch (e: Exception) { /* best-effort, like badges */ }
         }
+    }
+
+    /** Missed-notes fetch that throws on failure, for the house load's Missed-call notes step. */
+    private suspend fun refreshMissedNotesThrowing(id: Identity) {
+        val notes = withContext(Dispatchers.IO) { client().missedNotes(id) }
+        _state.update { it.copy(missedNotes = notes) }
     }
 
     /** The voice note attached to the missed call in this person's room, if the caller left one around the time of the miss. */
@@ -3382,6 +3483,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private suspend fun loadChoresInternal(id: Identity, familyIndex: Int = _state.value.activeFamily) {
+        try { loadChoresThrowing(id, familyIndex) } catch (e: Exception) { /* choresError already recorded */ }
+    }
+
+    /** Chores fetch that rethrows the chart failure (after recording `choresError`), for the house load's Chores step. */
+    private suspend fun loadChoresThrowing(id: Identity, familyIndex: Int = _state.value.activeFamily) {
         try {
             val roles = withContext(Dispatchers.IO) { client().familyRoles(id) }
             if (_state.value.activeFamily != familyIndex) return
@@ -3397,6 +3503,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             android.util.Log.w("TinyWeb", "chores fetch failed: ${HumanError.detail(e)}")
             if (_state.value.activeFamily != familyIndex) return
             _state.update { it.copy(choresError = HumanError.forThrowable(e)) }
+            throw e
         }
     }
 
@@ -3846,7 +3953,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         callMachine?.endCall(); callMachine = null; callSince = 0L; closeCallEngine()
         val missed = fams.getOrNull(index)?.missedCalls?.toMap() ?: emptyMap()
         _state.update { it.copy(call = CallSnapshot(), missedCalls = missed, callError = null) }
-        _state.update { it.copy(activeFamily = index, screen = if (id?.enrolled == true) Screen.HOUSE else Screen.PENDING, members = emptyList(), groups = emptyList(), bulletin = null, chatLines = emptyList(), replyTo = null, locations = emptyList(), placeNames = emptyMap(), locationMessage = null, rsvpsByEvent = emptyMap(), rsvpErrorsByEvent = emptyMap(), rsvpPostingEventIds = emptySet(), chores = emptyList(), choresError = null, choreNotice = null, chorePostingIds = emptySet(), familyRoles = emptyList(), wallPosts = emptyList(), wallPhotos = emptyList(), unseenPhotoCount = 0, photoWallError = null, wallPhotoPostError = null, isPostingWallPhoto = false, feedComments = emptyMap(), feedCommentErrors = emptyMap(), photoImages = emptyMap(), wallPhotoFailedIds = emptySet(), photoDetailBlobId = "", pairingCode = fams.getOrNull(index)?.pairingCode, parentInviteId = fams.getOrNull(index)?.parentInviteId, parentInviteCreatedAt = fams.getOrNull(index)?.parentInviteCreatedAt ?: 0L, expectedJoinerName = null, nearbyJoiners = emptyList()) }
+        _state.update { it.copy(activeFamily = index, screen = if (id?.enrolled == true) Screen.HOUSE else Screen.PENDING, members = emptyList(), groups = emptyList(), bulletin = null, chatLines = emptyList(), replyTo = null, locations = emptyList(), placeNames = emptyMap(), locationMessage = null, rsvpsByEvent = emptyMap(), rsvpErrorsByEvent = emptyMap(), rsvpPostingEventIds = emptySet(), chores = emptyList(), choresError = null, choreNotice = null, chorePostingIds = emptySet(), familyRoles = emptyList(), houseLoadBanner = null, wallPosts = emptyList(), wallPhotos = emptyList(), unseenPhotoCount = 0, photoWallError = null, wallPhotoPostError = null, isPostingWallPhoto = false, feedComments = emptyMap(), feedCommentErrors = emptyMap(), photoImages = emptyMap(), wallPhotoFailedIds = emptySet(), photoDetailBlobId = "", pairingCode = fams.getOrNull(index)?.pairingCode, parentInviteId = fams.getOrNull(index)?.parentInviteId, parentInviteCreatedAt = fams.getOrNull(index)?.parentInviteCreatedAt ?: 0L, expectedJoinerName = null, nearbyJoiners = emptyList()) }
         persist(); syncLocationRuntime(); if (id?.enrolled == true) loadHouse() else if (fams.getOrNull(index)?.pairingCode != null) startPolling()
     }
 

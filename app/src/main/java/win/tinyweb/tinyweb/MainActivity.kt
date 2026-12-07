@@ -823,6 +823,7 @@ private fun HouseScreen(vm: AppViewModel, s: UiState) {
             Text("House", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
             IconButton(onClick = { vm.loadHouse() }, enabled = !s.busy) { Icon(Icons.Filled.Refresh, contentDescription = "Refresh") }
         }
+        s.houseLoadBanner?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         s.identity?.let { Text("Welcome, ${it.displayName}") }
         Text("Bedrooms", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
