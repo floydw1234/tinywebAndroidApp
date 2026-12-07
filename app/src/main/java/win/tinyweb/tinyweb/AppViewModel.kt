@@ -286,6 +286,35 @@ fun bedroomMembers(members: List<NodeUser>, myMemberHex: String?): List<NodeUser
 fun isOwnBedroomMember(memberHex: String, myMemberHex: String?): Boolean =
     memberHex.equals(myMemberHex, ignoreCase = true)
 
+/** Enrolled members who can be added to [group]: everyone not already in it (case-insensitive). */
+fun groupMemberCandidates(members: List<NodeUser>, group: NodeGroup): List<NodeUser> =
+    members.filter { user -> group.membersHex.none { it.equals(user.pubkeyHex, ignoreCase = true) } }
+
+/** True when [group] is the family bulletin (the auto-maintained all-family group). */
+fun isBulletinGroup(group: NodeGroup, bulletin: NodeGroup?): Boolean =
+    bulletin != null && group.groupIdHex.equals(bulletin.groupIdHex, ignoreCase = true)
+
+/**
+ * Member management (add/remove/leave) is offered on ordinary groups only.
+ * The bulletin is auto-maintained by loadHouse (recreated as the all-family
+ * group), so leave/remove is hidden there. Checked iOS: GroupMembersView
+ * has no bulletin exception — this Android hiding is deliberate, see brief.
+ */
+fun groupAllowsMemberManagement(group: NodeGroup, bulletin: NodeGroup?): Boolean =
+    !isBulletinGroup(group, bulletin)
+
+/** Creator-only event gating: edit/delete iff the event's creator is me (case-insensitive). */
+fun isEventCreator(event: NodeClient.EventRow, myMemberHex: String?): Boolean =
+    myMemberHex != null && event.createdByHex.equals(myMemberHex, ignoreCase = true)
+
+/** The state after leaving a group: conversation closed, back on the Living Room chat list. */
+fun leftGroupState(state: UiState, groups: List<NodeGroup>, bulletin: NodeGroup?): UiState =
+    state.copy(
+        groups = groups, bulletin = bulletin,
+        chatGroup = null, chatPartner = null, chatLines = emptyList(), replyTo = null,
+        screen = Screen.LIVING_ROOM,
+    )
+
 /** Flag-count badge for one member row; 0 (no badge) when absent. Lookup is case-insensitive. */
 fun monitoringBadgeCount(counts: Map<String, Int>, memberHex: String): Int =
     counts.entries.firstOrNull { it.key.equals(memberHex, ignoreCase = true) }?.value ?: 0
@@ -3270,6 +3299,56 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         refreshGroupCallNotes()
     }
 
+    /** Live copy of a group from the refreshed list (iOS currentGroup), falling back to the copy held. */
+    fun currentGroup(group: NodeGroup): NodeGroup =
+        _state.value.groups.firstOrNull { it.groupIdHex.equals(group.groupIdHex, ignoreCase = true) } ?: group
+
+    /**
+     * Adds an enrolled member to a group (any member may; the box is the
+     * gate). Refreshes the group list and the open conversation the way
+     * group creation in loadHouse does; failures land in plain words.
+     */
+    fun addGroupMember(group: NodeGroup, memberHex: String) = run {
+        val id = identity() ?: return@run
+        val updated = client().addGroupMember(id, group.groupIdHex, memberHex)
+        refreshGroupsAfterMembership(id, updated)
+        _state.update { it.copy(notice = "Added to ${updated.name}.") }
+    }
+
+    /**
+     * Removes a member from a group. Removing yourself is leaving: the
+     * conversation closes and the chat list (Living Room) comes back.
+     */
+    fun removeGroupMember(group: NodeGroup, memberHex: String) = run {
+        val id = identity() ?: return@run
+        val leaving = memberHex.equals(id.memberHex(), ignoreCase = true)
+        val updated = client().removeGroupMember(id, group.groupIdHex, memberHex)
+        if (leaving) {
+            val fresh = try { client().groups(id) } catch (e: Exception) { _state.value.groups.filter { !it.groupIdHex.equals(group.groupIdHex, ignoreCase = true) } }
+            val bulletin = fresh.firstOrNull { it.groupIdHex.equals(_state.value.bulletin?.groupIdHex, ignoreCase = true) } ?: _state.value.bulletin
+            _state.update { leftGroupState(it, fresh, bulletin).copy(notice = "You left ${group.name}.") }
+        } else {
+            refreshGroupsAfterMembership(id, updated)
+            _state.update { it.copy(notice = "Removed from ${updated.name}.") }
+        }
+    }
+
+    /** Reloads the group list after a membership change and reopens the refreshed conversation. */
+    private suspend fun refreshGroupsAfterMembership(id: Identity, updated: NodeGroup) {
+        val fresh = try { client().groups(id) } catch (e: Exception) { listOf(updated) }
+        val groups = if (fresh.any { it.groupIdHex.equals(updated.groupIdHex, ignoreCase = true) }) fresh else fresh + updated
+        val bulletin = groups.firstOrNull { it.groupIdHex.equals(_state.value.bulletin?.groupIdHex, ignoreCase = true) } ?: _state.value.bulletin
+        val open = groups.firstOrNull { it.groupIdHex.equals(updated.groupIdHex, ignoreCase = true) } ?: updated
+        _state.update {
+            it.copy(
+                groups = groups, bulletin = bulletin,
+                chatGroup = if (it.chatGroup?.groupIdHex?.equals(open.groupIdHex, ignoreCase = true) == true) open else it.chatGroup,
+                chatTitle = if (it.chatGroup?.groupIdHex?.equals(open.groupIdHex, ignoreCase = true) == true) open.name else it.chatTitle,
+            )
+        }
+        if (_state.value.chatGroup?.groupIdHex?.equals(open.groupIdHex, ignoreCase = true) == true) loadChatInternal()
+    }
+
     fun setReply(line: ChatLine?) = _state.update { it.copy(replyTo = line) }
 
     fun loadChat() = run { loadChatInternal() }
@@ -3596,6 +3675,44 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val env = Records.buildEventEnvelope(id, Records.newEvent(id, title.trim(), startUnix, endUnix, now))
             client().submitContent(id, env)
             _state.update { it.copy(notice = "Event created.") }
+            val evs = client().events(id); _state.update { it.copy(events = evs) }
+            loadRsvpsForEvents(id, evs)
+        }
+    }
+
+    /** True when this phone created [event] (the only viewer offered Edit/Delete). */
+    fun isMyEvent(event: NodeClient.EventRow): Boolean = isEventCreator(event, identity()?.memberHex())
+
+    /**
+     * Saves a new version of an existing event: same id/creator/creation
+     * time, updatedAt strictly later, stored notes/location/timezone/
+     * all_day/rrule carried unchanged. A box refusal surfaces in plain words.
+     */
+    fun updateEvent(event: NodeClient.EventRow, title: String, startUnix: Long, endUnix: Long) {
+        val id = identity() ?: return
+        run {
+            require(title.trim().isNotEmpty()) { "Event needs a title." }
+            require(endUnix >= startUnix) { "Event end is before its start." }
+            val now = System.currentTimeMillis() / 1000
+            val env = Records.buildEventVersionEnvelope(id, Records.existingRecord(event), title.trim(), startUnix, endUnix, now)
+            client().updateEvent(id, event.eventIdHex, env)
+            _state.update { it.copy(notice = "Event updated.") }
+            val evs = client().events(id); _state.update { it.copy(events = evs) }
+            loadRsvpsForEvents(id, evs)
+        }
+    }
+
+    /**
+     * Deletes an event via its signed tombstone version. RSVPs are
+     * separate records keyed by event id, so there is no RSVP cleanup.
+     */
+    fun deleteEvent(event: NodeClient.EventRow) {
+        val id = identity() ?: return
+        run {
+            val now = System.currentTimeMillis() / 1000
+            val env = Records.buildEventTombstoneEnvelope(id, Records.existingRecord(event), now)
+            client().deleteEvent(id, event.eventIdHex, env)
+            _state.update { it.copy(notice = "Event deleted.") }
             val evs = client().events(id); _state.update { it.copy(events = evs) }
             loadRsvpsForEvents(id, evs)
         }

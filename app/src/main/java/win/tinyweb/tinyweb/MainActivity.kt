@@ -1352,8 +1352,21 @@ private fun BedroomScreen(vm: AppViewModel, s: UiState) {
     }
 }
 
+/** The title/start/end fields shared by the New event form and the Edit event form. */
+@Composable
+private fun EventFormFields(
+    title: String, onTitleChange: (String) -> Unit,
+    start: String, onStartChange: (String) -> Unit,
+    end: String, onEndChange: (String) -> Unit,
+) {
+    OutlinedTextField(title, onTitleChange, label = { Text("Title") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+    OutlinedTextField(start, onStartChange, label = { Text("Start (yyyy-MM-dd HH:mm)") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+    OutlinedTextField(end, onEndChange, label = { Text("End (yyyy-MM-dd HH:mm)") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+}
+
 @Composable
 private fun KitchenScreen(vm: AppViewModel, s: UiState) {
+    var detailEvent by remember { mutableStateOf<NodeClient.EventRow?>(null) }
     var title by remember { mutableStateOf("") }
     var start by remember { mutableStateOf("") }
     var end by remember { mutableStateOf("") }
@@ -1374,21 +1387,84 @@ private fun KitchenScreen(vm: AppViewModel, s: UiState) {
         } }
         ChoreChartSection(vm, s)
         LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(s.events, key = { it.eventIdHex }) { e -> Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(12.dp)) {
+            items(s.events, key = { it.eventIdHex }) { e -> Card(onClick = { detailEvent = e }, modifier = Modifier.fillMaxWidth()) { Column(Modifier.padding(12.dp)) {
                 Text(e.title, fontWeight = FontWeight.SemiBold); Text("${fmtEvent(e.startUnix)} → ${fmtEvent(e.endUnix)}")
+                if (e.location.isNotEmpty()) Text(e.location, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 EventRsvpSection(vm, s, e)
             } } }
         }
         if (s.events.isEmpty()) Text("No events yet.")
+        detailEvent?.let { e -> EventDetailDialog(vm, s, e, onDismiss = { detailEvent = null }) }
         Text("New event", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-        OutlinedTextField(title, { title = it }, label = { Text("Title") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-        OutlinedTextField(start, { start = it }, label = { Text("Start (yyyy-MM-dd HH:mm)") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-        OutlinedTextField(end, { end = it }, label = { Text("End (yyyy-MM-dd HH:mm)") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+        EventFormFields(title, { title = it }, start, { start = it }, end, { end = it })
         Button(onClick = {
             try { vm.createEvent(title, fmt.parse(start.trim())!!.time / 1000, fmt.parse(end.trim())!!.time / 1000); title = "" }
             catch (e: Exception) { /* VM/parse error surfaces via form; keep simple */ }
         }, enabled = !s.busy && title.isNotBlank(), modifier = Modifier.fillMaxWidth()) { IconText(Icons.Filled.Add, "Create event") }
     }
+}
+
+/** One event in full: fields plus the RSVP section; Edit/Delete for the creator only. */
+@Composable
+private fun EventDetailDialog(vm: AppViewModel, s: UiState, event: NodeClient.EventRow, onDismiss: () -> Unit) {
+    val live = s.events.firstOrNull { it.eventIdHex.equals(event.eventIdHex, ignoreCase = true) } ?: event
+    val creator = vm.isMyEvent(live)
+    var showEdit by remember { mutableStateOf(false) }
+    var showDelete by remember { mutableStateOf(false) }
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(live.title) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("${fmtEvent(live.startUnix)} → ${fmtEvent(live.endUnix)}")
+                if (live.allDay) Text("All day", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (live.location.isNotEmpty()) Text(live.location)
+                if (live.notes.isNotEmpty()) Text(live.notes)
+                EventRsvpSection(vm, s, live)
+                if (creator) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = { showEdit = true }) { Text("Edit") }
+                        TextButton(onClick = { showDelete = true }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Done") } },
+    )
+    if (showEdit) EditEventDialog(vm, live, onDismiss = { showEdit = false })
+    if (showDelete) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { showDelete = false },
+            title = { Text("Delete this event? It will be removed from the family calendar.") },
+            confirmButton = {
+                Button(onClick = { showDelete = false; onDismiss(); vm.deleteEvent(live) }) { Text("Delete") }
+            },
+            dismissButton = { TextButton(onClick = { showDelete = false }) { Text("Cancel") } },
+        )
+    }
+}
+
+/** The New event form's fields, prefilled; saving sends a new version of the event. */
+@Composable
+private fun EditEventDialog(vm: AppViewModel, event: NodeClient.EventRow, onDismiss: () -> Unit) {
+    val fmt = remember { SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()) }
+    var title by remember(event.eventIdHex) { mutableStateOf(event.title) }
+    var start by remember(event.eventIdHex) { mutableStateOf(fmt.format(Date(event.startUnix * 1000))) }
+    var end by remember(event.eventIdHex) { mutableStateOf(fmt.format(Date(event.endUnix * 1000))) }
+    val parsedStart = remember(start) { runCatching { fmt.parse(start.trim())!!.time / 1000 }.getOrNull() }
+    val parsedEnd = remember(end) { runCatching { fmt.parse(end.trim())!!.time / 1000 }.getOrNull() }
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Edit event") },
+        text = { Column { EventFormFields(title, { title = it }, start, { start = it }, end, { end = it }) } },
+        confirmButton = {
+            Button(
+                onClick = { vm.updateEvent(event, title, parsedStart!!, parsedEnd!!); onDismiss() },
+                enabled = title.isNotBlank() && parsedStart != null && parsedEnd != null && parsedEnd >= parsedStart,
+            ) { Text("Save") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
 }
 
 /**
@@ -2078,6 +2154,7 @@ private fun MonitoringThreadScreen(vm: AppViewModel, s: UiState) {
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 private fun ChatScreen(vm: AppViewModel, s: UiState) {
+    var showGroupMembers by remember(s.chatContext) { mutableStateOf(false) }
     var draft by remember(s.chatContext) { mutableStateOf("") }
     // Timestamps: dragging the conversation left reveals the time column.
     var showTimes by remember { mutableStateOf(false) }
@@ -2214,6 +2291,13 @@ private fun ChatScreen(vm: AppViewModel, s: UiState) {
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
             }
             Text(s.chatTitle, style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+            val headerGroup = s.chatGroup?.let { g -> s.groups.firstOrNull { it.groupIdHex.equals(g.groupIdHex, ignoreCase = true) } ?: g }
+            if (headerGroup != null && groupAllowsMemberManagement(headerGroup, s.bulletin)) {
+                TextButton(onClick = { showGroupMembers = true }) {
+                    Icon(Icons.Filled.Person, contentDescription = null)
+                    Text("${headerGroup.membersHex.size} members")
+                }
+            }
             if (s.chatPartner != null) {
                 IconButton(onClick = { requestChatCall(false) }) {
                     Icon(Icons.Filled.Call, contentDescription = "Voice call")
@@ -2247,7 +2331,87 @@ private fun ChatScreen(vm: AppViewModel, s: UiState) {
                 }
             }
         }
+        if (showGroupMembers) {
+            val group = s.chatGroup?.let { g -> s.groups.firstOrNull { it.groupIdHex.equals(g.groupIdHex, ignoreCase = true) } ?: g }
+            if (group != null) GroupMembersDialog(vm, s, group, onDismiss = { showGroupMembers = false })
+        }
     }
+}
+
+/** Members panel for a group chat (iOS GroupMembersView): roster, add, remove, leave. */
+@Composable
+private fun GroupMembersDialog(vm: AppViewModel, s: UiState, group: win.tinyweb.wire.NodeGroup, onDismiss: () -> Unit) {
+    val live = s.groups.firstOrNull { it.groupIdHex.equals(group.groupIdHex, ignoreCase = true) } ?: group
+    val meHex = s.identity?.memberHex()
+    var showAdd by remember { mutableStateOf(false) }
+    var memberToRemove by remember { mutableStateOf<String?>(null) }
+    var showLeave by remember { mutableStateOf(false) }
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Members") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                live.membersHex.forEach { hex ->
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        Text(vm.memberDisplayName(hex), modifier = Modifier.weight(1f))
+                        if (hex.equals(meHex, ignoreCase = true)) {
+                            Text("You", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        } else {
+                            TextButton(onClick = { memberToRemove = hex }) { Text("Remove", color = MaterialTheme.colorScheme.error) }
+                        }
+                    }
+                }
+                TextButton(onClick = { showAdd = true }) { IconText(Icons.Filled.PersonAdd, "Add people") }
+                if (meHex != null && live.membersHex.any { it.equals(meHex, ignoreCase = true) }) {
+                    HorizontalDivider()
+                    TextButton(onClick = { showLeave = true }) { Text("Leave group", color = MaterialTheme.colorScheme.error) }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Done") } },
+    )
+    if (showAdd) AddGroupMembersDialog(vm, s, live, onDismiss = { showAdd = false })
+    memberToRemove?.let { hex ->
+        val name = vm.memberDisplayName(hex)
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { memberToRemove = null },
+            title = { Text("Remove $name from this group? They won't see new messages in it.") },
+            confirmButton = {
+                Button(onClick = { vm.removeGroupMember(live, hex); memberToRemove = null }) { Text("Remove") }
+            },
+            dismissButton = { TextButton(onClick = { memberToRemove = null }) { Text("Cancel") } },
+        )
+    }
+    if (showLeave) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { showLeave = false },
+            title = { Text("Leave this group? You won't see new messages in it.") },
+            confirmButton = {
+                Button(onClick = { showLeave = false; onDismiss(); meHex?.let { vm.removeGroupMember(live, it) } }) { Text("Leave group") }
+            },
+            dismissButton = { TextButton(onClick = { showLeave = false }) { Text("Cancel") } },
+        )
+    }
+}
+
+/** Picker of enrolled family members not yet in the group; tapping one adds them at once. */
+@Composable
+private fun AddGroupMembersDialog(vm: AppViewModel, s: UiState, group: win.tinyweb.wire.NodeGroup, onDismiss: () -> Unit) {
+    val live = s.groups.firstOrNull { it.groupIdHex.equals(group.groupIdHex, ignoreCase = true) } ?: group
+    val candidates = groupMemberCandidates(s.members, live)
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Add people") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (candidates.isEmpty()) Text("No one else to add.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                candidates.forEach { user ->
+                    TextButton(onClick = { vm.addGroupMember(live, user.pubkeyHex); onDismiss() }, modifier = Modifier.fillMaxWidth()) { Text(user.username) }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
 }
 
 /**

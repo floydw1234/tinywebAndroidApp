@@ -336,6 +336,21 @@ class NodeClient(
                 )
             }
 
+        /** POST /groups/:id/members body: exactly {"member_pubkey": "<hex>"}. */
+        fun addGroupMemberBody(memberHex: String): String =
+            "{\"member_pubkey\":\"${jsonEscapeValue(memberHex.trim().lowercase())}\"}"
+
+        /** One group object (GET /groups row or a member add/remove reply, which adds "status"). */
+        fun parseGroup(json: String): NodeGroup? {
+            val id = extractJsonString(json, "group_id") ?: extractJsonString(json, "id") ?: return null
+            return NodeGroup(
+                groupIdHex = id,
+                name = extractJsonString(json, "name") ?: "Group",
+                creatorHex = extractJsonString(json, "creator") ?: "",
+                membersHex = extractJsonStringArray(json, "members"),
+            )
+        }
+
         /** POST /enroll/begin body. invite_id rides only when the joiner scanned an invite. */
         fun enrollBeginBody(
             memberHex: String, deviceHex: String, displayName: String, certHex: String,
@@ -691,16 +706,7 @@ class NodeClient(
         val (code, bytes) = openConnection("GET", "/groups", "", identity, null, null)
         if (!(code == 200)) throw httpFailure("groups", bytes, code)
         val text = String(bytes, Charsets.UTF_8)
-        return extractJsonObjects(text, "groups").mapNotNull { obj ->
-            val id = extractJsonString(obj, "group_id") ?: extractJsonString(obj, "id")
-                ?: return@mapNotNull null
-            NodeGroup(
-                groupIdHex = id,
-                name = extractJsonString(obj, "name") ?: "Group",
-                creatorHex = extractJsonString(obj, "creator") ?: "",
-                membersHex = extractJsonStringArray(obj, "members"),
-            )
-        }
+        return extractJsonObjects(text, "groups").mapNotNull { parseGroup(it) }
     }
 
     fun createGroup(identity: Identity, name: String, memberHexes: List<String>): NodeGroup {
@@ -712,9 +718,29 @@ class NodeClient(
         )
         if (!(code == 200)) throw httpFailure("create group", bytes, code)
         val text = String(bytes, Charsets.UTF_8)
-        val id = extractJsonString(text, "group_id") ?: extractJsonString(text, "id")
+        return parseGroup(text)?.copy(creatorHex = extractJsonString(text, "creator") ?: identity.memberHex())
             ?: throw IllegalStateException("The family box sent an incomplete reply. Try again.")
-        return NodeGroup(id, extractJsonString(text, "name") ?: name, identity.memberHex(), extractJsonStringArray(text, "members"))
+    }
+
+    /** POST /groups/:id/members (signed, JSON {"member_pubkey"}). 200 = group JSON + status added/already_member. */
+    fun addGroupMember(identity: Identity, groupIdHex: String, memberHex: String): NodeGroup {
+        val (code, bytes) = openConnection(
+            "POST", "/groups/$groupIdHex/members", "", identity,
+            addGroupMemberBody(memberHex).toByteArray(Charsets.UTF_8), "application/json",
+        )
+        if (!(code == 200)) throw httpFailure("add group member", bytes, code)
+        return parseGroup(String(bytes, Charsets.UTF_8))
+            ?: throw IllegalStateException("The family box sent an incomplete reply. Try again.")
+    }
+
+    /** DELETE /groups/:id/members/:pubkey (signed, no body). Removing yourself is leaving. 200 = group JSON + status removed. */
+    fun removeGroupMember(identity: Identity, groupIdHex: String, memberHex: String): NodeGroup {
+        val (code, bytes) = openConnection(
+            "DELETE", "/groups/$groupIdHex/members/${memberHex.trim().lowercase()}", "", identity, null, null,
+        )
+        if (!(code == 200)) throw httpFailure("remove group member", bytes, code)
+        return parseGroup(String(bytes, Charsets.UTF_8))
+            ?: throw IllegalStateException("The family box sent an incomplete reply. Try again.")
     }
 
     /** GET /groups/:id/share-recipients?sender_device=<hex> -> devices + box reader pubkeys for share distribution. */
@@ -1032,7 +1058,13 @@ class NodeClient(
     // ---- Reactions / events / household config (K2) ----
 
     data class ReactionRow(val targetId: String, val context: String, val emoji: String, val removed: Boolean, val actorHex: String, val updatedAt: Long)
-    data class EventRow(val eventIdHex: String, val title: String, val startUnix: Long, val endUnix: Long, val createdByHex: String, val deleted: Boolean)
+    data class EventRow(
+        val eventIdHex: String, val title: String, val startUnix: Long, val endUnix: Long,
+        val createdByHex: String, val deleted: Boolean,
+        val notes: String = "", val location: String = "", val timezone: String = "",
+        val allDay: Boolean = false, val rrule: String = "",
+        val createdAt: Long = 0L, val updatedAt: Long = 0L,
+    )
 
     fun reactions(identity: Identity, context: String, targetId: String? = null): List<ReactionRow> {
         var q = "context=${URLEncoder.encode(context, "UTF-8")}"
@@ -1233,11 +1265,46 @@ class NodeClient(
         val text = String(bytes, Charsets.UTF_8)
         return extractJsonObjects(text, "events").map { obj ->
             EventRow(
-                extractJsonString(obj, "event_id") ?: "", extractJsonString(obj, "title") ?: "",
-                extractJsonLong(obj, "start_unix") ?: 0L, extractJsonLong(obj, "end_unix") ?: 0L,
-                extractJsonString(obj, "created_by") ?: "", extractJsonBool(obj, "deleted") ?: false,
+                eventIdHex = extractJsonString(obj, "event_id") ?: "",
+                title = extractJsonString(obj, "title") ?: "",
+                startUnix = extractJsonLong(obj, "start_unix") ?: 0L,
+                endUnix = extractJsonLong(obj, "end_unix") ?: 0L,
+                createdByHex = extractJsonString(obj, "created_by") ?: "",
+                deleted = extractJsonBool(obj, "deleted") ?: false,
+                notes = extractJsonString(obj, "notes") ?: "",
+                location = extractJsonString(obj, "location") ?: "",
+                timezone = extractJsonString(obj, "timezone") ?: "",
+                allDay = extractJsonBool(obj, "all_day") ?: false,
+                rrule = extractJsonString(obj, "rrule") ?: "",
+                createdAt = extractJsonLong(obj, "created_at") ?: 0L,
+                updatedAt = extractJsonLong(obj, "updated_at") ?: 0L,
             )
         }.filter { !it.deleted }
+    }
+
+    /** PUT /events/:id (signed, protobuf envelope body; same envelope as iOS Client.updateEvent). */
+    fun updateEvent(identity: Identity, eventIdHex: String, envelope: Envelope): String {
+        val (code, bytes) = openConnection(
+            "PUT", "/events/${eventIdHex.trim().lowercase()}", "", identity,
+            envelope.serialize(), "application/x-protobuf",
+        )
+        if (!(code == 202 || code == 200)) throw httpFailure("update event", bytes, code)
+        return String(bytes, Charsets.UTF_8)
+    }
+
+    /**
+     * DELETE /events/:id (signed) with the tombstone envelope in the body.
+     * The existing connection helper already writes a body for any method
+     * (doOutput + outputStream), so DELETE carries the envelope the same
+     * way PUT does — no helper change was needed.
+     */
+    fun deleteEvent(identity: Identity, eventIdHex: String, envelope: Envelope): String {
+        val (code, bytes) = openConnection(
+            "DELETE", "/events/${eventIdHex.trim().lowercase()}", "", identity,
+            envelope.serialize(), "application/x-protobuf",
+        )
+        if (!(code == 202 || code == 200)) throw httpFailure("delete event", bytes, code)
+        return String(bytes, Charsets.UTF_8)
     }
 
     /** GET /sync/status: records and blobs on this box, plus per-peer sync state. */

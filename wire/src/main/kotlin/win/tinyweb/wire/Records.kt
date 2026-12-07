@@ -33,6 +33,39 @@ object Records {
     fun verifyEvent(record: CalendarEvent): Boolean =
         Crypto.ed25519Verify(record.signature, Digests.calendarEventDigest(record), record.actorDevicePubkey)
 
+    /** The stored record an update/tombstone builds on, from a GET /events row (iOS NodeEvent.existingRecord). */
+    fun existingRecord(event: NodeClient.EventRow): CalendarEvent = CalendarEvent(
+        eventId = Hex.decode(event.eventIdHex),
+        title = event.title, notes = event.notes, location = event.location,
+        startUnix = event.startUnix, endUnix = event.endUnix, timezone = event.timezone,
+        allDay = event.allDay, rrule = event.rrule,
+        createdBy = Hex.decode(event.createdByHex),
+        actorMemberPubkey = ByteArray(0), actorDevicePubkey = ByteArray(0),
+        createdAt = event.createdAt, updatedAt = event.updatedAt, deleted = event.deleted,
+    )
+
+    /**
+     * A new version of [existing] (iOS buildEventEnvelope(existing:)): same
+     * id/createdBy/createdAt, stored notes/location/timezone/allDay/rrule
+     * carried unchanged, updatedAt = max(now, stored updatedAt + 1).
+     */
+    fun buildEventVersionEnvelope(
+        actor: Identity, existing: CalendarEvent,
+        title: String, startUnix: Long, endUnix: Long, now: Long, deleted: Boolean = false,
+    ): Envelope = buildEventEnvelope(
+        actor,
+        existing.copy(
+            title = title, startUnix = startUnix, endUnix = endUnix,
+            createdBy = existing.createdBy, createdAt = existing.createdAt,
+            updatedAt = maxOf(now, existing.updatedAt + 1), deleted = deleted,
+            signature = ByteArray(0),
+        ),
+    )
+
+    /** The tombstone version of [existing]: current fields unchanged, deleted=true. */
+    fun buildEventTombstoneEnvelope(actor: Identity, existing: CalendarEvent, now: Long): Envelope =
+        buildEventVersionEnvelope(actor, existing, existing.title, existing.startUnix, existing.endUnix, now, deleted = true)
+
     fun newEvent(actor: Identity, title: String, startUnix: Long, endUnix: Long, now: Long): CalendarEvent =
         CalendarEvent(Crypto.randomBytes(16), title, "", "", startUnix, endUnix, "", false, "",
             actor.memberPubkey, actor.memberPubkey, actor.devicePubkey, now, now, false)
