@@ -313,6 +313,26 @@ class NodeClient(
                 )
             }
 
+        /**
+         * Rows of a GET /announcements reply, decoded with the box's
+         * exact field names. The box sends no `announcement_id`;
+         * text, member and created_at are required, a missing
+         * device_pubkey reads as "".
+         */
+        fun parseAnnouncements(json: String): List<NodeAnnouncement> =
+            extractJsonObjects(json, "announcements").mapNotNull { obj ->
+                val text = extractJsonString(obj, "text") ?: return@mapNotNull null
+                val member = extractJsonString(obj, "member_pubkey") ?: return@mapNotNull null
+                val createdAt = extractJsonLong(obj, "created_at") ?: return@mapNotNull null
+                NodeAnnouncement(
+                    text = text,
+                    memberPubkey = member,
+                    devicePubkey = extractJsonString(obj, "device_pubkey") ?: "",
+                    createdAt = createdAt,
+                    announcementId = extractJsonString(obj, "announcement_id") ?: "",
+                )
+            }
+
         /** Rows of a GET /family/roles reply (`members`), decoded with the box's exact field names. */
         fun parseFamilyRoles(json: String): List<NodeFamilyRole> =
             extractJsonObjects(json, "members").mapNotNull { obj ->
@@ -1181,6 +1201,17 @@ class NodeClient(
 
     /** POST /content/submit — the photo-comment envelope path (content type 176). */
     fun submitPhotoComment(identity: Identity, envelope: Envelope): String =
+        submitContent(identity, envelope)
+
+    /** GET /announcements (signed). House intercom lines, newest first, capped by the node. */
+    fun announcements(identity: Identity): List<NodeAnnouncement> {
+        val (code, bytes) = openConnection("GET", "/announcements", "", identity, null, null)
+        if (!(code == 200)) throw httpFailure("announcements", bytes, code)
+        return parseAnnouncements(String(bytes, Charsets.UTF_8))
+    }
+
+    /** POST /content/submit — the house-announcement envelope path (content type 179). */
+    fun submitAnnouncement(identity: Identity, envelope: Envelope): String =
         submitContent(identity, envelope)
 
     /** GET /family/roles (signed). Every member with their role; parents are founders and super users. */

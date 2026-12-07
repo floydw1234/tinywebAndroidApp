@@ -29,6 +29,7 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Brush
 import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.Casino
 import androidx.compose.material.icons.filled.Draw
 import androidx.compose.material.icons.filled.EmojiEvents
@@ -819,13 +820,21 @@ private fun GlassRoomCard(onClick: () -> Unit, modifier: Modifier = Modifier, co
 private fun HouseScreen(vm: AppViewModel, s: UiState) {
     val apps = s.enabledApps
     fun appOn(name: String) = apps == null || name in apps
+    var showIntercom by remember { mutableStateOf(false) }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text("House", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+            if (vm.iAmHouseholdParent()) {
+                TextButton(onClick = { vm.clearIntercomNotice(); showIntercom = true }) { IconText(Icons.Filled.Campaign, "Intercom") }
+            }
             IconButton(onClick = { vm.loadHouse() }, enabled = !s.busy) { Icon(Icons.Filled.Refresh, contentDescription = "Refresh") }
         }
         s.houseLoadBanner?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         s.identity?.let { Text("Welcome, ${it.displayName}") }
+        s.announcementsError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        vm.houseAnnouncementBanner()?.let { banner ->
+            AnnouncementBanner(vm, banner)
+        }
         Text("Bedrooms", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             items(bedroomMembers(s.members, s.identity?.memberHex()), key = { it.pubkeyHex }) { m ->
@@ -896,6 +905,58 @@ private fun HouseScreen(vm: AppViewModel, s: UiState) {
             }
         }
     }
+    if (showIntercom) IntercomDialog(vm, s, onDismiss = { showIntercom = false })
+}
+
+/** House intercom banner: the newest announcement until dismissed. */
+@Composable
+private fun AnnouncementBanner(vm: AppViewModel, announcement: win.tinyweb.wire.NodeAnnouncement) {
+    Card(Modifier.fillMaxWidth()) {
+        Row(
+            Modifier.padding(12.dp),
+            verticalAlignment = Alignment.Top,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Icon(Icons.Filled.Campaign, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(vm.announcementAuthorName(announcement), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                Text(announcement.text, style = MaterialTheme.typography.bodyMedium)
+            }
+            IconButton(onClick = { vm.dismissHouseAnnouncement(announcement) }) {
+                Icon(Icons.Filled.Close, contentDescription = "Dismiss announcement")
+            }
+        }
+    }
+}
+
+/** Parent-only composer for a house-wide announcement. */
+@Composable
+private fun IntercomDialog(vm: AppViewModel, s: UiState, onDismiss: () -> Unit) {
+    var draft by remember { mutableStateOf("") }
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Intercom") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Everyone in the house will see this at the top of Home.")
+                OutlinedTextField(
+                    draft, { draft = it },
+                    label = { Text("Announcement") },
+                    modifier = Modifier.fillMaxWidth(),
+                    minLines = 2,
+                    maxLines = 6,
+                )
+                s.intercomNotice?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { vm.postAnnouncement(draft) { onDismiss() } },
+                enabled = draft.trim().isNotEmpty(),
+            ) { Text("Announce") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
 }
 
 /**

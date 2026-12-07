@@ -12,9 +12,13 @@ import kotlinx.coroutines.withContext
 import win.tinyweb.wire.Chat
 import win.tinyweb.wire.Crypto
 import win.tinyweb.wire.Digests
+import win.tinyweb.wire.Announcements
 import win.tinyweb.wire.ChoreRepeat
 import win.tinyweb.wire.ChoreUpdateAction
 import win.tinyweb.wire.Chores
+import win.tinyweb.wire.ContentTypes
+import win.tinyweb.wire.HouseAnnouncements
+import win.tinyweb.wire.NodeAnnouncement
 import win.tinyweb.wire.EventRsvps
 import win.tinyweb.wire.NodeChore
 import win.tinyweb.wire.NodeFamilyRole
@@ -152,6 +156,12 @@ data class UiState(
     val chorePostingIds: Set<String> = emptySet(),
     // Flat family roles from GET /family/roles; parents are founders and super users.
     val familyRoles: List<NodeFamilyRole> = emptyList(),
+    // House intercom (type 179): newest announcement first, from GET /announcements merged with /content/recent.
+    val announcements: List<NodeAnnouncement> = emptyList(),
+    // Last announcement-load failure as a house warning; known-good announcements are kept on failure.
+    val announcementsError: String? = null,
+    // Plain failure for the intercom composer (post refused, etc.); null when the last post went through.
+    val intercomNotice: String? = null,
     val enabledApps: List<String>? = null, val configWarning: Boolean = false,
     val configRefusal: String? = null,
     // Per-step house-load failures in iOS banner wording; null when the last load fully succeeded.
@@ -329,6 +339,33 @@ fun leftGroupState(state: UiState, groups: List<NodeGroup>, bulletin: NodeGroup?
         chatGroup = null, chatPartner = null, chatLines = emptyList(), replyTo = null,
         screen = Screen.LIVING_ROOM,
     )
+
+/** Which announcement shows at the top of the House: the newest unless its id was dismissed (iOS `HouseAnnouncements.bannerCandidate`). */
+fun houseAnnouncementBanner(announcements: List<NodeAnnouncement>, dismissedId: String?): NodeAnnouncement? =
+    HouseAnnouncements.bannerCandidate(announcements, dismissedId)
+
+/**
+ * The intercom composer's refusal in plain words, in iOS guard
+ * order, or null when the announcement may be posted. The
+ * 500-character rule counts the trimmed text's characters.
+ */
+fun announcementPostNotice(text: String, isParent: Boolean, hasClient: Boolean): String? {
+    val trimmed = text.trim()
+    return when {
+        trimmed.isEmpty() -> "Write something to announce."
+        trimmed.length > Announcements.MAX_TEXT_LENGTH -> "That announcement is too long."
+        !isParent -> "Only parents can use the intercom."
+        !hasClient -> "Not connected to the family box."
+        else -> null
+    }
+}
+
+/** Author label for the banner: the member's name, or a plain "Announcement" when unknown/empty. */
+fun announcementAuthorName(members: List<NodeUser>, announcement: NodeAnnouncement): String {
+    if (announcement.memberPubkey.isBlank()) return "Announcement"
+    return members.firstOrNull { it.pubkeyHex.equals(announcement.memberPubkey, ignoreCase = true) }?.username
+        ?: "Announcement"
+}
 
 /** Flag-count badge for one member row; 0 (no badge) when absent. Lookup is case-insensitive. */
 fun monitoringBadgeCount(counts: Map<String, Int>, memberHex: String): Int =
@@ -1145,6 +1182,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 if (current()) _state.update { it.copy(badges = computed) }
             },
             HouseStep("Chores", idempotent = true) { loadChoresThrowing(id, familyIndex) },
+            HouseStep("Announcements", idempotent = true) { loadAnnouncementsInternal(id, familyIndex) },
             HouseStep("Locations", idempotent = true) { loadLocationsThrowing() },
             HouseStep("Missed-call notes", idempotent = true) { refreshMissedNotesThrowing(id) },
             // Games can post a finish for an open game, so it keeps the non-idempotent tag.
@@ -1170,6 +1208,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         _state.update {
             it.copy(houseLoadBanner = RefreshRetry.bannerText(failures.entries.map { e -> e.key to e.value }))
         }
+
     }
 
     fun enterBedroom(member: NodeUser) {
@@ -3591,6 +3630,106 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    // ---- House intercom (type 179) ----
+
+    /** Newest announcement to show at the top of the House, or null when dismissed / none. */
+    fun houseAnnouncementBanner(): NodeAnnouncement? =
+        houseAnnouncementBanner(_state.value.announcements, family()?.dismissedAnnouncementId)
+
+    /** The banner author's name, from the loaded members; "Announcement" when unknown. */
+    fun announcementAuthorName(announcement: NodeAnnouncement): String =
+        announcementAuthorName(_state.value.members, announcement)
+
+    fun clearIntercomNotice() = _state.update { it.copy(intercomNotice = null) }
+
+    fun loadAnnouncements() {
+        val id = identity() ?: return
+        if (!id.enrolled) return
+        val familyIndex = _state.value.activeFamily
+        viewModelScope.launch { loadAnnouncementsInternal(id, familyIndex) }
+    }
+
+    /**
+     * Mirrors iOS `loadAnnouncements`: (1) GET /announcements,
+     * newest first; (2) /content/recent type 179 envelopes via
+     * [Announcements.nodeAnnouncement] (member stays ""); (3)
+     * merge. Any failure keeps the last-good list and surfaces
+     * "Could not load announcements. <plain error>" as the house
+     * warning in [UiState.announcementsError] (the Android
+     * equivalent of iOS's refresh-step warning, following how
+     * chores surface `choresError`).
+     */
+    private suspend fun loadAnnouncementsInternal(id: Identity, familyIndex: Int = _state.value.activeFamily) {
+        var firstError: Exception? = null
+        var fromEndpoint: List<NodeAnnouncement> = emptyList()
+        try {
+            val listed = withContext(Dispatchers.IO) { client().announcements(id) }
+            if (_state.value.activeFamily != familyIndex) return
+            fromEndpoint = listed.sortedByDescending { it.createdAt }
+        } catch (e: Exception) {
+            firstError = e
+        }
+        var fromRecent: List<NodeAnnouncement> = emptyList()
+        try {
+            val envelopes = withContext(Dispatchers.IO) {
+                client().contentRecent(id, id.deviceHex(), ContentTypes.ANNOUNCEMENT, 20)
+            }
+            if (_state.value.activeFamily != familyIndex) return
+            fromRecent = envelopes
+                .filter { it.contentType == ContentTypes.ANNOUNCEMENT }
+                .mapNotNull { Announcements.nodeAnnouncement(it.envelope) }
+        } catch (e: Exception) {
+            if (firstError == null) firstError = e
+        }
+        if (_state.value.activeFamily != familyIndex) return
+        val error = firstError
+        if (error != null) {
+            android.util.Log.w("TinyWeb", "announcements fetch failed: ${HumanError.detail(error)}")
+            _state.update { it.copy(announcementsError = "Could not load announcements. ${HumanError.forThrowable(error)}") }
+            return
+        }
+        _state.update {
+            it.copy(announcements = Announcements.merge(fromEndpoint, fromRecent), announcementsError = null)
+        }
+    }
+
+    /** Posts one house-wide announcement (parents only on the box). */
+    fun postAnnouncement(text: String, onSuccess: () -> Unit = {}) {
+        val id = identity()
+        val notice = announcementPostNotice(text, iAmHouseholdParent(), id != null)
+        if (notice != null) {
+            _state.update { it.copy(intercomNotice = notice) }
+            return
+        }
+        val identity = id ?: return
+        _state.update { it.copy(intercomNotice = null) }
+        val familyIndex = _state.value.activeFamily
+        val trimmed = text.trim()
+        viewModelScope.launch {
+            try {
+                val now = System.currentTimeMillis() / 1000
+                val envelope = withContext(Dispatchers.IO) {
+                    Announcements.buildEnvelope(identity, trimmed, now)
+                }
+                withContext(Dispatchers.IO) { client().submitAnnouncement(identity, envelope) }
+                if (_state.value.activeFamily != familyIndex) return@launch
+                updateActiveFamily { it.copy(dismissedAnnouncementId = null) }
+                _state.update { it.copy(intercomNotice = null) }
+                loadAnnouncementsInternal(identity, familyIndex)
+                if (_state.value.activeFamily == familyIndex) onSuccess()
+            } catch (e: Exception) {
+                android.util.Log.w("TinyWeb", "announcement post failed: ${HumanError.detail(e)}")
+                if (_state.value.activeFamily != familyIndex) return@launch
+                _state.update { it.copy(intercomNotice = HumanError.forThrowable(e)) }
+            }
+        }
+    }
+
+    /** Dismisses the banner: the announcement's id is kept per family on this device. */
+    fun dismissHouseAnnouncement(announcement: NodeAnnouncement) {
+        updateActiveFamily { it.copy(dismissedAnnouncementId = announcement.id) }
+    }
+
     // ---- Chore chart (Kitchen fridge; definitions 181, updates 182) ----
 
     /** True when this phone belongs to a household parent (founder or super user in the flat roles). */
@@ -4278,7 +4417,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         callMachine?.endCall(); callMachine = null; callSince = 0L; closeCallEngine()
         val missed = fams.getOrNull(index)?.missedCalls?.toMap() ?: emptyMap()
         _state.update { it.copy(call = CallSnapshot(), missedCalls = missed, callError = null) }
-        _state.update { it.copy(activeFamily = index, screen = if (id?.enrolled == true) Screen.HOUSE else Screen.PENDING, members = emptyList(), groups = emptyList(), bulletin = null, chatLines = emptyList(), replyTo = null, locations = emptyList(), placeNames = emptyMap(), locationMessage = null, rsvpsByEvent = emptyMap(), rsvpErrorsByEvent = emptyMap(), rsvpPostingEventIds = emptySet(), chores = emptyList(), choresError = null, choreNotice = null, chorePostingIds = emptySet(), familyRoles = emptyList(), houseLoadBanner = null, wallPosts = emptyList(), wallPhotos = emptyList(), unseenPhotoCount = 0, photoWallError = null, wallPhotoPostError = null, isPostingWallPhoto = false, feedComments = emptyMap(), feedCommentErrors = emptyMap(), photoImages = emptyMap(), wallPhotoFailedIds = emptySet(), photoDetailBlobId = "", pairingCode = fams.getOrNull(index)?.pairingCode, parentInviteId = fams.getOrNull(index)?.parentInviteId, parentInviteCreatedAt = fams.getOrNull(index)?.parentInviteCreatedAt ?: 0L, expectedJoinerName = null, nearbyJoiners = emptyList(), backupKeyStatus = null, backupKeyError = null, isBackupKeyBusy = false, pendingBackupFileData = null, backupRecoveryError = null, isRecoveringWithBackup = false) }
+        _state.update { it.copy(activeFamily = index, screen = if (id?.enrolled == true) Screen.HOUSE else Screen.PENDING, members = emptyList(), groups = emptyList(), bulletin = null, chatLines = emptyList(), replyTo = null, locations = emptyList(), placeNames = emptyMap(), locationMessage = null, rsvpsByEvent = emptyMap(), rsvpErrorsByEvent = emptyMap(), rsvpPostingEventIds = emptySet(), chores = emptyList(), choresError = null, choreNotice = null, chorePostingIds = emptySet(), familyRoles = emptyList(), houseLoadBanner = null, wallPosts = emptyList(), wallPhotos = emptyList(), unseenPhotoCount = 0, photoWallError = null, wallPhotoPostError = null, isPostingWallPhoto = false, feedComments = emptyMap(), feedCommentErrors = emptyMap(), photoImages = emptyMap(), wallPhotoFailedIds = emptySet(), photoDetailBlobId = "", announcements = emptyList(), announcementsError = null, intercomNotice = null, pairingCode = fams.getOrNull(index)?.pairingCode, parentInviteId = fams.getOrNull(index)?.parentInviteId, parentInviteCreatedAt = fams.getOrNull(index)?.parentInviteCreatedAt ?: 0L, expectedJoinerName = null, nearbyJoiners = emptyList(), backupKeyStatus = null, backupKeyError = null, isBackupKeyBusy = false, pendingBackupFileData = null, backupRecoveryError = null, isRecoveringWithBackup = false) }
         persist(); syncLocationRuntime(); if (id?.enrolled == true) loadHouse() else if (fams.getOrNull(index)?.pairingCode != null) startPolling()
     }
 

@@ -42,6 +42,8 @@ data class Family(
     val tlsCertSha256: String? = null,
     /** Game Room redesign: the voice-lobby explanation shows only until a join lands for this family. */
     val hasJoinedLobbyOnce: Boolean = false,
+    /** House intercom: the dismissed announcement id for this family (device-only; absent = none). */
+    val dismissedAnnouncementId: String? = null,
 ) {
     val id: String get() = identity.memberHex()
 }
@@ -85,6 +87,7 @@ class FamilyStore(context: Context) {
                 missedCalls = MissedCallNotesCodec.decode(p.getOrNull(22) ?: ""),
                 tlsCertSha256 = p.getOrNull(23)?.takeIf { it.isNotEmpty() },
                 hasJoinedLobbyOnce = p.getOrNull(24) == "1",
+                dismissedAnnouncementId = p.getOrNull(25)?.takeIf { it.isNotEmpty() },
             )
         }
     }
@@ -113,6 +116,7 @@ class FamilyStore(context: Context) {
                 MissedCallNotesCodec.encode(f.missedCalls),
                 f.tlsCertSha256 ?: "",
                 if (f.hasJoinedLobbyOnce) "1" else "0",
+                f.dismissedAnnouncementId ?: "",
             ).joinToString(SEP)
         }
         val cipher = Cipher.getInstance(TRANSFORMATION); cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
