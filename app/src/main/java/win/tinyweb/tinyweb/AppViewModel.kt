@@ -37,6 +37,11 @@ import win.tinyweb.wire.NodeGroup
 import win.tinyweb.wire.NodeHttpException
 import win.tinyweb.wire.NodeUser
 import win.tinyweb.wire.VisibilityLevel
+import win.tinyweb.wire.NodePhotoComment
+import win.tinyweb.wire.NodePhotoPost
+import win.tinyweb.wire.NodeWallPhoto
+import win.tinyweb.wire.PhotoWallSeen
+import win.tinyweb.wire.Photos
 import win.tinyweb.wire.PayloadV2
 import win.tinyweb.wire.Records
 import win.tinyweb.wire.ShareRecipientSet
@@ -80,7 +85,7 @@ data class ChatLine(
     val replyToId: String? = null, val replyPreview: String? = null,
 )
 
-enum class Screen { FIRST_RUN, PENDING, HOUSE, LIVING_ROOM, KITCHEN, BEDROOM, CHAT, SETTINGS, FRONT_DOOR, ADD_FAMILY, SCAN_ENTRY, FAMILY_MAP, TV_PLAYER, GAME_ROOM, GAME_MATCH, TROPHY_SHELF, PERSON, MONITORING_MEMBER, MONITORING_THREAD }
+enum class Screen { FIRST_RUN, PENDING, HOUSE, LIVING_ROOM, KITCHEN, BEDROOM, CHAT, SETTINGS, FRONT_DOOR, ADD_FAMILY, SCAN_ENTRY, FAMILY_MAP, TV_PLAYER, GAME_ROOM, GAME_MATCH, TROPHY_SHELF, PERSON, MONITORING_MEMBER, MONITORING_THREAD, PHOTO_WALL, PHOTO_DETAIL, PHOTO_SLIDESHOW }
 
 /** A missed call left at the top of that person's bedroom (persisted per family on this device). */
 data class MissedCallNote(val memberHex: String, val atSeconds: Long, val isVideo: Boolean)
@@ -226,6 +231,18 @@ data class UiState(
     val monitoringThreadTargetMessageId: String? = null,
     val monitoringThreadTargetRecordId: Long? = null,
     val monitoringThreadTargetIsJumpable: Boolean = true,
+    // Photo wall (types 184 + 165 + 176): the feed from GET /photo-posts, the wall strip from type-165 announcements, per-photo comments and images.
+    val wallPosts: List<NodePhotoPost> = emptyList(),
+    val wallPhotos: List<NodeWallPhoto> = emptyList(),
+    val unseenPhotoCount: Int = 0,
+    val photoWallError: String? = null,
+    val wallPhotoPostError: String? = null,
+    val isPostingWallPhoto: Boolean = false,
+    val feedComments: Map<String, List<NodePhotoComment>> = emptyMap(),
+    val feedCommentErrors: Map<String, String> = emptyMap(),
+    val photoImages: Map<String, android.graphics.Bitmap> = emptyMap(),
+    val wallPhotoFailedIds: Set<String> = emptySet(),
+    val photoDetailBlobId: String = "",
 ) {
     val identity: Identity? get() = families.getOrNull(activeFamily)?.identity
 }
@@ -292,6 +309,15 @@ fun monitoringLevelBanner(level: VisibilityLevel?): String? = when (level) {
     VisibilityLevel.RECIPIENTS_AND_TIMES -> "People & times only"
     else -> null
 }
+
+/** Author label for a photo post/comment: "You" for my own member key, else the member's name (short hex fallback handled by callers with the members list). */
+fun photoAuthorLabel(pubkeyHex: String, myMemberHex: String?, members: List<NodeUser>): String {
+    if (!myMemberHex.isNullOrBlank() && pubkeyHex.equals(myMemberHex, ignoreCase = true)) return "You"
+    return members.firstOrNull { it.pubkeyHex.equals(pubkeyHex, ignoreCase = true) }?.username ?: pubkeyHex.take(8)
+}
+
+/** Comment-count wording for the slideshow detail ("1 comment" / "N comments"). */
+fun photoCommentCountLabel(count: Int): String = if (count == 1) "1 comment" else "$count comments"
 
 /** Plain-words role for the people list. */
 fun familyRoleDisplayName(role: String): String = when (role) {
@@ -974,7 +1000,200 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         loadLocations()
     }
 
-    fun openLivingRoom() { _state.update { it.copy(screen = Screen.LIVING_ROOM) }; loadHouse(); loadWatch(); loadTv(); startTvPolling() }
+    fun openLivingRoom() { _state.update { it.copy(screen = Screen.LIVING_ROOM) }; loadHouse(); loadWatch(); loadTv(); startTvPolling(); refreshPhotoPosts() }
+
+    // ---- Photo wall (types 184 + 165 + 176) ----
+
+    private fun photoSeenPrefs() =
+        getApplication<Application>().getSharedPreferences("photos_seen", android.content.Context.MODE_PRIVATE)
+
+    private fun photoSeenKey(familyId: String): String = "photos.seen.v1.$familyId"
+
+    private fun photoSeenMarker(): String? {
+        val fam = family() ?: return null
+        return photoSeenPrefs().getString(photoSeenKey(fam.id), null)
+    }
+
+    fun recomputeUnseenPhotoCount() {
+        val fam = family()
+        if (fam == null) { _state.update { it.copy(unseenPhotoCount = 0) }; return }
+        val count = PhotoWallSeen.unseenCount(_state.value.wallPosts, identity()?.memberHex(), photoSeenMarker())
+        _state.update { it.copy(unseenPhotoCount = count) }
+    }
+
+    fun markPhotoWallSeen() {
+        val fam = family() ?: return
+        val newest = _state.value.wallPosts.firstOrNull() ?: return
+        photoSeenPrefs().edit().putString(photoSeenKey(fam.id), PhotoWallSeen.markerString(newest)).apply()
+        recomputeUnseenPhotoCount()
+    }
+
+    fun openPhotoWall() {
+        _state.update { it.copy(screen = Screen.PHOTO_WALL) }
+        viewModelScope.launch {
+            try { refreshPhotoPostsInternal() } catch (e: Exception) { /* already surfaced in state */ }
+            markPhotoWallSeen()
+        }
+    }
+
+    fun openPhotoSlideshow() {
+        _state.update { it.copy(screen = Screen.PHOTO_SLIDESHOW) }
+        refreshPhotoPosts()
+    }
+
+    fun openPhotoDetail(post: NodePhotoPost) {
+        _state.update { it.copy(photoDetailBlobId = post.blobId.lowercase(), screen = Screen.PHOTO_DETAIL) }
+        loadFeedComments(post.blobId)
+    }
+
+    fun backToPhotoWall() { _state.update { it.copy(screen = Screen.PHOTO_WALL) } }
+
+    fun refreshPhotoPosts() {
+        viewModelScope.launch {
+            try { refreshPhotoPostsInternal() } catch (e: Exception) { /* surfaced in state */ }
+        }
+    }
+
+    /** Loads the wall feed + strip. A failure keeps last-good posts and records photoWallError — never renders as "wall is empty". */
+    private suspend fun refreshPhotoPostsInternal() {
+        val id = identity() ?: return
+        if (!id.enrolled) return
+        val familyIndex = _state.value.activeFamily
+        try {
+            val fetched = withContext(Dispatchers.IO) { client().photoPosts(id) }
+            if (_state.value.activeFamily != familyIndex) return
+            _state.update { it.copy(wallPosts = Photos.sortedPosts(fetched), photoWallError = null) }
+            recomputeUnseenPhotoCount()
+        } catch (e: Exception) {
+            if (_state.value.activeFamily != familyIndex) return
+            android.util.Log.e("TinyWebPhotos", "photo wall fetch failed; keeping last known wall: ${HumanError.detail(e)}", e)
+            _state.update { it.copy(photoWallError = HumanError.forThrowable(e)) }
+        }
+        loadPhotoWallStripInternal(id, familyIndex)
+    }
+
+    /** Wall strip: live photo announcements via GET /content/recent?content_type=165, newest version per blob wins. */
+    private suspend fun loadPhotoWallStripInternal(id: Identity, familyIndex: Int) {
+        try {
+            val fetched = withContext(Dispatchers.IO) { client().contentRecent(id, id.memberHex(), win.tinyweb.wire.ContentTypes.BLOB_ANNOUNCEMENT, 100) }
+            if (_state.value.activeFamily != familyIndex) return
+            val records = fetched.filter { it.contentType == win.tinyweb.wire.ContentTypes.BLOB_ANNOUNCEMENT }
+                .map { Photos.blobAnnouncementInEnvelope(it.envelope) }
+            _state.update { it.copy(wallPhotos = Photos.wallPhotos(records)) }
+        } catch (e: Exception) {
+            if (_state.value.activeFamily != familyIndex) return
+            android.util.Log.e("TinyWebPhotos", "photo wall strip fetch failed: ${HumanError.detail(e)}", e)
+            if (_state.value.wallPosts.isEmpty()) _state.update { it.copy(photoWallError = HumanError.forThrowable(e)) }
+        }
+    }
+
+    /** Image bytes for one wall photo, cached as a Bitmap; failures land in wallPhotoFailedIds so the view can retry, never spin forever. */
+    fun fetchWallPhotoImage(blobIdHex: String) {
+        val idHex = blobIdHex.trim().lowercase()
+        if (idHex.isEmpty() || _state.value.photoImages.containsKey(idHex)) return
+        val id = identity() ?: return
+        if (!id.enrolled) return
+        viewModelScope.launch {
+            try {
+                val bytes = withContext(Dispatchers.IO) { client().getBlob(id, idHex) }
+                if (Hex.encode(Crypto.sha256(bytes)) != idHex) throw IllegalStateException("blob $idHex failed its content-hash check")
+                val bmp = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                    ?: throw IllegalStateException("blob $idHex could not be decoded as an image")
+                _state.update { it.copy(photoImages = it.photoImages + (idHex to bmp), wallPhotoFailedIds = it.wallPhotoFailedIds - idHex) }
+            } catch (e: Exception) {
+                android.util.Log.e("TinyWebPhotos", "wall photo fetch failed for blob ${idHex.take(8)}: ${HumanError.detail(e)}", e)
+                _state.update { it.copy(wallPhotoFailedIds = it.wallPhotoFailedIds + idHex) }
+            }
+        }
+    }
+
+    fun wallPhotoFailed(blobIdHex: String): Boolean = _state.value.wallPhotoFailedIds.contains(blobIdHex.lowercase())
+
+    fun feedCommentsFor(blobIdHex: String): List<NodePhotoComment> =
+        _state.value.feedComments[blobIdHex.trim().lowercase()] ?: emptyList()
+
+    fun loadFeedComments(blobIdHex: String) {
+        val idHex = blobIdHex.trim().lowercase()
+        val id = identity() ?: return
+        if (!id.enrolled || idHex.isEmpty()) return
+        _state.update { it.copy(feedCommentErrors = it.feedCommentErrors - idHex) }
+        viewModelScope.launch {
+            try {
+                val fetched = withContext(Dispatchers.IO) { client().photoComments(id, idHex, 0L) }
+                _state.update { it.copy(feedComments = it.feedComments + (idHex to fetched)) }
+            } catch (e: Exception) {
+                android.util.Log.e("TinyWebPhotos", "photo comments fetch failed: ${HumanError.detail(e)}", e)
+                _state.update { it.copy(feedCommentErrors = it.feedCommentErrors + (idHex to HumanError.forThrowable(e))) }
+            }
+        }
+    }
+
+    fun sendFeedComment(blobIdHex: String, text: String) {
+        val trimmed = text.trim()
+        val idHex = blobIdHex.trim().lowercase()
+        if (trimmed.isEmpty() || idHex.isEmpty()) return
+        val id = identity() ?: return
+        _state.update { it.copy(feedCommentErrors = it.feedCommentErrors - idHex) }
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    val env = Photos.buildPhotoCommentEnvelope(id, idHex, trimmed, System.currentTimeMillis() / 1000)
+                    client().submitPhotoComment(id, env)
+                }
+                loadFeedComments(idHex)
+            } catch (e: Exception) {
+                android.util.Log.e("TinyWebPhotos", "photo comment post failed: ${HumanError.detail(e)}", e)
+                _state.update { it.copy(feedCommentErrors = it.feedCommentErrors + (idHex to HumanError.forThrowable(e))) }
+            }
+        }
+    }
+
+    /**
+     * Prepares a picked photo and posts it: JPEG bytes are
+     * announced (165) then uploaded, THEN the signed 184 post
+     * carries the caption. Every failure lands in
+     * wallPhotoPostError in plain words — never silent.
+     */
+    fun postWallPhoto(imageData: ByteArray, caption: String) {
+        if (_state.value.isPostingWallPhoto) return
+        val id = identity()
+        if (id == null || !id.enrolled) {
+            _state.update { it.copy(wallPhotoPostError = "That photo couldn't be posted. ${HumanError.NOT_A_MEMBER}") }
+            return
+        }
+        _state.update { it.copy(wallPhotoPostError = null, isPostingWallPhoto = true) }
+        val trimmedCaption = caption.trim()
+        viewModelScope.launch {
+            try {
+                val blobIdHex = withContext(Dispatchers.IO) {
+                    val jpeg = PhotoWallImagePrep.prepareJPEG(imageData)
+                    val blobId = Hex.encode(Crypto.sha256(jpeg))
+                    val announcement = Photos.buildBlobAnnouncementEnvelope(id, jpeg, kind = "photo", filename = "", now = System.currentTimeMillis() / 1000)
+                    client().submitContent(id, announcement)
+                    client().putBlob(id, blobId, jpeg)
+                    blobId
+                }
+                try {
+                    withContext(Dispatchers.IO) {
+                        val env = Photos.buildPhotoPostEnvelope(id, blobIdHex, trimmedCaption, System.currentTimeMillis() / 1000)
+                        client().submitPhotoPost(id, env)
+                    }
+                } catch (e: Exception) {
+                    android.util.Log.e("TinyWebPhotos", "photo post submit failed after upload: ${HumanError.detail(e)}", e)
+                    _state.update { it.copy(wallPhotoPostError = "Your photo is on the wall, but it was posted without its caption — the caption couldn't be saved. ${HumanError.forThrowable(e)}") }
+                }
+                refreshPhotoPostsInternal()
+            } catch (e: PhotoWallImagePrep.PrepException) {
+                android.util.Log.e("TinyWebPhotos", "photo prep failed: ${e.message}", e)
+                _state.update { it.copy(wallPhotoPostError = "That photo couldn't be posted. ${e.message}") }
+            } catch (e: Exception) {
+                android.util.Log.e("TinyWebPhotos", "photo post failed: ${HumanError.detail(e)}", e)
+                _state.update { it.copy(wallPhotoPostError = "That photo couldn't be posted. ${HumanError.forThrowable(e)}") }
+            } finally {
+                _state.update { it.copy(isPostingWallPhoto = false) }
+            }
+        }
+    }
 
     // ---- K5: Watch library, player ----
 
@@ -2925,6 +3144,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             BackAction.OpenSettings -> goSettings()
             BackAction.OpenPerson -> backToPerson()
             BackAction.OpenMonitoringMember -> backToMonitoringMember()
+            BackAction.OpenPhotoWall -> backToPhotoWall()
         }
     }
 
@@ -3626,7 +3846,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         callMachine?.endCall(); callMachine = null; callSince = 0L; closeCallEngine()
         val missed = fams.getOrNull(index)?.missedCalls?.toMap() ?: emptyMap()
         _state.update { it.copy(call = CallSnapshot(), missedCalls = missed, callError = null) }
-        _state.update { it.copy(activeFamily = index, screen = if (id?.enrolled == true) Screen.HOUSE else Screen.PENDING, members = emptyList(), groups = emptyList(), bulletin = null, chatLines = emptyList(), replyTo = null, locations = emptyList(), placeNames = emptyMap(), locationMessage = null, rsvpsByEvent = emptyMap(), rsvpErrorsByEvent = emptyMap(), rsvpPostingEventIds = emptySet(), chores = emptyList(), choresError = null, choreNotice = null, chorePostingIds = emptySet(), familyRoles = emptyList(), pairingCode = fams.getOrNull(index)?.pairingCode, parentInviteId = fams.getOrNull(index)?.parentInviteId, parentInviteCreatedAt = fams.getOrNull(index)?.parentInviteCreatedAt ?: 0L, expectedJoinerName = null, nearbyJoiners = emptyList()) }
+        _state.update { it.copy(activeFamily = index, screen = if (id?.enrolled == true) Screen.HOUSE else Screen.PENDING, members = emptyList(), groups = emptyList(), bulletin = null, chatLines = emptyList(), replyTo = null, locations = emptyList(), placeNames = emptyMap(), locationMessage = null, rsvpsByEvent = emptyMap(), rsvpErrorsByEvent = emptyMap(), rsvpPostingEventIds = emptySet(), chores = emptyList(), choresError = null, choreNotice = null, chorePostingIds = emptySet(), familyRoles = emptyList(), wallPosts = emptyList(), wallPhotos = emptyList(), unseenPhotoCount = 0, photoWallError = null, wallPhotoPostError = null, isPostingWallPhoto = false, feedComments = emptyMap(), feedCommentErrors = emptyMap(), photoImages = emptyMap(), wallPhotoFailedIds = emptySet(), photoDetailBlobId = "", pairingCode = fams.getOrNull(index)?.pairingCode, parentInviteId = fams.getOrNull(index)?.parentInviteId, parentInviteCreatedAt = fams.getOrNull(index)?.parentInviteCreatedAt ?: 0L, expectedJoinerName = null, nearbyJoiners = emptyList()) }
         persist(); syncLocationRuntime(); if (id?.enrolled == true) loadHouse() else if (fams.getOrNull(index)?.pairingCode != null) startPolling()
     }
 

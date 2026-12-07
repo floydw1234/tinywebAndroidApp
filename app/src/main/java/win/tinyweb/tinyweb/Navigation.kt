@@ -19,6 +19,7 @@ enum class BackAction {
     OpenSettings,
     OpenPerson,
     OpenMonitoringMember,
+    OpenPhotoWall,
 }
 
 /**
@@ -63,5 +64,8 @@ fun backActionFor(state: UiState): BackAction {
         Screen.PERSON -> BackAction.OpenSettings
         Screen.MONITORING_MEMBER -> BackAction.OpenPerson
         Screen.MONITORING_THREAD -> BackAction.OpenMonitoringMember
+        Screen.PHOTO_WALL -> BackAction.OpenLivingRoom
+        Screen.PHOTO_DETAIL -> BackAction.OpenPhotoWall
+        Screen.PHOTO_SLIDESHOW -> BackAction.OpenLivingRoom
     }
 }

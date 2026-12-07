@@ -128,6 +128,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
@@ -270,6 +271,9 @@ fun TinyWebApp(vm: AppViewModel = viewModel()) {
             Screen.PERSON -> PersonScreen(vm, s)
             Screen.MONITORING_MEMBER -> MonitoringMemberScreen(vm, s)
             Screen.MONITORING_THREAD -> MonitoringThreadScreen(vm, s)
+            Screen.PHOTO_WALL -> PhotoWallScreen(vm, s)
+            Screen.PHOTO_DETAIL -> PhotoDetailScreen(vm, s)
+            Screen.PHOTO_SLIDESHOW -> PhotoSlideshowScreen(vm, s)
         }
     }
     if (s.call.phase != CallPhase.IDLE) CallOverlay(vm, s)
@@ -1029,8 +1033,32 @@ private fun TvCard(vm: AppViewModel, s: UiState) {
 
 @Composable
 private fun LivingRoomScreen(vm: AppViewModel, s: UiState) {
+    val apps = s.enabledApps
+    fun appOn(name: String) = apps == null || name in apps
     Column(Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         BackTitleRow("Living Room") { vm.goHouse() }
+        if (appOn("photos")) {
+            GlassRoomCard(onClick = { vm.openPhotoWall() }, modifier = Modifier.fillMaxWidth()) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Icon(Icons.Filled.CameraAlt, contentDescription = null, modifier = Modifier.size(28.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("Photo Wall", fontWeight = FontWeight.SemiBold)
+                        if (s.unseenPhotoCount > 0) Text("${s.unseenPhotoCount} new", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+                    }
+                    Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+            GlassRoomCard(onClick = { vm.openPhotoSlideshow() }, modifier = Modifier.fillMaxWidth()) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(28.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("Photo Wall", fontWeight = FontWeight.SemiBold)
+                        Text("Slideshow", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
         s.bulletin?.let { b ->
             Card(onClick = { vm.openGroupChat(b) }, modifier = Modifier.fillMaxWidth()) { Column(Modifier.padding(14.dp)) {
                 Text("📋 Family bulletin — ${b.name}", fontWeight = FontWeight.SemiBold); Text("Everyone in the family")
@@ -1049,6 +1077,211 @@ private fun LivingRoomScreen(vm: AppViewModel, s: UiState) {
         if (s.groups.isEmpty()) Text("No group conversations yet.")
         TvCard(vm, s)
         ShelfList(vm, s)
+    }
+}
+
+@Composable
+private fun PhotoImageView(vm: AppViewModel, s: UiState, blobIdHex: String) {
+    val id = blobIdHex.lowercase()
+    LaunchedEffect(id) { vm.fetchWallPhotoImage(id) }
+    val bmp = s.photoImages[id]
+    when {
+        bmp != null -> Image(bmp.asImageBitmap(), contentDescription = null, modifier = Modifier.fillMaxWidth().clip(androidx.compose.foundation.shape.RoundedCornerShape(20.dp)))
+        s.wallPhotoFailedIds.contains(id) -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("This photo couldn't load.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Button(onClick = { vm.fetchWallPhotoImage(id) }) { Text("Try again") }
+        }
+        else -> Text("Loading photo…", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(24.dp))
+    }
+}
+
+@Composable
+private fun PhotoCommentList(vm: AppViewModel, s: UiState, blobIdHex: String) {
+    val comments = s.feedComments[blobIdHex.lowercase()].orEmpty()
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        s.feedCommentErrors[blobIdHex.lowercase()]?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        if (comments.isEmpty()) Text("No comments yet", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        comments.forEach { comment ->
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(photoAuthorLabel(comment.memberPubkey, s.identity?.memberHex(), s.members), fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodySmall)
+                    Text(fmtTime(comment.createdAt), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Text(comment.text, style = MaterialTheme.typography.bodyMedium)
+            }
+        }
+    }
+}
+
+@Composable
+private fun PhotoCommentComposer(vm: AppViewModel, blobIdHex: String) {
+    var commentText by remember(blobIdHex) { mutableStateOf("") }
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text("Add a comment", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodySmall)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(commentText, { commentText = it }, label = { Text("Write a comment") }, modifier = Modifier.weight(1f))
+            Button(
+                onClick = { val text = commentText; commentText = ""; vm.sendFeedComment(blobIdHex, text) },
+                enabled = commentText.isNotBlank(),
+            ) { Text("Post") }
+        }
+    }
+}
+
+@Composable
+private fun PhotoPostCard(vm: AppViewModel, s: UiState, post: win.tinyweb.wire.NodePhotoPost) {
+    LaunchedEffect(post.blobId) { vm.loadFeedComments(post.blobId) }
+    Card(onClick = { vm.openPhotoDetail(post) }, modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(photoAuthorLabel(post.posterMemberPubkey, s.identity?.memberHex(), s.members), fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                Text(fmtTime(post.createdAt), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            PhotoImageView(vm, s, post.blobId)
+            if (post.caption.isNotEmpty()) Text("${photoAuthorLabel(post.posterMemberPubkey, s.identity?.memberHex(), s.members)} ${post.caption}", style = MaterialTheme.typography.bodyMedium)
+            Text(photoCommentCountLabel(post.commentCount), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            PhotoCommentList(vm, s, post.blobId)
+            PhotoCommentComposer(vm, post.blobId)
+        }
+    }
+}
+
+@Composable
+private fun PhotoWallScreen(vm: AppViewModel, s: UiState) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var pendingImageData by remember { mutableStateOf<ByteArray?>(null) }
+    var captionDraft by remember { mutableStateOf("") }
+    var showCaption by remember { mutableStateOf(false) }
+    val picker = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.GetContent()
+    ) { uri ->
+        if (uri != null) {
+            // A failed load hands over empty data on purpose: image
+            // preparation then fails with the plain unreadable-photo
+            // error in the feed instead of the pick failing silently.
+            pendingImageData = try {
+                context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: ByteArray(0)
+            } catch (e: Exception) { ByteArray(0) }
+            captionDraft = ""
+            showCaption = true
+        }
+    }
+    Column(Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        BackTitleRow("Photo Wall") { vm.openLivingRoom() }
+        Button(onClick = { picker.launch("image/*") }, enabled = !s.isPostingWallPhoto) { Text(if (s.isPostingWallPhoto) "Posting…" else "Add photo") }
+        s.wallPhotoPostError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        if (s.wallPosts.isEmpty()) {
+            if (s.photoWallError != null) Text("Photos couldn't load: ${s.photoWallError}", color = MaterialTheme.colorScheme.error)
+            else Text("No photos on the wall yet.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        } else {
+            s.photoWallError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            s.wallPosts.forEach { post -> PhotoPostCard(vm, s, post) }
+        }
+    }
+    if (showCaption) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { if (!s.isPostingWallPhoto) showCaption = false },
+            title = { Text("New Photo") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    pendingImageData?.let { bytes ->
+                        val bmp = remember(bytes) { android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }
+                        if (bmp != null) Image(bmp.asImageBitmap(), contentDescription = null, modifier = Modifier.fillMaxWidth())
+                    }
+                    OutlinedTextField(captionDraft, { captionDraft = it }, label = { Text("Add a caption (optional)") })
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = { val pending = pendingImageData; val caption = captionDraft; if (pending != null) vm.postWallPhoto(pending, caption); showCaption = false },
+                    enabled = !s.isPostingWallPhoto && pendingImageData != null,
+                ) { Text(if (s.isPostingWallPhoto) "Posting…" else "Post") }
+            },
+            dismissButton = { TextButton(onClick = { showCaption = false }, enabled = !s.isPostingWallPhoto) { Text("Cancel") } },
+        )
+    }
+}
+
+@Composable
+private fun PhotoDetailScreen(vm: AppViewModel, s: UiState) {
+    val post = s.wallPosts.firstOrNull { it.blobId.equals(s.photoDetailBlobId, ignoreCase = true) }
+    Column(Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        BackTitleRow("Photo") { vm.backToPhotoWall() }
+        if (post == null) {
+            Text("This photo isn't on the wall anymore.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        } else {
+            LaunchedEffect(post.blobId) { vm.loadFeedComments(post.blobId) }
+            PhotoImageView(vm, s, post.blobId)
+            if (post.caption.isNotEmpty()) Text("${photoAuthorLabel(post.posterMemberPubkey, s.identity?.memberHex(), s.members)} ${post.caption}", style = MaterialTheme.typography.bodyMedium)
+            Text("Comments", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            PhotoCommentList(vm, s, post.blobId)
+            PhotoCommentComposer(vm, post.blobId)
+        }
+    }
+}
+
+@Composable
+private fun PhotoSlideshowScreen(vm: AppViewModel, s: UiState) {
+    val slideshow = remember { PhotoWallSlideshow() }
+    var uiEpoch by remember { mutableStateOf(0) }
+    val posts = s.wallPosts
+    LaunchedEffect(posts.size) { slideshow.clamp(posts.size); uiEpoch++ }
+    val post = slideshow.currentPost(posts)
+    // Auto-advance on the iOS interval; timerEpoch resets the sleep on manual moves, pause stops ticks.
+    LaunchedEffect(slideshow.timerEpoch, slideshow.isPaused, posts.size, uiEpoch) {
+        if (posts.size <= 1 || slideshow.isPaused) return@LaunchedEffect
+        kotlinx.coroutines.delay(PhotoWallSlideshow.ADVANCE_INTERVAL_SECONDS * 1000)
+        slideshow.tick(posts.size); uiEpoch++
+    }
+    // Prefetch the next photo so the wrap does not stall on a load.
+    LaunchedEffect(post?.blobId, posts.size) {
+        val current = post ?: return@LaunchedEffect
+        if (posts.size > 1) {
+            val index = posts.indexOfFirst { it.blobId == current.blobId }
+            if (index >= 0) vm.fetchWallPhotoImage(posts[(index + 1) % posts.size].blobId)
+        }
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            BackTitleRow("Photo Wall") { vm.openLivingRoom() }
+            if (slideshow.isPaused && posts.isNotEmpty()) Text("Paused", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+        }
+        if (posts.isEmpty()) {
+            Text("No photos on the wall yet", fontWeight = FontWeight.SemiBold)
+            s.photoWallError?.let { Text("Photos couldn't load: $it", color = MaterialTheme.colorScheme.error) }
+        } else if (post != null) {
+            var dragTotal by remember(post.blobId) { mutableStateOf(0f) }
+            Box(
+                Modifier.fillMaxWidth()
+                    .pointerInput(posts.size) {
+                        detectTapGestures(onTap = { slideshow.togglePause(); uiEpoch++ })
+                    }
+                    .pointerInput(posts.size) {
+                        detectHorizontalDragGestures(
+                            onDragEnd = {
+                                if (dragTotal <= -40f) slideshow.advance(posts.size)
+                                else if (dragTotal >= 40f) slideshow.goBack(posts.size)
+                                dragTotal = 0f; uiEpoch++
+                            },
+                            onHorizontalDrag = { _, amount -> dragTotal += amount },
+                        )
+                    }
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PhotoImageView(vm, s, post.blobId)
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(photoAuthorLabel(post.posterMemberPubkey, s.identity?.memberHex(), s.members), fontWeight = FontWeight.SemiBold)
+                        if (post.caption.isNotEmpty()) Text(post.caption, style = MaterialTheme.typography.titleMedium)
+                        Text(photoCommentCountLabel(post.commentCount), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = { slideshow.goBack(posts.size); uiEpoch++ }) { Text("Previous") }
+                OutlinedButton(onClick = { slideshow.togglePause(); uiEpoch++ }) { Text(if (slideshow.isPaused) "Resume" else "Pause") }
+                OutlinedButton(onClick = { slideshow.advance(posts.size); uiEpoch++ }) { Text("Next") }
+            }
+        }
     }
 }
 

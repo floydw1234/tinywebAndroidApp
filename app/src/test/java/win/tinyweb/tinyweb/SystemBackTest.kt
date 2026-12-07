@@ -126,6 +126,9 @@ class SystemBackTest {
             Screen.PERSON to BackAction.OpenSettings,
             Screen.MONITORING_MEMBER to BackAction.OpenPerson,
             Screen.MONITORING_THREAD to BackAction.OpenMonitoringMember,
+            Screen.PHOTO_WALL to BackAction.OpenLivingRoom,
+            Screen.PHOTO_DETAIL to BackAction.OpenPhotoWall,
+            Screen.PHOTO_SLIDESHOW to BackAction.OpenLivingRoom,
         )
         assertEquals(Screen.entries.toSet(), expected.keys)
         for ((screen, action) in expected) {
