@@ -252,6 +252,19 @@ internal fun setOutErrorMessage(error: Throwable, gameName: String): String {
     return "$gameName didn't set out — $reason."
 }
 
+/**
+ * Bedrooms shown in the viewer's House: every member except the viewer
+ * (iOS `HouseViewModel.bedrooms`, commit 4ad93a0). The owner never sees
+ * their own bedroom tile; every other member still sees it in theirs.
+ * Case-insensitive; a null/unknown viewer excludes nothing.
+ */
+fun bedroomMembers(members: List<NodeUser>, myMemberHex: String?): List<NodeUser> =
+    members.filter { !it.pubkeyHex.equals(myMemberHex, ignoreCase = true) }
+
+/** True when [memberHex] is the viewer's own member pubkey (case-insensitive). */
+fun isOwnBedroomMember(memberHex: String, myMemberHex: String?): Boolean =
+    memberHex.equals(myMemberHex, ignoreCase = true)
+
 /** Flag-count badge for one member row; 0 (no badge) when absent. Lookup is case-insensitive. */
 fun monitoringBadgeCount(counts: Map<String, Int>, memberHex: String): Int =
     counts.entries.firstOrNull { it.key.equals(memberHex, ignoreCase = true) }?.value ?: 0
@@ -947,6 +960,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun enterBedroom(member: NodeUser) {
+        // You cannot open your own room (iOS AppModel.selectPerson
+        // self-guard, commit 4ad93a0). Defense in depth: the tile is
+        // already hidden, but other callers / stale state must not
+        // open the own room either.
+        if (isOwnBedroomMember(member.pubkeyHex, identity()?.memberHex())) return
         // K33: entering the room no longer clears the unread badge.
         // The badge lives on the room's Message button and clears when
         // the chat itself is opened (openDirectChat marks entered),

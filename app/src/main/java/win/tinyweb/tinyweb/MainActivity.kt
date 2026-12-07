@@ -823,15 +823,14 @@ private fun HouseScreen(vm: AppViewModel, s: UiState) {
         s.identity?.let { Text("Welcome, ${it.displayName}") }
         Text("Bedrooms", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(s.members, key = { it.pubkeyHex }) { m ->
-                val mine = m.pubkeyHex.equals(s.identity?.memberHex(), true)
+            items(bedroomMembers(s.members, s.identity?.memberHex()), key = { it.pubkeyHex }) { m ->
                 val badge = s.badges[m.pubkeyHex.lowercase()] ?: 0
                 GlassRoomCard(onClick = { vm.enterBedroom(m) }) {
                     // The iPhone's bedroom tiles: a door
                     // icon over the name.
                     Icon(Icons.Filled.DoorFront, contentDescription = null, modifier = Modifier.size(28.dp).align(Alignment.CenterHorizontally))
-                    Text(if (mine) "${m.username} (You)" else m.username, fontWeight = FontWeight.SemiBold, modifier = Modifier.align(Alignment.CenterHorizontally))
-                    Text(if (mine) "Your door" else "Door", modifier = Modifier.align(Alignment.CenterHorizontally))
+                    Text(m.username, fontWeight = FontWeight.SemiBold, modifier = Modifier.align(Alignment.CenterHorizontally))
+                    Text("Door", modifier = Modifier.align(Alignment.CenterHorizontally))
                     if (badge > 0) Text("$badge new", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold, modifier = Modifier.align(Alignment.CenterHorizontally))
                 }
             }
