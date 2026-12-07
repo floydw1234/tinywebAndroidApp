@@ -12,6 +12,28 @@ import javax.crypto.spec.GCMParameterSpec
 import win.tinyweb.wire.Hex
 import win.tinyweb.wire.Identity
 
+/**
+ * Where a family's dataset lives: `home` is the family's own box, `hosted`
+ * means this family's dataset lives on another family's box, and `clan` is a
+ * clan record. Nothing creates `hosted`/`clan` records yet — the field exists
+ * so those records need no storage migration later (mirrors iOS FamilyKind).
+ */
+enum class FamilyKind(val wire: String) {
+    HOME("home"), HOSTED("hosted"), CLAN("clan");
+
+    val kindCaption: String? get() = when (this) {
+        HOME -> null
+        HOSTED -> "Hosted family"
+        CLAN -> "Clan"
+    }
+
+    companion object {
+        /** Tolerant wire decode: unknown or absent values load as [HOME]. */
+        fun fromWire(value: String?): FamilyKind =
+            entries.firstOrNull { it.wire == value?.trim()?.lowercase() } ?: HOME
+    }
+}
+
 /** One enrolled (or pending) family: identity + node + local per-family state. */
 data class Family(
     val identity: Identity,
@@ -44,8 +66,78 @@ data class Family(
     val hasJoinedLobbyOnce: Boolean = false,
     /** House intercom: the dismissed announcement id for this family (device-only; absent = none). */
     val dismissedAnnouncementId: String? = null,
+    /** Where this family's dataset lives; defaults to its own box (see [FamilyKind]). */
+    val kind: FamilyKind = FamilyKind.HOME,
 ) {
     val id: String get() = identity.memberHex()
+
+    /** List caption for non-home families; null for home families (iOS kindCaption). */
+    val kindCaption: String? get() = kind.kindCaption
+}
+
+/**
+ * One family's positional persisted line (fields joined by `|`, parsed by
+ * index with defaults for trailing fields). Extracted from [FamilyStore] so
+ * the format can be unit-tested without the Android Keystore; no field may
+ * contain `|` or a newline. The dismissed announcement id owns index 25
+ * and kind is the last field (index 26): lines without kind load as
+ * [FamilyKind.HOME], and saves always write both.
+ */
+object FamilyLineCodec {
+    private const val SEP = "|"
+
+    fun encode(f: Family): String {
+        val i = f.identity
+        return listOf(
+            Hex.encode(i.memberPubkey), Hex.encode(i.memberSecret), Hex.encode(i.devicePubkey), Hex.encode(i.deviceSecret),
+            i.displayName, i.deviceLabel, if (i.enrolled) "1" else "0", i.nodeBaseUrl,
+            f.recoverySecretHex ?: "", f.lastEntered.entries.joinToString(",") { "${it.key}=${it.value}" },
+            f.ownTexts.entries.joinToString(",") { "${it.key}=${java.util.Base64.getEncoder().encodeToString(it.value.toByteArray(Charsets.UTF_8))}" },
+            f.pairingCode ?: "",
+            f.pairingCertHex ?: "",
+            f.locationMode,
+            if (f.locationPrecise) "1" else "0",
+            f.locationStamp.toString(),
+            f.locLastLat?.toString() ?: "",
+            f.locLastLon?.toString() ?: "",
+            f.locLastPublishedAt.toString(),
+            f.watchStamp.toString(),
+            f.parentInviteId ?: "",
+            f.parentInviteCreatedAt.toString(),
+            MissedCallNotesCodec.encode(f.missedCalls),
+            f.tlsCertSha256 ?: "",
+            if (f.hasJoinedLobbyOnce) "1" else "0",
+            f.dismissedAnnouncementId ?: "",
+            f.kind.wire,
+        ).joinToString(SEP)
+    }
+
+    fun decode(line: String): Family? {
+        val p = line.split(SEP); if (p.size < 10) return null
+        val identity = Identity(Hex.decode(p[0]), Hex.decode(p[1]), Hex.decode(p[2]), Hex.decode(p[3]), p[4], p[5], p[6] == "1", p[7])
+        val last = mutableMapOf<String, Long>()
+        if (p[9].isNotEmpty()) p[9].split(",").forEach { kv -> val kvp = kv.split("="); if (kvp.size == 2) last[kvp[0]] = kvp[1].toLongOrNull() ?: 0L }
+        val own = mutableMapOf<String, String>()
+        if (p.size > 10 && p[10].isNotEmpty()) p[10].split(",").forEach { kv -> val kvp = kv.split("=", limit = 2); if (kvp.size == 2) own[kvp[0]] = String(java.util.Base64.getDecoder().decode(kvp[1]), Charsets.UTF_8) }
+        return Family(
+            identity, p[8].takeIf { it.isNotEmpty() }, last, own,
+            p.getOrNull(11)?.takeIf { it.isNotEmpty() }, p.getOrNull(12)?.takeIf { it.isNotEmpty() },
+            locationMode = p.getOrNull(13)?.takeIf { it.isNotEmpty() } ?: LocationModes.OFF,
+            locationPrecise = p.getOrNull(14) != "0",
+            locationStamp = p.getOrNull(15)?.toLongOrNull() ?: 0L,
+            locLastLat = p.getOrNull(16)?.toDoubleOrNull(),
+            locLastLon = p.getOrNull(17)?.toDoubleOrNull(),
+            locLastPublishedAt = p.getOrNull(18)?.toLongOrNull() ?: 0L,
+            watchStamp = p.getOrNull(19)?.toLongOrNull() ?: 0L,
+            parentInviteId = p.getOrNull(20)?.takeIf { it.isNotEmpty() },
+            parentInviteCreatedAt = p.getOrNull(21)?.toLongOrNull() ?: 0L,
+            missedCalls = MissedCallNotesCodec.decode(p.getOrNull(22) ?: ""),
+            tlsCertSha256 = p.getOrNull(23)?.takeIf { it.isNotEmpty() },
+            hasJoinedLobbyOnce = p.getOrNull(24) == "1",
+            dismissedAnnouncementId = p.getOrNull(25)?.takeIf { it.isNotEmpty() },
+            kind = FamilyKind.fromWire(p.getOrNull(26)),
+        )
+    }
 }
 
 /**
@@ -65,60 +157,13 @@ class FamilyStore(context: Context) {
             saveAll(f, 0); return f
         }
         if (plain.isBlank()) return emptyList()
-        return plain.split("\n").filter { it.isNotBlank() }.mapNotNull { line ->
-            val p = line.split(SEP); if (p.size < 10) return@mapNotNull null
-            val identity = Identity(Hex.decode(p[0]), Hex.decode(p[1]), Hex.decode(p[2]), Hex.decode(p[3]), p[4], p[5], p[6] == "1", p[7])
-            val last = mutableMapOf<String, Long>()
-            if (p[9].isNotEmpty()) p[9].split(",").forEach { kv -> val kvp = kv.split("="); if (kvp.size == 2) last[kvp[0]] = kvp[1].toLongOrNull() ?: 0L }
-            val own = mutableMapOf<String, String>()
-            if (p.size > 10 && p[10].isNotEmpty()) p[10].split(",").forEach { kv -> val kvp = kv.split("=", limit = 2); if (kvp.size == 2) own[kvp[0]] = String(Base64.decode(kvp[1], Base64.NO_WRAP), Charsets.UTF_8) }
-            Family(
-                identity, p[8].takeIf { it.isNotEmpty() }, last, own,
-                p.getOrNull(11)?.takeIf { it.isNotEmpty() }, p.getOrNull(12)?.takeIf { it.isNotEmpty() },
-                locationMode = p.getOrNull(13)?.takeIf { it.isNotEmpty() } ?: LocationModes.OFF,
-                locationPrecise = p.getOrNull(14) != "0",
-                locationStamp = p.getOrNull(15)?.toLongOrNull() ?: 0L,
-                locLastLat = p.getOrNull(16)?.toDoubleOrNull(),
-                locLastLon = p.getOrNull(17)?.toDoubleOrNull(),
-                locLastPublishedAt = p.getOrNull(18)?.toLongOrNull() ?: 0L,
-                watchStamp = p.getOrNull(19)?.toLongOrNull() ?: 0L,
-                parentInviteId = p.getOrNull(20)?.takeIf { it.isNotEmpty() },
-                parentInviteCreatedAt = p.getOrNull(21)?.toLongOrNull() ?: 0L,
-                missedCalls = MissedCallNotesCodec.decode(p.getOrNull(22) ?: ""),
-                tlsCertSha256 = p.getOrNull(23)?.takeIf { it.isNotEmpty() },
-                hasJoinedLobbyOnce = p.getOrNull(24) == "1",
-                dismissedAnnouncementId = p.getOrNull(25)?.takeIf { it.isNotEmpty() },
-            )
-        }
+        return plain.split("\n").filter { it.isNotBlank() }.mapNotNull { FamilyLineCodec.decode(it) }
     }
 
     fun activeIndex(): Int = prefs.getInt(KEY_ACTIVE, 0)
 
     fun saveAll(families: List<Family>, active: Int) {
-        val plain = families.joinToString("\n") { f ->
-            val i = f.identity
-            listOf(
-                Hex.encode(i.memberPubkey), Hex.encode(i.memberSecret), Hex.encode(i.devicePubkey), Hex.encode(i.deviceSecret),
-                i.displayName, i.deviceLabel, if (i.enrolled) "1" else "0", i.nodeBaseUrl,
-                f.recoverySecretHex ?: "", f.lastEntered.entries.joinToString(",") { "${it.key}=${it.value}" },
-                f.ownTexts.entries.joinToString(",") { "${it.key}=${Base64.encodeToString(it.value.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)}" },
-                f.pairingCode ?: "",
-                f.pairingCertHex ?: "",
-                f.locationMode,
-                if (f.locationPrecise) "1" else "0",
-                f.locationStamp.toString(),
-                f.locLastLat?.toString() ?: "",
-                f.locLastLon?.toString() ?: "",
-                f.locLastPublishedAt.toString(),
-                f.watchStamp.toString(),
-                f.parentInviteId ?: "",
-                f.parentInviteCreatedAt.toString(),
-                MissedCallNotesCodec.encode(f.missedCalls),
-                f.tlsCertSha256 ?: "",
-                if (f.hasJoinedLobbyOnce) "1" else "0",
-                f.dismissedAnnouncementId ?: "",
-            ).joinToString(SEP)
-        }
+        val plain = families.joinToString("\n") { FamilyLineCodec.encode(it) }
         val cipher = Cipher.getInstance(TRANSFORMATION); cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
         prefs.edit().putString(KEY_IV, Base64.encodeToString(cipher.iv, Base64.NO_WRAP))
             .putString(KEY_CT, Base64.encodeToString(cipher.doFinal(plain.toByteArray(Charsets.UTF_8)), Base64.NO_WRAP))
@@ -150,6 +195,5 @@ class FamilyStore(context: Context) {
         private const val PREFS = "tinyweb_families"
         private const val KEY_IV = "iv"; private const val KEY_CT = "ct"; private const val KEY_ACTIVE = "active"
         private const val ALIAS = "tinyweb_identity_key"; private const val TRANSFORMATION = "AES/GCM/NoPadding"
-        private const val SEP = "|"
     }
 }

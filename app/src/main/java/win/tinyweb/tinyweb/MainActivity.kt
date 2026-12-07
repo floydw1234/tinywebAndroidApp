@@ -280,6 +280,9 @@ fun TinyWebApp(vm: AppViewModel = viewModel()) {
     if (s.call.phase != CallPhase.IDLE) CallOverlay(vm, s)
     if (s.inGroupCall && !s.groupCallMinimized) GroupCallOverlay(vm, s)
     s.voiceNoteOffer?.let { VoiceNoteOfferDialog(vm, s, it) }
+    // Enrolled name step as a sheet over whichever screen the user is on
+    // (Settings / Front Door / Add Family); unenrolled scans stay full-screen.
+    if (s.showsNameStepSheet()) NameStepSheet(vm, s)
     }
     }
 }
@@ -665,9 +668,27 @@ private fun ScannerScreen(vm: AppViewModel) {
     }
 }
 
+/**
+ * The name step as a sheet for enrolled users adding a family (iOS 675eff2
+ * mirror): the scan/error messages live inside the sheet so a failed submit
+ * is visible, and dismissing it clears the entry route.
+ */
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@Composable
+private fun NameStepSheet(vm: AppViewModel, s: UiState) {
+    androidx.compose.material3.ModalBottomSheet(onDismissRequest = { vm.clearEntryRoute() }) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(if (s.entryRoute is win.tinyweb.wire.EntryRoute.Setup) "Set up your family" else "Join your family", style = MaterialTheme.typography.titleLarge)
+            s.scanMessage?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            s.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            ScannedNameStepContent(vm, s)
+            if (s.busy) Text("Working…")
+        }
+    }
+}
+
 @Composable
 private fun FirstRunScreen(vm: AppViewModel, s: UiState) {
-    var name by remember { mutableStateOf("") }
     val context = androidx.compose.ui.platform.LocalContext.current
     var cameraDenied by remember { mutableStateOf(false) }
     val cameraLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
@@ -687,7 +708,21 @@ private fun FirstRunScreen(vm: AppViewModel, s: UiState) {
                 if (androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.CAMERA) == android.content.pm.PackageManager.PERMISSION_GRANTED) vm.openEntryScanner()
                 else cameraLauncher.launch(android.Manifest.permission.CAMERA)
             }, enabled = !s.busy, modifier = Modifier.fillMaxWidth()) { IconText(Icons.Filled.QrCodeScanner, "Scan a code") }
-        } else if (scannedSetup) {
+        } else {
+            ScannedNameStepContent(vm, s)
+        }
+        if (s.screen == Screen.ADD_FAMILY) IconPillButton(Icons.AutoMirrored.Filled.ArrowBack, "Back", onClick = { vm.goHouse() }, modifier = Modifier.fillMaxWidth())
+        if (s.busy) Text("Working…")
+    }
+}
+
+/** The scanned-code name step, shared by the full-screen first-run flow and the enrolled sheet. */
+@Composable private fun ScannedNameStepContent(vm: AppViewModel, s: UiState) {
+    var name by remember { mutableStateOf("") }
+    val scannedSetup = s.entryRoute is win.tinyweb.wire.EntryRoute.Setup
+    val scannedJoin = s.entryRoute is win.tinyweb.wire.EntryRoute.Join || s.entryRoute is win.tinyweb.wire.EntryRoute.Invite
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (scannedSetup) {
             Text("This phone will look after your family. You can add everyone else next.")
             OutlinedTextField(name, { name = it }, label = { Text("Your name") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
             Button(onClick = { vm.submitScannedEntry(name) }, enabled = !s.busy && name.isNotBlank(), modifier = Modifier.fillMaxWidth()) { IconText(Icons.Filled.Home, "Set up my family") }
@@ -1937,6 +1972,7 @@ private fun YourFamiliesCard(vm: AppViewModel, s: UiState) {
             Card(onClick = { vm.switchFamily(i) }, modifier = Modifier.fillMaxWidth()) { Column(Modifier.padding(12.dp)) {
                 Text("${f.identity.displayName}${if (i == s.activeFamily) " — active" else ""}", fontWeight = FontWeight.SemiBold)
                 Text(f.identity.nodeBaseUrl, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                f.kindCaption?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                 Text(if (f.identity.enrolled) "Enrolled" else "Pending approval", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             } }
         }

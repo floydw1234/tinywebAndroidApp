@@ -41,6 +41,8 @@ enum class BackAction {
 fun backActionFor(state: UiState): BackAction {
     if (state.call.phase != CallPhase.IDLE) return BackAction.Ignore
     if (state.inGroupCall && !state.groupCallMinimized) return BackAction.Ignore
+    // The enrolled name-step sheet dismisses first (dismissing clears the route).
+    if (state.showsNameStepSheet()) return BackAction.ClearEntryRoute
     return when (state.screen) {
         Screen.HOUSE -> BackAction.Exit
         Screen.FIRST_RUN ->

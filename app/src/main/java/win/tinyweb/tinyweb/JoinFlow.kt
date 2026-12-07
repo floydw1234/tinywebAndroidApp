@@ -56,6 +56,50 @@ fun familiesAfterAbandoningPending(families: List<Family>, active: Int): List<Fa
     families.filterIndexed { index, family -> !(index == active && !family.identity.enrolled) }
 
 /**
+ * True when the scanned-code name step is presented as a sheet: the current
+ * identity is enrolled and a scan has produced an entry route. Unenrolled
+ * scans keep the full-screen first-run flow, so they never show the sheet.
+ */
+fun UiState.showsNameStepSheet(): Boolean =
+    identity?.enrolled == true && entryRoute != null
+
+/** State after dismissing or starting over from the name step: the route is cleared, the screen is unchanged. */
+fun UiState.afterEntryRouteCleared(): UiState = copy(
+    entryRoute = null, scanMessage = null, setupFresh = null,
+    scannedJoinInvite = null, scannedInviteId = null,
+)
+
+/**
+ * State after a scan produces [route]. An enrolled user stays on their
+ * current screen with the name step as a sheet (the transient scanner screen
+ * returns to Settings, matching closeScanner's enrolled destination); an
+ * unenrolled user goes to the full-screen first-run flow as before. Families
+ * and the active family are untouched until the name step completes.
+ */
+fun UiState.withScannedEntryRoute(route: win.tinyweb.wire.EntryRoute): UiState {
+    val nameStepScreen = if (identity?.enrolled == true) {
+        if (screen == Screen.SCAN_ENTRY) Screen.SETTINGS else screen
+    } else {
+        Screen.FIRST_RUN
+    }
+    return when (route) {
+        is win.tinyweb.wire.EntryRoute.Setup -> copy(
+            nodeUrl = route.nodeUrl, entryRoute = route, scanMessage = null, screen = nameStepScreen,
+        )
+        is win.tinyweb.wire.EntryRoute.Join -> copy(
+            nodeUrl = route.nodeUrl, entryRoute = route, scannedJoinInvite = route.inviteCode,
+            scannedInviteId = null, scanMessage = null, setupFresh = null, screen = nameStepScreen,
+            notice = "Nearly there — we just need your name.",
+        )
+        is win.tinyweb.wire.EntryRoute.Invite -> copy(
+            nodeUrl = route.nodeUrl, entryRoute = route, scannedInviteId = route.inviteId,
+            scannedJoinInvite = null, scanMessage = null, setupFresh = null, screen = nameStepScreen,
+            notice = "Nearly there — we just need your name.",
+        )
+    }
+}
+
+/**
  * State after abandoning a pending join. An enrolled active family is left
  * alone; otherwise the pending entry is dropped and the UI lands on the
  * enrolled family's house if one remains, else the first-run screen.

@@ -657,28 +657,22 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun closeScanner() = _state.update {
         it.copy(screen = if (it.identity?.enrolled == true) Screen.SETTINGS else if (it.families.isEmpty() || it.identity == null) Screen.FIRST_RUN else if (it.identity?.enrolled == true) Screen.HOUSE else Screen.PENDING)
     }
-    fun clearEntryRoute() = _state.update { it.copy(entryRoute = null, scanMessage = null, setupFresh = null, scannedJoinInvite = null, scannedInviteId = null) }
+    fun clearEntryRoute() = _state.update { it.afterEntryRouteCleared() }
 
     fun handleScannedEntryCode(raw: String) {
         val route = try { EntryCode.parse(raw) } catch (e: EntryCodeException) {
             _state.update { it.copy(scanMessage = e.error.plainMessage, entryRoute = null, screen = if (it.identity?.enrolled == true) Screen.SETTINGS else Screen.FIRST_RUN) }
             return
         }
-        when (route) {
-            is EntryRoute.Setup -> {
-                _state.update { it.copy(nodeUrl = route.nodeUrl, entryRoute = route, scanMessage = null, screen = Screen.FIRST_RUN) }
-                run {
-                    val (fresh, _) = NodeClient(route.nodeUrl, BuildConfig.TW_DEV_KEY).setupStatus()
-                    _state.update {
-                        it.copy(setupFresh = fresh, notice = if (fresh) "This box is ready to set up your family." else "This box is already set up. Joining happens in person — ask a parent in the family to let you in.", entryRoute = if (fresh) route else null)
-                    }
+        // Enrolled users keep their screen and get the name step as a sheet;
+        // unenrolled users keep the full-screen first-run flow (see JoinFlow).
+        _state.update { it.withScannedEntryRoute(route) }
+        if (route is EntryRoute.Setup) {
+            run {
+                val (fresh, _) = NodeClient(route.nodeUrl, BuildConfig.TW_DEV_KEY).setupStatus()
+                _state.update {
+                    it.copy(setupFresh = fresh, notice = if (fresh) "This box is ready to set up your family." else "This box is already set up. Joining happens in person — ask a parent in the family to let you in.", entryRoute = if (fresh) route else null)
                 }
-            }
-            is EntryRoute.Join -> {
-                _state.update { it.copy(nodeUrl = route.nodeUrl, entryRoute = route, scannedJoinInvite = route.inviteCode, scannedInviteId = null, scanMessage = null, setupFresh = null, screen = Screen.FIRST_RUN, notice = "Nearly there — we just need your name.") }
-            }
-            is EntryRoute.Invite -> {
-                _state.update { it.copy(nodeUrl = route.nodeUrl, entryRoute = route, scannedInviteId = route.inviteId, scannedJoinInvite = null, scanMessage = null, setupFresh = null, screen = Screen.FIRST_RUN, notice = "Nearly there — we just need your name.") }
             }
         }
     }

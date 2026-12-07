@@ -194,6 +194,16 @@ class PresenceTest {
     }
 
     @Test
+    fun entryCodeParsesRawUnencodedSetupPayload() {
+        // The exact payload a real box's setup code carried: the node
+        // value is NOT percent-encoded (iOS 675eff2 regression).
+        assertEquals(
+            EntryRoute.Setup("https://home.tinyweb.win"),
+            EntryCode.parse("tinyweb://v1/setup?node=https://home.tinyweb.win"),
+        )
+    }
+
+    @Test
     fun entryCodeRejectsForeignAndIncompleteCodes() {
         expectError("https://example.com/setup?node=http://x", EntryCodeError.NOT_OUR_CODE)
         expectError("tinyweb://v1/other?node=http://x", EntryCodeError.NOT_OUR_CODE)
