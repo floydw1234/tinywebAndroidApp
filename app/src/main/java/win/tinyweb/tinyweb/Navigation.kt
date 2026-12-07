@@ -16,6 +16,9 @@ enum class BackAction {
     AbandonJoin,
     ClearEntryRoute,
     OpenGameRoom,
+    OpenSettings,
+    OpenPerson,
+    OpenMonitoringMember,
 }
 
 /**
@@ -57,5 +60,8 @@ fun backActionFor(state: UiState): BackAction {
         Screen.GAME_MATCH -> BackAction.OpenGameRoom
         Screen.TROPHY_SHELF -> BackAction.OpenGameRoom
         Screen.TV_PLAYER -> BackAction.CloseTvPlayer
+        Screen.PERSON -> BackAction.OpenSettings
+        Screen.MONITORING_MEMBER -> BackAction.OpenPerson
+        Screen.MONITORING_THREAD -> BackAction.OpenMonitoringMember
     }
 }

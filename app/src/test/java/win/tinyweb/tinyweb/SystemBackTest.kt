@@ -123,6 +123,9 @@ class SystemBackTest {
             Screen.GAME_ROOM to BackAction.GoHouse,
             Screen.GAME_MATCH to BackAction.OpenGameRoom,
             Screen.TROPHY_SHELF to BackAction.OpenGameRoom,
+            Screen.PERSON to BackAction.OpenSettings,
+            Screen.MONITORING_MEMBER to BackAction.OpenPerson,
+            Screen.MONITORING_THREAD to BackAction.OpenMonitoringMember,
         )
         assertEquals(Screen.entries.toSet(), expected.keys)
         for ((screen, action) in expected) {

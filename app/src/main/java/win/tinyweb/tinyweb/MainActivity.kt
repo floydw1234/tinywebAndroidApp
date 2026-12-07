@@ -158,6 +158,11 @@ import win.tinyweb.wire.EventRsvps
 import win.tinyweb.wire.NodeChore
 import win.tinyweb.wire.NodeClient
 import win.tinyweb.wire.NodeEventRsvp
+import win.tinyweb.wire.FamilyPermissions
+import win.tinyweb.wire.FamilyVisibilityPresentation
+import win.tinyweb.wire.MonitoringFlag
+import win.tinyweb.wire.MonitoringLogic
+import win.tinyweb.wire.VisibilityLevel
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -263,6 +268,9 @@ fun TinyWebApp(vm: AppViewModel = viewModel()) {
             Screen.GAME_ROOM -> GameRoomScreen(vm, s)
             Screen.GAME_MATCH -> GameMatchScreen(vm, s)
             Screen.TROPHY_SHELF -> TrophyShelfDetailScreen(vm, s)
+            Screen.PERSON -> PersonScreen(vm, s)
+            Screen.MONITORING_MEMBER -> MonitoringMemberScreen(vm, s)
+            Screen.MONITORING_THREAD -> MonitoringThreadScreen(vm, s)
         }
     }
     if (s.call.phase != CallPhase.IDLE) CallOverlay(vm, s)
@@ -1755,7 +1763,223 @@ private fun SettingsScreen(vm: AppViewModel, s: UiState) {
             }
         }
         s.identity?.let { Text("You: ${it.displayName} · ${it.memberHex().take(12)}…", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        PeoplePermissionsSection(vm, s)
         IconPillButton(Icons.Filled.DeleteForever, "Reset all families on this phone", onClick = { vm.resetAll() }, modifier = Modifier.fillMaxWidth())
+    }
+}
+
+private fun monitoringDate(unix: Long): String =
+    SimpleDateFormat("d MMM yyyy h:mm a", Locale.getDefault()).format(Date(unix * 1000))
+
+/** People & permissions in the Utility Room: household members, flag badges, person pages. */
+@Composable
+private fun PeoplePermissionsSection(vm: AppViewModel, s: UiState) {
+    LaunchedEffect(s.activeFamily) { vm.loadPeoplePermissions() }
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("People & permissions", fontWeight = FontWeight.SemiBold)
+            s.familyVisibilityError?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+            if (vm.isFamilyAdminViewer()) {
+                if (s.familyRoles.isEmpty()) {
+                    Text("No one is in this household yet.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                s.familyRoles.forEach { entry ->
+                    Row(
+                        Modifier.fillMaxWidth().clickable { vm.openPerson(entry.memberHex) },
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(vm.memberDisplayName(entry.memberHex), fontWeight = FontWeight.SemiBold)
+                            Text(familyRoleDisplayName(entry.role), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        if (entry.role == "user") {
+                            val count = monitoringBadgeCount(s.monitoringFlagCounts, entry.memberHex)
+                            if (count > 0) {
+                                Text("$count", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = Color.White,
+                                    modifier = Modifier.background(Color.Red.copy(alpha = 0.85f), RoundedCornerShape(50)).padding(horizontal = 6.dp, vertical = 2.dp))
+                            }
+                        }
+                        Icon(Icons.Filled.ChevronRight, contentDescription = "Open ${vm.memberDisplayName(entry.memberHex)}")
+                    }
+                }
+            } else if (vm.myFamilyRole() == "user") {
+                val me = s.identity?.memberHex() ?: ""
+                val state = vm.visibilityPresentationFor(me)
+                Text("Monitoring", fontWeight = FontWeight.SemiBold)
+                Row(Modifier.fillMaxWidth()) { Text("Monitored", Modifier.weight(1f)); Text(if (state.monitored) "On" else "Off") }
+                Row(Modifier.fillMaxWidth()) { Text("Your visibility level", Modifier.weight(1f)); Text(state.storedLevel.displayName) }
+                Row(Modifier.fillMaxWidth()) { Text("Sharing right now", Modifier.weight(1f)); Text(state.liveLevel.displayName) }
+                state.note?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            } else {
+                Text("Your role will appear here once the box answers.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    }
+}
+
+/** One member's person page: A3 Monitored controls (admin + kid only) and the Messages entry. */
+@Composable
+private fun PersonScreen(vm: AppViewModel, s: UiState) {
+    val target = s.familyRoles.firstOrNull { it.memberHex.equals(s.monitoringPersonHex, ignoreCase = true) }
+    Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        BackTitleRow(vm.memberDisplayName(s.monitoringPersonHex)) { vm.goSettings() }
+        if (target == null) {
+            Text("This person is no longer in the list.", style = MaterialTheme.typography.bodyMedium)
+        } else {
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(vm.memberDisplayName(target.memberHex), fontWeight = FontWeight.SemiBold)
+                    Text(familyRoleDisplayName(target.role), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    s.familyVisibilityError?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+                    if (FamilyPermissions.showsMonitoringControls(target.role) && vm.canChangeVisibilityFor(target)) {
+                        val state = vm.visibilityPresentationFor(target.memberHex)
+                        Text("Monitoring", fontWeight = FontWeight.SemiBold)
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text("Monitored", Modifier.weight(1f))
+                            Switch(checked = state.monitored, onCheckedChange = { vm.setFamilyMonitored(target.memberHex, it) })
+                        }
+                        Text("Visibility level", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        VisibilityLevel.entries.forEach { level ->
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                RadioButton(selected = state.storedLevel == level, onClick = { vm.setFamilyVisibilityLevel(target.memberHex, level) })
+                                Text(level.displayName)
+                            }
+                        }
+                        Text("Sharing right now: ${state.liveLevel.displayName}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        state.note?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                        s.familyVisibilityNotice?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                    }
+                    if (target.role == "user") {
+                        Button(onClick = { vm.openMonitoringMember(target.memberHex) }, modifier = Modifier.fillMaxWidth()) { Text("Messages") }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Monitoring member screen (A2): header, flagged inbox pinned on top, search, conversations. Read-only. */
+@Composable
+private fun MonitoringMemberScreen(vm: AppViewModel, s: UiState) {
+    var query by remember { mutableStateOf("") }
+    var showContentsOff by remember { mutableStateOf(false) }
+    val level = s.monitoringLevel
+    val searchResults = if (monitoringShowsContents(level) && query.isNotBlank()) monitoringSearchResults(query, s.monitoringFeed, s.monitoringTexts) else emptyList()
+    Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        BackTitleRow(s.monitoringMemberName) { vm.backToPerson() }
+        Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("Messages of ${s.monitoringMemberName}", fontWeight = FontWeight.SemiBold)
+                monitoringLevelBanner(level)?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            }
+        }
+        s.monitoringError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        if (s.monitoringNotViewable) {
+            Card(Modifier.fillMaxWidth()) { Text("Monitoring isn't on for this member", Modifier.padding(12.dp)) }
+        } else {
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Flagged", fontWeight = FontWeight.SemiBold)
+                    Text("Flags can miss things and flag innocent things — a flag is worth a look, not a verdict.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (s.monitoringFlags.isEmpty()) Text("Nothing flagged.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    s.monitoringFlags.forEach { flag -> MonitoringFlagRow(vm, s, flag) { showContentsOff = true } }
+                }
+            }
+            if (showContentsOff) {
+                androidx.compose.material3.AlertDialog(
+                    onDismissRequest = { showContentsOff = false },
+                    text = { Text("Message contents are off at this level.") },
+                    confirmButton = { TextButton(onClick = { showContentsOff = false }) { Text("OK") } },
+                )
+            }
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Conversations", fontWeight = FontWeight.SemiBold)
+                    if (monitoringShowsContents(level)) {
+                        OutlinedTextField(query, { query = it }, label = { Text("Search messages") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                    }
+                    if (query.isNotBlank() && monitoringShowsContents(level)) {
+                        searchResults.forEach { record ->
+                            Column(Modifier.fillMaxWidth().clickable {
+                                vm.openMonitoringThread(record.groupId ?: "", targetRecordId = record.id)
+                            }) {
+                                Text(s.monitoringTexts[record.id] ?: "", maxLines = 2)
+                                Text(monitoringDate(record.timestamp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                        if (searchResults.isEmpty()) Text("No matches.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    } else {
+                        MonitoringLogic.sortedConversations(s.monitoringConversations).forEach { conversation ->
+                            Row(Modifier.fillMaxWidth().clickable {
+                                vm.openMonitoringThread(conversation.groupId)
+                            }, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(conversation.counterparties.joinToString(", ") { vm.memberDisplayName(it) }, fontWeight = FontWeight.SemiBold)
+                                    Text("${conversation.messageCount} messages", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    if (monitoringShowsContents(level)) {
+                                        monitoringPreviewFor(conversation.groupId, s.monitoringPreviews)?.let { Text(it, maxLines = 1, style = MaterialTheme.typography.bodySmall) }
+                                    }
+                                }
+                                Text(monitoringDate(conversation.lastActivity), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MonitoringFlagRow(vm: AppViewModel, s: UiState, flag: MonitoringFlag, onContentsOff: () -> Unit) {
+    val isFull = monitoringShowsContents(s.monitoringLevel)
+    Row(Modifier.fillMaxWidth().clickable {
+        val groupId = flag.groupId
+        when {
+            groupId != null -> vm.openMonitoringThread(groupId, targetMessageId = flag.messageId.stringValue, targetIsJumpable = flag.canJumpToMessage)
+            !isFull -> onContentsOff()
+            else -> Unit
+        }
+    }, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.weight(1f)) {
+            Text(flag.categoryDisplayName, fontWeight = FontWeight.SemiBold)
+            flag.senderMember?.let { Text(vm.memberDisplayName(it), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            if (isFull) monitoringFlagSnippet(flag, s.monitoringFeed, s.monitoringTexts)?.let { Text(it, maxLines = 2, style = MaterialTheme.typography.bodySmall) }
+        }
+        Text(monitoringDate(flag.createdAt), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+/** Read-only thread view: no compose box, no reply, no reactions, no edit/delete anywhere. */
+@Composable
+private fun MonitoringThreadScreen(vm: AppViewModel, s: UiState) {
+    LaunchedEffect(s.monitoringHighlightId) {
+        if (s.monitoringHighlightId != null) { delay(2500); vm.clearMonitoringHighlight() }
+    }
+    Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        BackTitleRow("Messages") { vm.backToMonitoringMember() }
+        if (!monitoringShowsContents(s.monitoringLevel)) {
+            Card(Modifier.fillMaxWidth()) { Text("Message contents are off at this level.", Modifier.padding(12.dp)) }
+        } else {
+            if (!s.monitoringThreadReachedStart && s.monitoringThreadRecords.isNotEmpty()) {
+                OutlinedButton(onClick = { vm.loadMonitoringOlder() }, modifier = Modifier.fillMaxWidth()) { Text("Load older messages") }
+            }
+            s.monitoringThreadNote?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+            s.monitoringThreadError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            s.monitoringThreadRecords.forEach { record ->
+                val highlighted = s.monitoringHighlightId == record.id
+                Column(
+                    Modifier.fillMaxWidth().background(if (highlighted) Color.Yellow.copy(alpha = 0.3f) else Color.Transparent).padding(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(vm.memberDisplayName(record.senderMemberPubkey), fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodySmall)
+                        Text(monitoringDate(record.timestamp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Text(s.monitoringThreadTexts[record.id] ?: "[could not decrypt]")
+                }
+            }
+        }
     }
 }
 

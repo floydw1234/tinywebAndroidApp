@@ -1133,6 +1133,75 @@ class NodeClient(
         return parseFamilyRoles(String(bytes, Charsets.UTF_8))
     }
 
+    // ---- Parent monitoring (brief A2, read-only GETs only) + visibility (A3) ----
+
+    /** GET /monitoring/conversations?member=<hex> (signed). 403 means monitoring isn't on for this member. */
+    fun monitoringConversations(identity: Identity, memberHex: String): MonitoringConversationsResponse {
+        val q = "member=${URLEncoder.encode(memberHex.trim().lowercase(), "UTF-8")}"
+        val (code, bytes) = openConnection("GET", "/monitoring/conversations", q, identity, null, null)
+        if (!(code == 200)) throw httpFailure("monitoring conversations", bytes, code)
+        return Monitoring.parseConversationsResponse(String(bytes, Charsets.UTF_8))
+    }
+
+    /** GET /monitoring/thread?member=&group=&limit=&before= (signed, Full only). `before` is the oldest held row id. */
+    fun monitoringThread(
+        identity: Identity, memberHex: String, groupHex: String,
+        limit: Int = MonitoringLogic.threadPageLimit, before: Long? = null,
+    ): MonitoringThreadResponse {
+        var q = "member=${URLEncoder.encode(memberHex.trim().lowercase(), "UTF-8")}" +
+            "&group=${URLEncoder.encode(groupHex.trim().lowercase(), "UTF-8")}&limit=$limit"
+        if (before != null) q += "&before=$before"
+        val (code, bytes) = openConnection("GET", "/monitoring/thread", q, identity, null, null)
+        if (!(code == 200)) throw httpFailure("monitoring thread", bytes, code)
+        return Monitoring.parseThreadResponse(String(bytes, Charsets.UTF_8))
+    }
+
+    /** GET /monitoring/messages?member=&limit= (signed, Full only). Newest first; the search-index feed. */
+    fun monitoringMessages(
+        identity: Identity, memberHex: String, limit: Int = MonitoringLogic.searchIndexLimit,
+    ): MonitoringMessagesResponse {
+        val q = "member=${URLEncoder.encode(memberHex.trim().lowercase(), "UTF-8")}&limit=$limit"
+        val (code, bytes) = openConnection("GET", "/monitoring/messages", q, identity, null, null)
+        if (!(code == 200)) throw httpFailure("monitoring messages", bytes, code)
+        return Monitoring.parseMessagesResponse(String(bytes, Charsets.UTF_8))
+    }
+
+    /** GET /monitoring/flags?member=<hex> (signed). Newest first; metadata level and up. */
+    fun monitoringFlags(identity: Identity, memberHex: String): MonitoringFlagsResponse {
+        val q = "member=${URLEncoder.encode(memberHex.trim().lowercase(), "UTF-8")}"
+        val (code, bytes) = openConnection("GET", "/monitoring/flags", q, identity, null, null)
+        if (!(code == 200)) throw httpFailure("monitoring flags", bytes, code)
+        return Monitoring.parseFlagsResponse(String(bytes, Charsets.UTF_8))
+    }
+
+    /** GET /family/visibility (signed, list form; admin only on the box). */
+    fun familyVisibility(identity: Identity): FamilyVisibilityResponse {
+        val (code, bytes) = openConnection("GET", "/family/visibility", "", identity, null, null)
+        if (!(code == 200)) throw httpFailure("family visibility", bytes, code)
+        return Monitoring.parseFamilyVisibilityResponse(String(bytes, Charsets.UTF_8))
+    }
+
+    /** GET /family/visibility?member=<hex> (signed, single form; own row for any member). */
+    fun familyVisibilityFor(identity: Identity, memberHex: String): FamilyVisibilityResponse {
+        val q = "member=${URLEncoder.encode(memberHex.trim().lowercase(), "UTF-8")}"
+        val (code, bytes) = openConnection("GET", "/family/visibility", q, identity, null, null)
+        if (!(code == 200)) throw httpFailure("family visibility", bytes, code)
+        return Monitoring.parseFamilyVisibilityResponse(String(bytes, Charsets.UTF_8))
+    }
+
+    /** PUT /family/visibility (signed); returns the stored values the box confirms. */
+    fun setFamilyVisibility(
+        identity: Identity, memberHex: String, level: VisibilityLevel, monitored: Boolean? = null,
+    ): FamilyVisibilityWriteResult {
+        val body = Monitoring.familyVisibilityPutBody(memberHex, level, monitored)
+        val (code, bytes) = openConnection(
+            "PUT", "/family/visibility", "", identity,
+            body.toByteArray(Charsets.UTF_8), "application/json",
+        )
+        if (!(code == 200)) throw httpFailure("family visibility", bytes, code)
+        return Monitoring.parseVisibilityWriteResult(String(bytes, Charsets.UTF_8))
+    }
+
     fun events(identity: Identity): List<EventRow> {
         val (code, bytes) = openConnection("GET", "/events", "from=0&to=4102444800", identity, null, null)
         if (!(code == 200)) throw httpFailure("events", bytes, code)

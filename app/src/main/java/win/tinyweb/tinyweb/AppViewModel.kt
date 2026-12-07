@@ -24,8 +24,19 @@ import win.tinyweb.wire.Identity
 import win.tinyweb.wire.NodeClient
 import win.tinyweb.wire.NodeEventRsvp
 import win.tinyweb.wire.HumanError
+import win.tinyweb.wire.FamilyPermissions
+import win.tinyweb.wire.FamilyVisibilityPresentation
+import win.tinyweb.wire.FamilyVisibilitySetting
+import win.tinyweb.wire.FamilyVisibilityWriteResult
+import win.tinyweb.wire.Monitoring
+import win.tinyweb.wire.MonitoringConversation
+import win.tinyweb.wire.MonitoringFlag
+import win.tinyweb.wire.MonitoringLogic
+import win.tinyweb.wire.MonitoringRecord
 import win.tinyweb.wire.NodeGroup
+import win.tinyweb.wire.NodeHttpException
 import win.tinyweb.wire.NodeUser
+import win.tinyweb.wire.VisibilityLevel
 import win.tinyweb.wire.PayloadV2
 import win.tinyweb.wire.Records
 import win.tinyweb.wire.ShareRecipientSet
@@ -69,7 +80,7 @@ data class ChatLine(
     val replyToId: String? = null, val replyPreview: String? = null,
 )
 
-enum class Screen { FIRST_RUN, PENDING, HOUSE, LIVING_ROOM, KITCHEN, BEDROOM, CHAT, SETTINGS, FRONT_DOOR, ADD_FAMILY, SCAN_ENTRY, FAMILY_MAP, TV_PLAYER, GAME_ROOM, GAME_MATCH, TROPHY_SHELF }
+enum class Screen { FIRST_RUN, PENDING, HOUSE, LIVING_ROOM, KITCHEN, BEDROOM, CHAT, SETTINGS, FRONT_DOOR, ADD_FAMILY, SCAN_ENTRY, FAMILY_MAP, TV_PLAYER, GAME_ROOM, GAME_MATCH, TROPHY_SHELF, PERSON, MONITORING_MEMBER, MONITORING_THREAD }
 
 /** A missed call left at the top of that person's bedroom (persisted per family on this device). */
 data class MissedCallNote(val memberHex: String, val atSeconds: Long, val isVideo: Boolean)
@@ -187,6 +198,33 @@ data class UiState(
     val groupCallMinimized: Boolean = false,
     val syncStatus: win.tinyweb.wire.SyncStatus? = null,
     val syncStatusError: String? = null,
+    // People & permissions + parent monitoring (A2/A3): visibility rows, flag badges, the open member/thread.
+    val familyVisibility: List<FamilyVisibilitySetting> = emptyList(),
+    val familyVisibilityMonitoringEnabled: Boolean? = null,
+    val familyVisibilityError: String? = null,
+    val familyVisibilityNotice: String? = null,
+    val monitoringFlagCounts: Map<String, Int> = emptyMap(),
+    val monitoringPersonHex: String = "",
+    val monitoringMemberHex: String = "",
+    val monitoringMemberName: String = "",
+    val monitoringLevel: VisibilityLevel? = null,
+    val monitoringConversations: List<MonitoringConversation> = emptyList(),
+    val monitoringFlags: List<MonitoringFlag> = emptyList(),
+    val monitoringFeed: List<MonitoringRecord> = emptyList(),
+    val monitoringTexts: Map<Long, String> = emptyMap(),
+    val monitoringPreviews: Map<String, String> = emptyMap(),
+    val monitoringNotViewable: Boolean = false,
+    val monitoringError: String? = null,
+    val monitoringThreadGroupHex: String = "",
+    val monitoringThreadRecords: List<MonitoringRecord> = emptyList(),
+    val monitoringThreadTexts: Map<Long, String> = emptyMap(),
+    val monitoringThreadReachedStart: Boolean = false,
+    val monitoringThreadError: String? = null,
+    val monitoringThreadNote: String? = null,
+    val monitoringHighlightId: Long? = null,
+    val monitoringThreadTargetMessageId: String? = null,
+    val monitoringThreadTargetRecordId: Long? = null,
+    val monitoringThreadTargetIsJumpable: Boolean = true,
 ) {
     val identity: Identity? get() = families.getOrNull(activeFamily)?.identity
 }
@@ -212,6 +250,42 @@ internal fun setOutErrorMessage(error: Throwable, gameName: String): String {
         }
     }
     return "$gameName didn't set out — $reason."
+}
+
+/** Flag-count badge for one member row; 0 (no badge) when absent. Lookup is case-insensitive. */
+fun monitoringBadgeCount(counts: Map<String, Int>, memberHex: String): Int =
+    counts.entries.firstOrNull { it.key.equals(memberHex, ignoreCase = true) }?.value ?: 0
+
+/** Newest-feed preview text for one conversation, or null when it is not in the feed (never fetch threads for previews). */
+fun monitoringPreviewFor(groupId: String, previews: Map<String, String>): String? =
+    previews.entries.firstOrNull { it.key.equals(groupId, ignoreCase = true) }?.value
+
+/** Decrypted snippet for a flag, from the messages feed; null at metadata level or when not in the feed. */
+fun monitoringFlagSnippet(flag: MonitoringFlag, feed: List<MonitoringRecord>, texts: Map<Long, String>): String? =
+    MonitoringLogic.targetRecord(flag, feed)?.let { texts[it.id] }
+
+/** Client-side search over the decrypted feed (Full only; the box does no plaintext search). */
+fun monitoringSearchResults(query: String, feed: List<MonitoringRecord>, texts: Map<Long, String>): List<MonitoringRecord> =
+    MonitoringLogic.search(query, feed, texts)
+
+/** Whether message contents (previews, snippets, search, thread) may be shown at [level]. */
+fun monitoringShowsContents(level: VisibilityLevel?): Boolean =
+    level != null && MonitoringLogic.showsContents(level)
+
+/** Header banner under "Messages of <name>" (iOS wording). */
+fun monitoringLevelBanner(level: VisibilityLevel?): String? = when (level) {
+    VisibilityLevel.FULL -> "Full access"
+    VisibilityLevel.RECIPIENTS_AND_TIMES -> "People & times only"
+    else -> null
+}
+
+/** Plain-words role for the people list. */
+fun familyRoleDisplayName(role: String): String = when (role) {
+    "founder" -> "Founder"
+    "super_user" -> "Super user"
+    "user" -> "Member"
+    "fledgling" -> "Fledgling"
+    else -> role
 }
 
 class AppViewModel(app: Application) : AndroidViewModel(app) {
@@ -2779,7 +2853,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun openKitchen() { _state.update { it.copy(screen = Screen.KITCHEN) }; loadEvents(); loadChores(); loadLocations() }
-    fun openSettings() { _state.update { it.copy(screen = Screen.SETTINGS) }; loadHouse(); loadSyncStatus() }
+    fun openSettings() { _state.update { it.copy(screen = Screen.SETTINGS) }; loadHouse(); loadSyncStatus(); loadPeoplePermissions() }
 
     fun loadSyncStatus() {
         val id = identity() ?: return
@@ -2813,6 +2887,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             BackAction.CloseScanner -> closeScanner()
             BackAction.AbandonJoin -> abandonJoin()
             BackAction.ClearEntryRoute -> clearEntryRoute()
+            BackAction.OpenSettings -> goSettings()
+            BackAction.OpenPerson -> backToPerson()
+            BackAction.OpenMonitoringMember -> backToMonitoringMember()
         }
     }
 
@@ -3163,6 +3240,347 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     // ---- Families + household config ----
+
+    // ---- People & permissions + parent monitoring (A2/A3) ----
+
+    /** This phone's flat family role string, or null when roles have not loaded. */
+    fun myFamilyRole(): String? {
+        val me = identity()?.memberHex() ?: return null
+        return _state.value.familyRoles.firstOrNull { it.memberHex.equals(me, ignoreCase = true) }?.role
+    }
+
+    fun isFamilyAdminViewer(): Boolean = FamilyPermissions.isAdminRole(myFamilyRole())
+
+    fun memberDisplayName(memberHex: String): String =
+        _state.value.members.firstOrNull { it.pubkeyHex.equals(memberHex, ignoreCase = true) }?.username
+            ?: memberHex.lowercase().take(8)
+
+    fun visibilityPresentationFor(memberHex: String): FamilyVisibilityPresentation =
+        FamilyPermissions.presentation(memberHex, _state.value.familyVisibility, _state.value.familyVisibilityMonitoringEnabled ?: false)
+
+    fun canChangeVisibilityFor(target: NodeFamilyRole): Boolean =
+        FamilyPermissions.canChangeVisibility(myFamilyRole(), target)
+
+    /** Loads roles + visibility (admin list, else own single row); last-good stays on failure. */
+    fun loadPeoplePermissions() {
+        val id = identity() ?: return
+        if (!id.enrolled) return
+        val familyIndex = _state.value.activeFamily
+        viewModelScope.launch {
+            try {
+                val roles = withContext(Dispatchers.IO) { client().familyRoles(id) }
+                if (_state.value.activeFamily != familyIndex) return@launch
+                _state.update { it.copy(familyRoles = roles) }
+            } catch (e: Exception) {
+                android.util.Log.w("TinyWeb", "family roles fetch failed: ${HumanError.detail(e)}")
+            }
+            try {
+                val reply = withContext(Dispatchers.IO) {
+                    if (FamilyPermissions.isAdminRole(myFamilyRole())) client().familyVisibility(id)
+                    else client().familyVisibilityFor(id, id.memberHex())
+                }
+                if (_state.value.activeFamily != familyIndex) return@launch
+                _state.update {
+                    it.copy(familyVisibility = reply.settings, familyVisibilityMonitoringEnabled = reply.monitoringEnabled, familyVisibilityError = null)
+                }
+            } catch (e: Exception) {
+                android.util.Log.w("TinyWeb", "family visibility fetch failed: ${HumanError.detail(e)}")
+                if (_state.value.activeFamily != familyIndex) return@launch
+                _state.update { it.copy(familyVisibilityError = HumanError.forThrowable(e)) }
+            }
+            loadMonitoringFlagCountsInternal(id, familyIndex)
+        }
+    }
+
+    /** Best-effort flag counts for every `user`-role member; a 403 simply leaves no badge. */
+    private suspend fun loadMonitoringFlagCountsInternal(id: Identity, familyIndex: Int) {
+        val counts = mutableMapOf<String, Int>()
+        for (entry in _state.value.familyRoles) {
+            if (entry.role != "user") continue
+            try {
+                val reply = withContext(Dispatchers.IO) { client().monitoringFlags(id, entry.memberHex) }
+                counts[entry.memberHex] = reply.flags.size
+            } catch (e: Exception) { /* best effort: no badge */ }
+        }
+        if (_state.value.activeFamily != familyIndex) return
+        _state.update { it.copy(monitoringFlagCounts = counts) }
+    }
+
+    fun openPerson(memberHex: String) {
+        _state.update { it.copy(monitoringPersonHex = memberHex, screen = Screen.PERSON) }
+        loadPeoplePermissions()
+    }
+
+    fun goSettings() { _state.update { it.copy(screen = Screen.SETTINGS) } }
+
+    fun openMonitoringMember(memberHex: String) {
+        _state.update {
+            it.copy(
+                monitoringMemberHex = memberHex, monitoringMemberName = memberDisplayName(memberHex),
+                monitoringLevel = null, monitoringConversations = emptyList(), monitoringFlags = emptyList(),
+                monitoringFeed = emptyList(), monitoringTexts = emptyMap(), monitoringPreviews = emptyMap(),
+                monitoringNotViewable = false, monitoringError = null, screen = Screen.MONITORING_MEMBER,
+            )
+        }
+        loadMonitoringMember(memberHex)
+    }
+
+    fun backToPerson() { _state.update { it.copy(screen = Screen.PERSON) } }
+    fun backToMonitoringMember() { _state.update { it.copy(screen = Screen.MONITORING_MEMBER) } }
+
+    private fun loadMonitoringMember(memberHex: String) {
+        val id = identity() ?: return
+        if (!id.enrolled) return
+        val familyIndex = _state.value.activeFamily
+        viewModelScope.launch {
+            val conversationsReply = try {
+                withContext(Dispatchers.IO) { client().monitoringConversations(id, memberHex) }
+            } catch (e: Exception) {
+                if (_state.value.activeFamily != familyIndex) return@launch
+                if (e is NodeHttpException && e.statusCode == 403) {
+                    _state.update { it.copy(monitoringNotViewable = true, monitoringError = null) }
+                } else {
+                    android.util.Log.w("TinyWeb", "monitoring conversations failed: ${HumanError.detail(e)}")
+                    _state.update { it.copy(monitoringError = HumanError.forThrowable(e)) }
+                }
+                return@launch
+            }
+            if (_state.value.activeFamily != familyIndex) return@launch
+            _state.update {
+                it.copy(
+                    monitoringLevel = conversationsReply.level,
+                    monitoringConversations = MonitoringLogic.sortedConversations(conversationsReply.conversations),
+                    monitoringNotViewable = false, monitoringError = null,
+                )
+            }
+            try {
+                val flagsReply = withContext(Dispatchers.IO) { client().monitoringFlags(id, memberHex) }
+                if (_state.value.activeFamily != familyIndex) return@launch
+                _state.update { it.copy(monitoringFlags = flagsReply.flags) }
+            } catch (e: Exception) {
+                if (_state.value.activeFamily != familyIndex) return@launch
+                if (e is NodeHttpException && e.statusCode == 403) {
+                    _state.update { it.copy(monitoringNotViewable = true) }
+                    return@launch
+                }
+                android.util.Log.w("TinyWeb", "monitoring flags failed: ${HumanError.detail(e)}")
+                _state.update { it.copy(monitoringError = HumanError.forThrowable(e)) }
+                return@launch
+            }
+            if (conversationsReply.level != VisibilityLevel.FULL) return@launch
+            try {
+                val feedReply = withContext(Dispatchers.IO) { client().monitoringMessages(id, memberHex, MonitoringLogic.searchIndexLimit) }
+                if (_state.value.activeFamily != familyIndex) return@launch
+                acceptGroupShares(id)
+                val texts = mutableMapOf<Long, String>()
+                for (record in feedReply.messages) decryptMonitoringText(record)?.let { texts[record.id] = it }
+                val previews = mutableMapOf<String, String>()
+                for ((groupId, record) in MonitoringLogic.newestRecordByGroup(feedReply.messages)) {
+                    texts[record.id]?.let { previews[groupId] = it }
+                }
+                _state.update { it.copy(monitoringFeed = feedReply.messages, monitoringTexts = texts, monitoringPreviews = previews) }
+            } catch (e: Exception) { /* feed is best-effort, like iOS try? */ }
+        }
+    }
+
+    private suspend fun acceptGroupShares(id: Identity) {
+        try {
+            val c = client()
+            val shares = withContext(Dispatchers.IO) { c.contentRecent(id, id.deviceHex(), win.tinyweb.wire.ContentTypes.GROUP_KEY_SHARE, 200) }
+            for (f in shares) groupSessions?.acceptShare(f.envelope)
+        } catch (e: Exception) { }
+    }
+
+    /**
+     * Decrypts one monitoring record by reusing the existing chat path:
+     * `Chat.decryptDirectMessage` (keywrap records, session_id null) or
+     * `GroupSessions.decrypt` (sender-session records), then `PayloadV2`
+     * text extraction exactly as the normal chat path does. Null when
+     * undecryptable with held keys — callers render "[could not decrypt]".
+     */
+    fun decryptMonitoringText(record: MonitoringRecord): String? {
+        val id = identity() ?: return null
+        val message = try { Monitoring.recordToMessage(record) } catch (e: Exception) { return null }
+        val raw: String? = if (message.sessionId.isEmpty()) {
+            Chat.decryptDirectMessage(message, id)
+        } else {
+            if (groupSessions == null) groupSessions = GroupSessions(id)
+            groupSessions?.decrypt(message)
+        }
+        return raw?.let { PayloadV2.parse(it).text }
+    }
+
+    fun openMonitoringThread(
+        groupHex: String, targetMessageId: String? = null, targetRecordId: Long? = null, targetIsJumpable: Boolean = true,
+    ) {
+        _state.update {
+            it.copy(
+                monitoringThreadGroupHex = groupHex, monitoringThreadRecords = emptyList(),
+                monitoringThreadTexts = emptyMap(), monitoringThreadReachedStart = false,
+                monitoringThreadError = null, monitoringThreadNote = null, monitoringHighlightId = null,
+                monitoringThreadTargetMessageId = targetMessageId, monitoringThreadTargetRecordId = targetRecordId,
+                monitoringThreadTargetIsJumpable = targetIsJumpable, screen = Screen.MONITORING_THREAD,
+            )
+        }
+        if (_state.value.monitoringLevel != VisibilityLevel.FULL) return // contents-off state; never call thread
+        loadMonitoringThreadInitial()
+    }
+
+    private fun loadMonitoringThreadInitial() {
+        val id = identity() ?: return
+        val memberHex = _state.value.monitoringMemberHex
+        val groupHex = _state.value.monitoringThreadGroupHex
+        val familyIndex = _state.value.activeFamily
+        viewModelScope.launch {
+            acceptGroupShares(id)
+            try {
+                val reply = withContext(Dispatchers.IO) { client().monitoringThread(id, memberHex, groupHex, MonitoringLogic.threadPageLimit, null) }
+                if (_state.value.activeFamily != familyIndex) return@launch
+                val texts = mutableMapOf<Long, String>()
+                for (record in reply.messages) decryptMonitoringText(record)?.let { texts[record.id] = it }
+                _state.update {
+                    it.copy(
+                        monitoringThreadRecords = reply.messages, monitoringThreadTexts = texts,
+                        monitoringThreadReachedStart = reply.messages.size < MonitoringLogic.threadPageLimit,
+                    )
+                }
+                locateMonitoringTarget()
+            } catch (e: Exception) {
+                android.util.Log.w("TinyWeb", "monitoring thread failed: ${HumanError.detail(e)}")
+                if (_state.value.activeFamily != familyIndex) return@launch
+                _state.update { it.copy(monitoringThreadError = HumanError.forThrowable(e)) }
+            }
+        }
+    }
+
+    /** "Load older messages": page with before = smallest held id. */
+    fun loadMonitoringOlder() {
+        val s = _state.value
+        if (s.monitoringThreadReachedStart || s.monitoringThreadRecords.isEmpty()) return
+        val id = identity() ?: return
+        val familyIndex = _state.value.activeFamily
+        viewModelScope.launch { pageMonitoringOlder(id, familyIndex) }
+    }
+
+    private suspend fun pageMonitoringOlder(id: Identity, familyIndex: Int): Boolean {
+        val s = _state.value
+        val oldest = s.monitoringThreadRecords.minOfOrNull { it.id } ?: return false
+        if (s.monitoringThreadReachedStart) return false
+        return try {
+            val reply = withContext(Dispatchers.IO) {
+                client().monitoringThread(id, s.monitoringMemberHex, s.monitoringThreadGroupHex, MonitoringLogic.threadPageLimit, oldest)
+            }
+            if (_state.value.activeFamily != familyIndex) return false
+            val texts = _state.value.monitoringThreadTexts.toMutableMap()
+            for (record in reply.messages) if (!texts.containsKey(record.id)) decryptMonitoringText(record)?.let { texts[record.id] = it }
+            val known = _state.value.monitoringThreadRecords.map { it.id }.toSet()
+            val merged = (reply.messages.filter { it.id !in known } + _state.value.monitoringThreadRecords).sortedBy { it.id }
+            _state.update {
+                it.copy(
+                    monitoringThreadRecords = merged, monitoringThreadTexts = texts,
+                    monitoringThreadReachedStart = reply.messages.size < MonitoringLogic.threadPageLimit,
+                )
+            }
+            true
+        } catch (e: Exception) {
+            android.util.Log.w("TinyWeb", "monitoring thread page failed: ${HumanError.detail(e)}")
+            if (_state.value.activeFamily == familyIndex) _state.update { it.copy(monitoringThreadError = HumanError.forThrowable(e)) }
+            false
+        }
+    }
+
+    private suspend fun locateMonitoringTarget() {
+        val s = _state.value
+        if (!s.monitoringThreadTargetIsJumpable) {
+            _state.update { it.copy(monitoringThreadNote = "This flag can't be matched to a message, so you're at the end of the conversation.") }
+            return
+        }
+        var targetId = s.monitoringThreadTargetRecordId
+        val targetMessageId = s.monitoringThreadTargetMessageId
+        if (targetId == null && targetMessageId != null) {
+            val id = identity() ?: return
+            val familyIndex = _state.value.activeFamily
+            while (true) {
+                val found = _state.value.monitoringThreadRecords.firstOrNull { it.messageId == targetMessageId }
+                if (found != null) { targetId = found.id; break }
+                if (_state.value.monitoringThreadReachedStart) break
+                if (!pageMonitoringOlder(id, familyIndex)) break
+                if (_state.value.monitoringThreadRecords.isEmpty()) break
+            }
+        }
+        if (targetId == null) {
+            if (targetMessageId != null || s.monitoringThreadTargetRecordId != null) {
+                _state.update { it.copy(monitoringThreadNote = "Flagged message not in this thread view") }
+            }
+            return
+        }
+        _state.update { it.copy(monitoringHighlightId = targetId, monitoringThreadNote = null) }
+    }
+
+    fun clearMonitoringHighlight() = _state.update { it.copy(monitoringHighlightId = null) }
+
+    private fun applyVisibilityWrite(result: FamilyVisibilityWriteResult) {
+        _state.update { state ->
+            val existing = state.familyVisibility.firstOrNull { it.member.equals(result.memberPubkey, ignoreCase = true) }
+            val updated = if (existing == null) {
+                state.familyVisibility + FamilyVisibilitySetting(result.memberPubkey, result.level, result.level, result.monitored)
+            } else {
+                state.familyVisibility.map {
+                    if (it.member.equals(result.memberPubkey, ignoreCase = true)) it.copy(level = result.level, monitored = result.monitored) else it
+                }
+            }
+            state.copy(familyVisibility = updated)
+        }
+    }
+
+    private fun surfaceVisibilityRefusal(e: Exception) {
+        if (e is NodeHttpException && e.serverError == "Monitoring is disabled") {
+            _state.update { it.copy(familyVisibilityNotice = FamilyVisibilityPresentation.dormantNote, familyVisibilityError = null) }
+        } else {
+            _state.update { it.copy(familyVisibilityError = HumanError.forThrowable(e)) }
+        }
+    }
+
+    /** Level change: PUT carries the level only (monitored omitted, box keeps the switch). Renders stored values. */
+    fun setFamilyVisibilityLevel(memberHex: String, level: VisibilityLevel) {
+        val id = identity() ?: return
+        val familyIndex = _state.value.activeFamily
+        _state.update { it.copy(familyVisibilityError = null, familyVisibilityNotice = null) }
+        viewModelScope.launch {
+            try {
+                val written = withContext(Dispatchers.IO) { client().setFamilyVisibility(id, memberHex, level, null) }
+                if (_state.value.activeFamily != familyIndex) return@launch
+                applyVisibilityWrite(written)
+            } catch (e: Exception) {
+                if (_state.value.activeFamily != familyIndex) return@launch
+                surfaceVisibilityRefusal(e); return@launch
+            }
+            loadPeoplePermissions()
+        }
+    }
+
+    /** Switch flip: PUT carries the kid's current level + the new monitored value. Renders stored values. */
+    fun setFamilyMonitored(memberHex: String, monitored: Boolean) {
+        val current = FamilyPermissions.setting(memberHex, _state.value.familyVisibility)
+        if (current == null) {
+            _state.update { it.copy(familyVisibilityError = "That person's settings have not loaded yet.") }
+            return
+        }
+        val id = identity() ?: return
+        val familyIndex = _state.value.activeFamily
+        _state.update { it.copy(familyVisibilityError = null, familyVisibilityNotice = null) }
+        viewModelScope.launch {
+            try {
+                val written = withContext(Dispatchers.IO) { client().setFamilyVisibility(id, memberHex, current.level, monitored) }
+                if (_state.value.activeFamily != familyIndex) return@launch
+                applyVisibilityWrite(written)
+            } catch (e: Exception) {
+                if (_state.value.activeFamily != familyIndex) return@launch
+                surfaceVisibilityRefusal(e); return@launch
+            }
+            loadPeoplePermissions()
+        }
+    }
 
     fun switchFamily(index: Int) {
         if (index == _state.value.activeFamily) return
