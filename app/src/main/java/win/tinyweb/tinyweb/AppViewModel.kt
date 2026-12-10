@@ -211,6 +211,8 @@ data class UiState(
     val groupCallLiveByGroup: Map<String, GroupCallLiveUi> = emptyMap(),
     val groupCallSummaries: Map<String, String> = emptyMap(),
     val inGroupCall: Boolean = false,
+    // Lobby audio route: speaker by default, the selector in the lobby bar is the override.
+    val lobbyAudioRoute: CallAudioPolicy.LobbyAudioRoute = CallAudioPolicy.LOBBY_DEFAULT_ROUTE,
     val groupCallGroupIdHex: String = "",
     val groupCallTiles: List<GroupCallTileUi> = emptyList(),
     val groupCallError: String? = null,
@@ -318,6 +320,32 @@ fun groupMemberCandidates(members: List<NodeUser>, group: NodeGroup): List<NodeU
 /** True when [group] is the family bulletin (the auto-maintained all-family group). */
 fun isBulletinGroup(group: NodeGroup, bulletin: NodeGroup?): Boolean =
     bulletin != null && group.groupIdHex.equals(bulletin.groupIdHex, ignoreCase = true)
+
+/**
+ * True when the live group call is the game-room voice lobby: the
+ * bulletin group call, which is a standing voice room, not a call
+ * (iOS `GameRoomVoiceLobbySection` / `LobbyBarView`). The lobby is
+ * presented inline in the room — it never takes over the screen.
+ */
+fun isLobbyCall(state: UiState): Boolean =
+    state.inGroupCall && state.bulletin != null &&
+        state.groupCallGroupIdHex.equals(state.bulletin.groupIdHex, ignoreCase = true)
+
+/**
+ * True when the full-screen group-call surface should show. Real
+ * group calls keep that surface; the voice lobby never does, so
+ * entering the lobby keeps the room on screen (iPhone parity).
+ */
+fun showsGroupCallOverlay(state: UiState): Boolean =
+    state.inGroupCall && !state.groupCallMinimized && !isLobbyCall(state)
+
+/** True when [groupIdHex] names the bulletin group, and so the voice lobby. */
+fun isLobbyGroupId(state: UiState, groupIdHex: String): Boolean =
+    state.bulletin != null && groupIdHex.equals(state.bulletin.groupIdHex, ignoreCase = true)
+
+/** The lobby route a pair engine should use, or null for a real group call. */
+fun lobbyRouteForGroup(state: UiState, groupIdHex: String): CallAudioPolicy.LobbyAudioRoute? =
+    if (isLobbyGroupId(state, groupIdHex)) state.lobbyAudioRoute else null
 
 /**
  * Member management (add/remove/leave) is offered on ordinary groups only.
@@ -2442,7 +2470,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 postGroupCallNote(group.groupIdHex, GroupCalls.KIND_STARTED, callId)
                 myGroupCallGroupHex = group.groupIdHex.lowercase()
                 groupPairEndedPeers.clear()
-                _state.update { it.copy(inGroupCall = true, groupCallGroupIdHex = group.groupIdHex.lowercase(), callSpeakerOn = true, callCameraOn = false, groupCallMinimized = false) }
+                _state.update { it.copy(inGroupCall = true, groupCallGroupIdHex = group.groupIdHex.lowercase(), callSpeakerOn = true, callCameraOn = false, groupCallMinimized = false, lobbyAudioRoute = if (isLobbyGroupId(it, group.groupIdHex)) CallAudioPolicy.LOBBY_DEFAULT_ROUTE else it.lobbyAudioRoute) }
                 markLobbyJoinedOnce(group)
                 publishGroupCallUi()
                 reconcileGroupMesh()
@@ -2475,7 +2503,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 groupCallRelayServers = fetchRelayServers()
                 myGroupCallGroupHex = group.groupIdHex.lowercase()
                 groupPairEndedPeers.clear()
-                _state.update { it.copy(inGroupCall = true, groupCallGroupIdHex = group.groupIdHex.lowercase(), callSpeakerOn = true, callCameraOn = false, groupCallMinimized = false) }
+                _state.update { it.copy(inGroupCall = true, groupCallGroupIdHex = group.groupIdHex.lowercase(), callSpeakerOn = true, callCameraOn = false, groupCallMinimized = false, lobbyAudioRoute = if (isLobbyGroupId(it, group.groupIdHex)) CallAudioPolicy.LOBBY_DEFAULT_ROUTE else it.lobbyAudioRoute) }
                 markLobbyJoinedOnce(group)
                 publishGroupCallUi()
                 reconcileGroupMesh()
@@ -2551,7 +2579,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
         myGroupCallGroupHex = null
         groupPairEndedPeers.clear()
-        _state.update { it.copy(inGroupCall = false, groupCallGroupIdHex = "", groupCallTiles = emptyList(), callMuted = false, callCameraOn = true, groupCallMinimized = false) }
+        _state.update { it.copy(inGroupCall = false, groupCallGroupIdHex = "", groupCallTiles = emptyList(), callMuted = false, callCameraOn = true, groupCallMinimized = false, lobbyAudioRoute = CallAudioPolicy.LOBBY_DEFAULT_ROUTE) }
         publishGroupCallUi()
     }
 
@@ -2665,7 +2693,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         }
                     }
                     pair.engine = engine
-                    withContext(Dispatchers.Main) { engine.start(groupPairIsVideo, answering = false, iceServers = groupCallRelayServers) }
+                    withContext(Dispatchers.Main) { engine.start(groupPairIsVideo, answering = false, iceServers = groupCallRelayServers, lobbyRoute = lobbyRouteForGroup(_state.value, groupHex)) }
                     applyGroupCallToggles(pair)
                     engine.createOffer()
                 }
@@ -2692,7 +2720,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     flushGroupPairCandidates(pair)
                 }
                 pair.engine = engine
-                withContext(Dispatchers.Main) { engine.start(groupPairIsVideo, answering = true, iceServers = groupCallRelayServers) }
+                withContext(Dispatchers.Main) { engine.start(groupPairIsVideo, answering = true, iceServers = groupCallRelayServers, lobbyRoute = lobbyRouteForGroup(_state.value, myGroupCallGroupHex ?: "")) }
                 applyGroupCallToggles(pair)
                 engine.setRemoteOfferAndAnswer(remoteSdp)
             } catch (e: Exception) {
@@ -2751,6 +2779,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             pair.machine.onSignalRow(row, nowSeconds)
         }
         return true
+    }
+
+    /** Change where lobby audio plays; applies to every live lobby pair at once. */
+    fun setLobbyAudioRoute(route: CallAudioPolicy.LobbyAudioRoute) {
+        _state.update { it.copy(lobbyAudioRoute = route) }
+        groupPairs.values.forEach { try { it.engine?.setLobbyAudioRoute(route) } catch (e: Exception) { } }
     }
 
     /** Mute for the group call: flips my audio track on every pair; remote audio is never degraded. */

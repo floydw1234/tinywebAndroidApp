@@ -16,6 +16,35 @@ object CallAudioPolicy {
     /** Video calls are watched away from the ear, so the speaker starts on. */
     fun speakerOnByDefault(isVideo: Boolean): Boolean = isVideo
 
+    /** Where lobby audio can go. The lobby is a room, not a handset call. */
+    enum class LobbyAudioRoute { SPEAKER, EARPIECE, BLUETOOTH }
+
+    /** The lobby defaults to the speaker: the phone sits on the table while people play. */
+    val LOBBY_DEFAULT_ROUTE: LobbyAudioRoute = LobbyAudioRoute.SPEAKER
+
+    /** Plain label for a lobby route, as shown in the route selector. */
+    fun lobbyRouteLabel(route: LobbyAudioRoute): String = when (route) {
+        LobbyAudioRoute.SPEAKER -> "Speaker"
+        LobbyAudioRoute.EARPIECE -> "Handset"
+        LobbyAudioRoute.BLUETOOTH -> "Bluetooth"
+    }
+
+    /**
+     * The AudioDeviceInfo type for a lobby route on Android 12 and later.
+     * These values are the platform constants: earpiece 1, built-in
+     * speaker 2, Bluetooth SCO 7; the engine resolves them against
+     * AudioManager.availableCommunicationDevices.
+     */
+    fun lobbyCommunicationDeviceType(route: LobbyAudioRoute): Int = when (route) {
+        LobbyAudioRoute.EARPIECE -> 1
+        LobbyAudioRoute.SPEAKER -> 2
+        LobbyAudioRoute.BLUETOOTH -> 7
+    }
+
+    /** Only the speaker route uses the speakerphone flag on older phones. */
+    fun lobbyRouteUsesSpeakerphone(route: LobbyAudioRoute): Boolean =
+        route == LobbyAudioRoute.SPEAKER
+
     /** The mute toggle flips the local track's enabled state, nothing else. */
     fun localAudioEnabled(muted: Boolean): Boolean = !muted
 

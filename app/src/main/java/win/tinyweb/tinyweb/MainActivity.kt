@@ -81,6 +81,7 @@ import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material.icons.filled.Undo
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.VideocamOff
+import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
@@ -278,7 +279,9 @@ fun TinyWebApp(vm: AppViewModel = viewModel()) {
         }
     }
     if (s.call.phase != CallPhase.IDLE) CallOverlay(vm, s)
-    if (s.inGroupCall && !s.groupCallMinimized) GroupCallOverlay(vm, s)
+    // The voice lobby never takes over the screen (iPhone parity):
+    // only a real group call opens the full-screen call surface.
+    if (showsGroupCallOverlay(s)) GroupCallOverlay(vm, s)
     s.voiceNoteOffer?.let { VoiceNoteOfferDialog(vm, s, it) }
     // Enrolled name step as a sheet over whichever screen the user is on
     // (Settings / Front Door / Add Family); unenrolled scans stay full-screen.
@@ -2688,18 +2691,52 @@ private fun AddGroupMembersDialog(vm: AppViewModel, s: UiState, group: win.tinyw
  * a standing voice lobby (the bulletin group call, which never
  * rings anyone), and the checkers board. Playing, typing, and
  * talking all happen in this one room.
+ *
+ * While you are in the lobby (iOS `LobbyBarView`): the room
+ * stays on screen — quick mute and leave, no call UI, and no
+ * button that reopens a call surface.
  */
 @Composable
 private fun LobbyBar(vm: AppViewModel, s: UiState) {
-    Row(
-            Modifier.fillMaxWidth().glass(RoundedCornerShape(24.dp)).padding(horizontal = 12.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+    var routeMenuOpen by remember { mutableStateOf(false) }
+    val live = s.groupCallLiveByGroup[s.groupCallGroupIdHex.lowercase()]
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        // Who is in, named, even while you are in (iOS `occupantLine`).
+        if (live != null) {
+            val names = live.participantHexes.map { hex ->
+                s.members.firstOrNull { it.pubkeyHex.equals(hex, true) }?.username ?: "Someone"
+            }
+            Text("In the lobby: ${names.joinToString(", ")}")
+        }
+        Row(
+            Modifier.fillMaxWidth().glass(RoundedCornerShape(16.dp)).padding(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
         ) {
-            Text("In the voice lobby", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-            IconButton(onClick = { vm.setGroupCallMuted(!s.callMuted) }) { Icon(if (s.callMuted) Icons.Filled.MicOff else Icons.Filled.Mic, contentDescription = if (s.callMuted) "Unmute" else "Mute") }
-            IconButton(onClick = { vm.setGroupCallMinimized(false) }) { Icon(Icons.Filled.OpenInFull, contentDescription = "Show call") }
-            IconButton(onClick = { vm.leaveGroupCall() }) { Icon(Icons.Filled.CallEnd, contentDescription = "Leave", tint = MaterialTheme.colorScheme.error) }
+            Icon(Icons.Filled.People, contentDescription = null, tint = Color(0xFF2E7D32))
+            Text("In the voice lobby", fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+            Button(onClick = { vm.setGroupCallMuted(!s.callMuted) }) { Text(if (s.callMuted) "Unmute" else "Mute") }
+            Box {
+                TextButton(onClick = { routeMenuOpen = true }) {
+                    Text(CallAudioPolicy.lobbyRouteLabel(s.lobbyAudioRoute))
+                }
+                DropdownMenu(expanded = routeMenuOpen, onDismissRequest = { routeMenuOpen = false }) {
+                    CallAudioPolicy.LobbyAudioRoute.entries.forEach { route ->
+                        DropdownMenuItem(
+                            text = { Text(CallAudioPolicy.lobbyRouteLabel(route)) },
+                            onClick = { vm.setLobbyAudioRoute(route); routeMenuOpen = false },
+                        )
+                    }
+                }
+            }
+            Button(
+                onClick = { vm.leaveGroupCall() },
+                colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.error,
+                    contentColor = MaterialTheme.colorScheme.onError,
+                ),
+            ) { Text("Leave") }
+        }
     }
 }
 
@@ -2925,23 +2962,24 @@ private fun GameRoomLobbyBar(vm: AppViewModel, s: UiState, group: win.tinyweb.wi
     val live = s.groupCallLiveByGroup[group.groupIdHex.lowercase()]
     val inThisLobby = s.inGroupCall && s.groupCallGroupIdHex.equals(group.groupIdHex, ignoreCase = true)
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        // Who is in, named — above the card (iOS `occupantLine`).
+        if (live != null) {
+            val names = live.participantHexes.map { hex ->
+                s.members.firstOrNull { it.pubkeyHex.equals(hex, true) }?.username ?: "Someone"
+            }
+            Text("In the lobby: ${names.joinToString(", ")}")
+        }
         Row(
-            Modifier.fillMaxWidth().glass(RoundedCornerShape(16.dp)).padding(horizontal = 12.dp, vertical = 10.dp),
+            Modifier.fillMaxWidth().glass(RoundedCornerShape(16.dp)).padding(12.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(Icons.Filled.Person, contentDescription = null)
+            Icon(
+                Icons.Filled.People, contentDescription = null,
+                tint = if (live != null) Color(0xFF2E7D32) else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
             Column(Modifier.weight(1f)) {
-                if (inThisLobby) {
-                    Text("You're in the voice lobby", fontWeight = FontWeight.Bold)
-                } else if (live != null) {
-                    val names = live.participantHexes.map { hex ->
-                        s.members.firstOrNull { it.pubkeyHex.equals(hex, true) }?.username ?: "Someone"
-                    }
-                    Text("In the lobby: ${names.joinToString(", ")}", fontWeight = FontWeight.Bold)
-                } else {
-                    Text("Quiet right now", fontWeight = FontWeight.Bold)
-                }
+                Text(if (live != null) "Someone is in the lobby" else "Quiet right now", fontWeight = FontWeight.Bold)
                 if (live?.isFull == true && !inThisLobby) {
                     Text("Full — ${win.tinyweb.wire.GroupCalls.MAX_PARTICIPANTS} people max", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
@@ -3224,11 +3262,11 @@ private fun GameRoomScreen(vm: AppViewModel, s: UiState) {
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        if (s.inGroupCall && s.groupCallMinimized) LobbyBar(vm, s)
+        if (isLobbyCall(s)) LobbyBar(vm, s)
         val bulletin = s.bulletin
         if (bulletin == null) {
             Text("The lobby rides on the family bulletin — open the Living Room once and it will be ready here.")
-        } else if (!(s.inGroupCall && s.groupCallMinimized)) {
+        } else if (!isLobbyCall(s)) {
             GameRoomLobbyBar(vm, s, bulletin)
         }
     }
@@ -4961,9 +4999,12 @@ private fun GameMatchScreen(vm: AppViewModel, s: UiState) {
                 ) { Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send") }
             }
             Text("Voice lobby", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-            if (s.inGroupCall && s.groupCallMinimized) LobbyBar(vm, s)
             val bulletin = s.bulletin
-            if (bulletin != null) GroupCallSection(vm, s, bulletin)
+            if (isLobbyCall(s)) {
+                LobbyBar(vm, s)
+            } else if (bulletin != null) {
+                GameRoomLobbyBar(vm, s, bulletin)
+            }
         }
     }
 }
