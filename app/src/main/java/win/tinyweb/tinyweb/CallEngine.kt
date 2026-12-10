@@ -93,6 +93,7 @@ class WebRtcCallEngine(
     private var audioFocusRequest: AudioFocusRequest? = null
     private var audioFocusHeld = false
     private var speakerOn = false
+    private var lobbyAudioRoute: CallAudioPolicy.LobbyAudioRoute? = null
 
     var isVideo: Boolean = false
         private set
@@ -132,11 +133,12 @@ class WebRtcCallEngine(
     }
 
     /** Open local media and the peer connection. Video capture only starts for a video call. */
-    fun start(video: Boolean, answering: Boolean = false, iceServers: List<TurnIceServer> = emptyList()) {
+    fun start(video: Boolean, answering: Boolean = false, iceServers: List<TurnIceServer> = emptyList(), lobbyRoute: CallAudioPolicy.LobbyAudioRoute? = null) {
         check(!closed) { "engine already closed" }
         isVideo = video
         answeringCall = answering
-        Log.i(CALL_LOG_TAG, "audio: call audio setup starting direction=${directionLabel()} video=$video")
+        lobbyAudioRoute = lobbyRoute
+        Log.i(CALL_LOG_TAG, "audio: call audio setup starting direction=${directionLabel()} video=$video lobbyRoute=$lobbyRoute")
         ensureFactoryInitialized(context)
         // Audio session first: mode + focus must be in place before the
         // audio device module starts recording/playout, or WebRTC audio
@@ -206,9 +208,51 @@ class WebRtcCallEngine(
             am.mode = AudioManager.MODE_IN_COMMUNICATION
             Log.i(CALL_LOG_TAG, "audio: mode set MODE_IN_COMMUNICATION (was ${previousAudioMode}), now mode=${am.mode}")
             requestAudioFocus(am)
-            routeSpeaker(am, speaker)
+            val route = lobbyAudioRoute
+            if (route != null) routeLobbyAudio(am, route) else routeSpeaker(am, speaker)
         } catch (e: Exception) {
             Log.e(CALL_LOG_TAG, "audio: could not set up in-call audio mode/speaker: ${e.message}", e)
+        }
+    }
+
+    /** Route lobby audio to the chosen device; the lobby defaults to the speaker. */
+    private fun routeLobbyAudio(am: AudioManager, route: CallAudioPolicy.LobbyAudioRoute) {
+        speakerOn = CallAudioPolicy.lobbyRouteUsesSpeakerphone(route)
+        try {
+            if (Build.VERSION.SDK_INT >= 31) {
+                val type = CallAudioPolicy.lobbyCommunicationDeviceType(route)
+                val device = am.availableCommunicationDevices.firstOrNull { it.type == type }
+                if (device == null) {
+                    if (route == CallAudioPolicy.LobbyAudioRoute.SPEAKER) {
+                        @Suppress("DEPRECATION") am.isSpeakerphoneOn = true
+                    } else {
+                        am.clearCommunicationDevice()
+                    }
+                    Log.w(CALL_LOG_TAG, "audio: lobby route $route has no matching communication device; used fallback")
+                } else {
+                    val ok = am.setCommunicationDevice(device)
+                    Log.i(CALL_LOG_TAG, "audio: lobby route $route setCommunicationDevice type=${device.type} ok=$ok")
+                }
+            } else {
+                @Suppress("DEPRECATION") am.isSpeakerphoneOn = speakerOn
+                @Suppress("DEPRECATION") Log.i(CALL_LOG_TAG, "audio: lobby route $route via legacy flag isSpeakerphoneOn=${am.isSpeakerphoneOn}")
+            }
+        } catch (e: Exception) {
+            Log.e(CALL_LOG_TAG, "audio: routing lobby audio $route failed: ${e.message}", e)
+        }
+    }
+
+    /** Change the lobby audio route while in the lobby; 1:1 calls do not use this. */
+    fun setLobbyAudioRoute(route: CallAudioPolicy.LobbyAudioRoute) {
+        lobbyAudioRoute = route
+        try {
+            val am = audioManager()
+            if (am.mode != AudioManager.MODE_IN_COMMUNICATION) {
+                am.mode = AudioManager.MODE_IN_COMMUNICATION
+            }
+            routeLobbyAudio(am, route)
+        } catch (e: Exception) {
+            Log.e(CALL_LOG_TAG, "audio: setting lobby route $route failed: ${e.message}", e)
         }
     }
 

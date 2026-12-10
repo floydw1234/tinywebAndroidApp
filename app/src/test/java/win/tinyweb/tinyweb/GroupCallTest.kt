@@ -76,8 +76,8 @@ class GroupCallTest {
     @Test fun groupPairEnginesStartVoiceOnly() {
         val vm = source("java/win/tinyweb/tinyweb/AppViewModel.kt")
         assertTrue(vm.contains("groupPairIsVideo"))
-        assertTrue(vm.contains("engine.start(groupPairIsVideo, answering = false, iceServers = groupCallRelayServers)"))
-        assertTrue(vm.contains("engine.start(groupPairIsVideo, answering = true, iceServers = groupCallRelayServers)"))
+        assertTrue(vm.contains("engine.start(groupPairIsVideo, answering = false, iceServers = groupCallRelayServers, lobbyRoute = lobbyRouteForGroup"))
+        assertTrue(vm.contains("engine.start(groupPairIsVideo, answering = true, iceServers = groupCallRelayServers, lobbyRoute = lobbyRouteForGroup"))
         assertFalse(vm.contains("engine.start(true, answering = false, iceServers = groupCallRelayServers)"))
     }
 

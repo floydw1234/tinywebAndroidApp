@@ -137,6 +137,46 @@ class GameRoomRedesignTest {
   }
 
   @Test
+  fun lobbyStaysInTheRoomAndRealGroupCallKeepsItsScreen() {
+    val bulletin = win.tinyweb.wire.NodeGroup("b1", "Living Room", "aa", listOf("aa", "bb"))
+    val lobby = UiState(
+      inGroupCall = true, groupCallGroupIdHex = "B1", groupCallMinimized = false,
+      bulletin = bulletin,
+    )
+    assertTrue(isLobbyCall(lobby))
+    assertFalse(showsGroupCallOverlay(lobby))
+    val realCall = lobby.copy(groupCallGroupIdHex = "g9")
+    assertFalse(isLobbyCall(realCall))
+    assertTrue(showsGroupCallOverlay(realCall))
+    assertFalse(showsGroupCallOverlay(realCall.copy(groupCallMinimized = true)))
+    assertFalse(showsGroupCallOverlay(lobby.copy(inGroupCall = false)))
+    val main = source("MainActivity.kt")
+    assertTrue(main.contains("if (showsGroupCallOverlay(s)) GroupCallOverlay(vm, s)"))
+    val bar = section(main, "LobbyBar")
+    assertTrue(bar.contains("\"In the voice lobby\""))
+    assertTrue(bar.contains("\"Unmute\" else \"Mute\""))
+    assertTrue(bar.contains("\"Leave\""))
+    assertFalse(bar.contains("Show call"))
+    assertFalse(bar.contains("setGroupCallMinimized(false)"))
+    val roomBar = section(main, "GameRoomLobbyBar")
+    assertTrue(roomBar.contains("\"Someone is in the lobby\""))
+    assertTrue(roomBar.contains("\"In the lobby:"))
+    // The in-lobby bar carries the audio-route selector and the
+    // named occupant line; it never reopens a call surface.
+    assertTrue(bar.contains("lobbyRouteLabel(s.lobbyAudioRoute)"))
+    assertTrue(bar.contains("vm.setLobbyAudioRoute(route)"))
+    assertTrue(bar.contains("\"In the lobby:"))
+    val vm = source("AppViewModel.kt")
+    assertTrue(vm.contains("fun setLobbyAudioRoute"))
+    assertTrue(vm.contains("lobbyRoute = lobbyRouteForGroup"))
+    val engine = source("CallEngine.kt")
+    assertTrue(engine.contains("fun setLobbyAudioRoute"))
+    assertTrue(engine.contains("lobbyRoute: CallAudioPolicy.LobbyAudioRoute? = null"))
+    // The real video/group call screens keep their own speaker toggle.
+    assertTrue(main.contains("if (s.callSpeakerOn) \"Speaker on\" else \"Speaker off\""))
+  }
+
+  @Test
   fun everySetOutSiteRoutesThroughNamedGameErrorHelper() {
     val vm = source("AppViewModel.kt")
     assertTrue(vm.contains("private fun surfaceSetOutError"))
