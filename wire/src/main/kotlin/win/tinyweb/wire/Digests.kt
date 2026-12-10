@@ -356,6 +356,29 @@ object Digests {
         )
     }
 
+    /** TWLOBBYP: SHA256("TWLOBBYP\0" || lp(room) || lp(action) || u64le(ts) || actorMember || actorDevice). Byte-identical to lobby.rs `lobby_presence_digest`. */
+    fun lobbyPresenceDigest(room: String, action: String, ts: Long, actorMemberPubkey: ByteArray, actorDevicePubkey: ByteArray): ByteArray {
+        require(actorMemberPubkey.size == 32 && actorDevicePubkey.size == 32)
+        return Crypto.sha256(
+            "TWLOBBYP\u0000".toByteArray(Charsets.UTF_8),
+            lp(room), lp(action), u64le(ts), actorMemberPubkey, actorDevicePubkey,
+        )
+    }
+
+    /** TWLOBBYS: SHA256("TWLOBBYS\0" || lp(room) || toDevice || toMember || lp(kind) || lp(data) || u64le(ts) || fromMember || fromDevice). Byte-identical to lobby.rs `lobby_signal_digest`. */
+    fun lobbySignalDigest(
+        room: String, toDevicePubkey: ByteArray, toMemberPubkey: ByteArray,
+        kind: String, data: String, ts: Long,
+        fromMemberPubkey: ByteArray, fromDevicePubkey: ByteArray,
+    ): ByteArray {
+        require(toDevicePubkey.size == 32 && toMemberPubkey.size == 32)
+        require(fromMemberPubkey.size == 32 && fromDevicePubkey.size == 32)
+        return Crypto.sha256(
+            "TWLOBBYS\u0000".toByteArray(Charsets.UTF_8),
+            lp(room), toDevicePubkey, toMemberPubkey, lp(kind), lp(data), u64le(ts), fromMemberPubkey, fromDevicePubkey,
+        )
+    }
+
     /** TWEVENT: SHA256("TWEVENT\0" || eventId || lp(title) || lp(notes) || lp(location) || start i64le || end i64le || lp(tz) || allDay byte || lp(rrule) || createdBy || actorMember || actorDevice || created u64le || updated u64le || deleted byte). */
     fun calendarEventDigest(e: CalendarEvent): ByteArray = Crypto.sha256(
         "TWEVENT\u0000".toByteArray(Charsets.UTF_8),

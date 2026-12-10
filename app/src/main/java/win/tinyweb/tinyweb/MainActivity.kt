@@ -916,7 +916,7 @@ private fun HouseScreen(vm: AppViewModel, s: UiState) {
                 Icon(Icons.Filled.SportsEsports, contentDescription = null, modifier = Modifier.size(28.dp))
                 Column(Modifier.weight(1f)) {
                     Text("Game Room", fontWeight = FontWeight.SemiBold)
-                    val lobby = s.bulletin?.let { s.groupCallLiveByGroup[it.groupIdHex.lowercase()] }
+                    val lobby = s.lobbyOccupants.takeIf { it.isNotEmpty() }
                     val open = s.games.count { !it.finished }
                     Text(if (lobby != null) "Voice lobby is live" else if (open > 0) "$open game${if (open == 1) "" else "s"} on the table" else "Checkers at the table")
                 }
@@ -2686,7 +2686,7 @@ private fun AddGroupMembersDialog(vm: AppViewModel, s: UiState, group: win.tinyw
 
 /**
  * K36: the game room — a table with the family's games on it,
- * a standing voice lobby (the bulletin group call, which never
+ * a standing voice lobby (177/178, which never
  * rings anyone), and the checkers board. Playing, typing, and
  * talking all happen in this one room.
  *
@@ -2697,12 +2697,11 @@ private fun AddGroupMembersDialog(vm: AppViewModel, s: UiState, group: win.tinyw
 @Composable
 private fun LobbyBar(vm: AppViewModel, s: UiState) {
     var routeMenuOpen by remember { mutableStateOf(false) }
-    val live = s.groupCallLiveByGroup[s.groupCallGroupIdHex.lowercase()]
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         // Who is in, named, even while you are in (iOS `occupantLine`).
-        if (live != null) {
-            val names = live.participantHexes.map { hex ->
-                s.members.firstOrNull { it.pubkeyHex.equals(hex, true) }?.username ?: "Someone"
+        if (s.lobbyOccupants.isNotEmpty()) {
+            val names = s.lobbyOccupants.map { occupant ->
+                s.members.firstOrNull { it.pubkeyHex.equals(occupant.memberPubkey, true) }?.username ?: "Someone"
             }
             Text("In the lobby: ${names.joinToString(", ")}")
         }
@@ -2713,7 +2712,7 @@ private fun LobbyBar(vm: AppViewModel, s: UiState) {
         ) {
             Icon(Icons.Filled.People, contentDescription = null, tint = Color(0xFF2E7D32))
             Text("In the voice lobby", fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-            Button(onClick = { vm.setGroupCallMuted(!s.callMuted) }) { Text(if (s.callMuted) "Unmute" else "Mute") }
+            Button(onClick = { vm.setLobbyMuted(!s.lobbyMuted) }) { Text(if (s.lobbyMuted) "Unmute" else "Mute") }
             Box {
                 TextButton(onClick = { routeMenuOpen = true }) {
                     Text(CallAudioPolicy.lobbyRouteLabel(s.lobbyAudioRoute))
@@ -2728,7 +2727,7 @@ private fun LobbyBar(vm: AppViewModel, s: UiState) {
                 }
             }
             Button(
-                onClick = { vm.leaveGroupCall() },
+                onClick = { vm.leaveLobby() },
                 colors = androidx.compose.material3.ButtonDefaults.buttonColors(
                     containerColor = MaterialTheme.colorScheme.error,
                     contentColor = MaterialTheme.colorScheme.onError,
@@ -2931,11 +2930,11 @@ private val gameShelfTiles = listOf(
 
 /**
  * The slim voice-lobby bar (iOS `GameRoomVoiceLobbySection`):
- * who's in, or "Quiet right now", plus Join. Joining rides the
- * existing bulletin group-call flow, mic permission included.
+ * who's in, or "Quiet right now", plus Join. Joining posts the
+ * 177 presence record and starts the 178 mesh, mic included.
  */
 @Composable
-private fun GameRoomLobbyBar(vm: AppViewModel, s: UiState, group: win.tinyweb.wire.NodeGroup) {
+private fun GameRoomLobbyBar(vm: AppViewModel, s: UiState) {
     val context = androidx.compose.ui.platform.LocalContext.current
     var pendingAction by remember { mutableStateOf<String?>(null) }
     val launcher = androidx.activity.compose.rememberLauncherForActivityResult(
@@ -2943,27 +2942,27 @@ private fun GameRoomLobbyBar(vm: AppViewModel, s: UiState, group: win.tinyweb.wi
     ) { results ->
         val action = pendingAction; pendingAction = null
         if (action != null && results.values.all { it }) {
-            if (action == "join") vm.joinGroupCall(group) else vm.startGroupCall(group)
+            vm.joinLobby()
         }
     }
     fun request(action: String) {
         // Voice-only lobby (William, Nov 20, 2026): the
-        // mic is all a group call ever asks for.
+        // mic is all the lobby ever asks for.
         val needed = arrayOf(android.Manifest.permission.RECORD_AUDIO)
         val missing = needed.filter {
             androidx.core.content.ContextCompat.checkSelfPermission(context, it) != android.content.pm.PackageManager.PERMISSION_GRANTED
         }
         if (missing.isEmpty()) {
-            if (action == "join") vm.joinGroupCall(group) else vm.startGroupCall(group)
+            vm.joinLobby()
         } else { pendingAction = action; launcher.launch(missing.toTypedArray()) }
     }
-    val live = s.groupCallLiveByGroup[group.groupIdHex.lowercase()]
-    val inThisLobby = s.inGroupCall && s.groupCallGroupIdHex.equals(group.groupIdHex, ignoreCase = true)
+    val live = s.lobbyOccupants.takeIf { it.isNotEmpty() }
+    val inThisLobby = s.inLobby
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         // Who is in, named — above the card (iOS `occupantLine`).
         if (live != null) {
-            val names = live.participantHexes.map { hex ->
-                s.members.firstOrNull { it.pubkeyHex.equals(hex, true) }?.username ?: "Someone"
+            val names = live.map { occupant ->
+                s.members.firstOrNull { it.pubkeyHex.equals(occupant.memberPubkey, true) }?.username ?: "Someone"
             }
             Text("In the lobby: ${names.joinToString(", ")}")
         }
@@ -2978,22 +2977,19 @@ private fun GameRoomLobbyBar(vm: AppViewModel, s: UiState, group: win.tinyweb.wi
             )
             Column(Modifier.weight(1f)) {
                 Text(if (live != null) "Someone is in the lobby" else "Quiet right now", fontWeight = FontWeight.Bold)
-                if (live?.isFull == true && !inThisLobby) {
-                    Text("Full — ${win.tinyweb.wire.GroupCalls.MAX_PARTICIPANTS} people max", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if ((live?.size ?: 0) >= win.tinyweb.wire.Lobby.MAX_OCCUPANTS && !inThisLobby) {
+                    Text("Full — ${win.tinyweb.wire.Lobby.MAX_OCCUPANTS} people max", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
             if (!inThisLobby) {
-                if (live?.isFull == true) {
+                if ((live?.size ?: 0) >= win.tinyweb.wire.Lobby.MAX_OCCUPANTS) {
                     Text("Full", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 } else {
-                    Button(onClick = { request(if (live != null) "join" else "start") }) { Text("Join") }
+                    Button(onClick = { request("join") }, enabled = s.call.phase == win.tinyweb.wire.CallPhase.IDLE && !s.inGroupCall) { Text("Join") }
                 }
             }
         }
-        s.groupCallSummaries[group.groupIdHex.lowercase()]?.let {
-            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        s.groupCallError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        s.lobbyError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
     }
 }
 
@@ -3260,13 +3256,7 @@ private fun GameRoomScreen(vm: AppViewModel, s: UiState) {
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        if (isLobbyCall(s)) LobbyBar(vm, s)
-        val bulletin = s.bulletin
-        if (bulletin == null) {
-            Text("The lobby rides on the family bulletin — open the Living Room once and it will be ready here.")
-        } else if (!isLobbyCall(s)) {
-            GameRoomLobbyBar(vm, s, bulletin)
-        }
+        if (s.inLobby) LobbyBar(vm, s) else GameRoomLobbyBar(vm, s)
     }
 }
 
@@ -4997,11 +4987,10 @@ private fun GameMatchScreen(vm: AppViewModel, s: UiState) {
                 ) { Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send") }
             }
             Text("Voice lobby", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-            val bulletin = s.bulletin
-            if (isLobbyCall(s)) {
+            if (s.inLobby) {
                 LobbyBar(vm, s)
-            } else if (bulletin != null) {
-                GameRoomLobbyBar(vm, s, bulletin)
+            } else {
+                GameRoomLobbyBar(vm, s)
             }
         }
     }

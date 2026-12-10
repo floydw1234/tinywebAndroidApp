@@ -56,17 +56,14 @@ class CallAudioPolicyTest {
         assertEquals("Bluetooth", CallAudioPolicy.lobbyRouteLabel(CallAudioPolicy.LobbyAudioRoute.BLUETOOTH))
     }
 
-    @Test fun lobbyRouteForGroupOnlyAppliesToTheBulletin() {
-        val bulletin = win.tinyweb.wire.NodeGroup("b1", "Living Room", "aa", listOf("aa", "bb"))
-        val state = UiState(bulletin = bulletin)
-        assertEquals(
-            CallAudioPolicy.LobbyAudioRoute.SPEAKER,
-            lobbyRouteForGroup(state, "B1"),
-        )
-        assertEquals(null, lobbyRouteForGroup(state, "g9"))
-        assertEquals(null, lobbyRouteForGroup(UiState(), "b1"))
-        val bluetooth = state.copy(lobbyAudioRoute = CallAudioPolicy.LobbyAudioRoute.BLUETOOTH)
-        assertEquals(CallAudioPolicy.LobbyAudioRoute.BLUETOOTH, lobbyRouteForGroup(bluetooth, "b1"))
+    @Test fun lobbyRouteLivesInLobbyStateNotAGroup() {
+        // The lobby (177/178) has its own state; no group id selects it.
+        assertEquals(CallAudioPolicy.LobbyAudioRoute.SPEAKER, UiState().lobbyAudioRoute)
+        assertFalse(UiState().inLobby)
+        assertTrue(UiState().lobbyOccupants.isEmpty())
+        val bluetooth = UiState(lobbyAudioRoute = CallAudioPolicy.LobbyAudioRoute.BLUETOOTH, inLobby = true)
+        assertEquals(CallAudioPolicy.LobbyAudioRoute.BLUETOOTH, bluetooth.lobbyAudioRoute)
+        assertTrue(bluetooth.inLobby)
     }
 
     @Test fun callEndRestoresTheModeThePhoneHadBefore() {

@@ -120,36 +120,41 @@ class GameRoomRedesignTest {
     assertTrue(room.contains("hasJoinedLobbyOnce"))
     assertTrue(room.contains("if (!hasJoinedLobbyOnce)"))
     assertTrue(room.contains("Step in and talk while you play — a standing room, not a call. It never rings anyone."))
-    assertTrue(room.contains("GameRoomLobbyBar(vm, s, bulletin)"))
+    assertTrue(room.contains("GameRoomLobbyBar(vm, s)"))
     val bar = section(main, "GameRoomLobbyBar")
     assertTrue(bar.contains("\"Quiet right now\""))
     assertTrue(bar.contains("\"In the lobby:"))
     assertTrue(bar.contains("Text(\"Join\")"))
-    assertTrue(bar.contains("vm.joinGroupCall(group)"))
-    assertTrue(bar.contains("vm.startGroupCall(group)"))
+    assertTrue(bar.contains("vm.joinLobby()"))
+    assertFalse(bar.contains("joinGroupCall"))
     assertTrue(source("FamilyStore.kt").contains("hasJoinedLobbyOnce"))
     val vm = source("AppViewModel.kt")
     val mark = vmFunction(vm, "markLobbyJoinedOnce")
-    assertTrue(mark.contains("bulletin"))
+    assertFalse(mark.contains("bulletin"))
     assertTrue(mark.contains("copy(hasJoinedLobbyOnce = true)"))
-    assertTrue(vmFunction(vm, "startGroupCall").contains("markLobbyJoinedOnce(group)"))
-    assertTrue(vmFunction(vm, "joinGroupCall").contains("markLobbyJoinedOnce(group)"))
+    assertTrue(vmFunction(vm, "joinLobby").contains("markLobbyJoinedOnce()"))
+    assertFalse(vmFunction(vm, "startGroupCall").contains("markLobbyJoinedOnce"))
+    assertFalse(vmFunction(vm, "joinGroupCall").contains("markLobbyJoinedOnce"))
   }
 
   @Test
   fun lobbyStaysInTheRoomAndRealGroupCallKeepsItsScreen() {
-    val bulletin = win.tinyweb.wire.NodeGroup("b1", "Living Room", "aa", listOf("aa", "bb"))
-    val lobby = UiState(
-      inGroupCall = true, groupCallGroupIdHex = "B1", groupCallMinimized = false,
-      bulletin = bulletin,
+    // The lobby is its own 177/178 session state, never a group call.
+    val inLobby = UiState(inLobby = true, lobbyOccupants = listOf(win.tinyweb.wire.NodeLobbyOccupant("aa", "dd")))
+    assertTrue(inLobby.inLobby)
+    assertFalse(inLobby.inGroupCall)
+    assertFalse(showsGroupCallOverlay(inLobby))
+    val realCall = UiState(
+      inGroupCall = true, groupCallGroupIdHex = "g9", groupCallMinimized = false,
     )
-    assertTrue(isLobbyCall(lobby))
-    assertFalse(showsGroupCallOverlay(lobby))
-    val realCall = lobby.copy(groupCallGroupIdHex = "g9")
-    assertFalse(isLobbyCall(realCall))
     assertTrue(showsGroupCallOverlay(realCall))
     assertFalse(showsGroupCallOverlay(realCall.copy(groupCallMinimized = true)))
-    assertFalse(showsGroupCallOverlay(lobby.copy(inGroupCall = false)))
+    assertFalse(showsGroupCallOverlay(realCall.copy(inGroupCall = false)))
+    // No bulletin-group facade remains in the shipped sources.
+    val vmSrc = source("AppViewModel.kt")
+    assertFalse(vmSrc.contains("isLobbyGroupId"))
+    assertFalse(vmSrc.contains("lobbyRouteForGroup"))
+    assertFalse(vmSrc.contains("fun isLobbyCall"))
     val main = source("MainActivity.kt")
     assertTrue(main.contains("if (showsGroupCallOverlay(s)) GroupCallOverlay(vm, s)"))
     val bar = section(main, "LobbyBar")
@@ -168,7 +173,9 @@ class GameRoomRedesignTest {
     assertTrue(bar.contains("\"In the lobby:"))
     val vm = source("AppViewModel.kt")
     assertTrue(vm.contains("fun setLobbyAudioRoute"))
-    assertTrue(vm.contains("lobbyRoute = lobbyRouteForGroup"))
+    assertTrue(vm.contains("lobbySession.setAudioRoute"))
+    assertTrue(source("LobbySession.kt").contains("LobbyRecords.buildPresenceEnvelope"))
+    assertTrue(source("LobbySession.kt").contains("LobbyRecords.buildSignalEnvelope"))
     val engine = source("CallEngine.kt")
     assertTrue(engine.contains("fun setLobbyAudioRoute"))
     assertTrue(engine.contains("lobbyRoute: CallAudioPolicy.LobbyAudioRoute? = null"))
