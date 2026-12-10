@@ -371,6 +371,36 @@ class NodeClient(
             )
         }
 
+        /** Rows of a GET /lobby/presence reply (`members`, with `occupants` as a legacy alias). */
+        fun parseLobbyPresence(json: String): List<NodeLobbyOccupant> {
+            val rows = extractJsonObjects(json, "members").ifEmpty { extractJsonObjects(json, "occupants") }
+            return rows.mapNotNull { obj ->
+                val member = extractJsonString(obj, "member_pubkey") ?: return@mapNotNull null
+                val device = extractJsonString(obj, "device_pubkey") ?: return@mapNotNull null
+                NodeLobbyOccupant(
+                    memberPubkey = member, devicePubkey = device,
+                    action = extractJsonString(obj, "action") ?: "",
+                    ts = extractJsonLong(obj, "ts") ?: extractJsonLong(obj, "last_seen") ?: 0L,
+                )
+            }
+        }
+
+        /** Rows of a GET /lobby/signals reply; `created_at` falls back to `ts`. */
+        fun parseLobbySignals(json: String): List<NodeLobbySignal> =
+            extractJsonObjects(json, "signals").mapNotNull { obj ->
+                val fromDevice = extractJsonString(obj, "from_device_pubkey") ?: return@mapNotNull null
+                val kind = extractJsonString(obj, "kind") ?: return@mapNotNull null
+                NodeLobbySignal(
+                    room = extractJsonString(obj, "room") ?: "",
+                    fromDevicePubkey = fromDevice,
+                    fromMemberPubkey = extractJsonString(obj, "from_member_pubkey") ?: "",
+                    toDevicePubkey = extractJsonString(obj, "to") ?: "",
+                    kind = kind,
+                    data = extractJsonString(obj, "data") ?: "",
+                    ts = extractJsonLong(obj, "created_at") ?: extractJsonLong(obj, "ts") ?: 0L,
+                )
+            }
+
         /** POST /enroll/begin body. invite_id rides only when the joiner scanned an invite. */
         fun enrollBeginBody(
             memberHex: String, deviceHex: String, displayName: String, certHex: String,
@@ -780,6 +810,21 @@ class NodeClient(
         )
         if (!(code == 202 || code == 200)) throw httpFailure("content submit", bytes, code)
         return String(bytes, Charsets.UTF_8)
+    }
+
+    /** GET /lobby/presence?room= (signed): occupants of the voice-lobby room. */
+    fun getLobbyPresence(identity: Identity, room: String = Lobby.ROOM_NAME): List<NodeLobbyOccupant> {
+        val q = "room=${URLEncoder.encode(room, "UTF-8")}"
+        val (code, bytes) = openConnection("GET", "/lobby/presence", q, identity, null, null)
+        if (code != 200) throw httpFailure("lobby presence", bytes, code)
+        return parseLobbyPresence(String(bytes, Charsets.UTF_8))
+    }
+
+    /** GET /lobby/signals (signed): pending mesh signals addressed to this device, oldest first. */
+    fun getLobbySignals(identity: Identity): List<NodeLobbySignal> {
+        val (code, bytes) = openConnection("GET", "/lobby/signals", "", identity, null, null)
+        if (code != 200) throw httpFailure("lobby signals", bytes, code)
+        return parseLobbySignals(String(bytes, Charsets.UTF_8))
     }
 
     /** Raw POST /content/submit returning (httpCode, body) without throwing (stale/conflict checks). */

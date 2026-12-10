@@ -211,6 +211,11 @@ data class UiState(
     val groupCallLiveByGroup: Map<String, GroupCallLiveUi> = emptyMap(),
     val groupCallSummaries: Map<String, String> = emptyMap(),
     val inGroupCall: Boolean = false,
+    // Voice lobby (177/178): occupants from GET /lobby/presence, join state, mute, route, plain error.
+    val lobbyOccupants: List<win.tinyweb.wire.NodeLobbyOccupant> = emptyList(),
+    val inLobby: Boolean = false,
+    val lobbyMuted: Boolean = false,
+    val lobbyError: String? = null,
     // Lobby audio route: speaker by default, the selector in the lobby bar is the override.
     val lobbyAudioRoute: CallAudioPolicy.LobbyAudioRoute = CallAudioPolicy.LOBBY_DEFAULT_ROUTE,
     val groupCallGroupIdHex: String = "",
@@ -322,30 +327,12 @@ fun isBulletinGroup(group: NodeGroup, bulletin: NodeGroup?): Boolean =
     bulletin != null && group.groupIdHex.equals(bulletin.groupIdHex, ignoreCase = true)
 
 /**
- * True when the live group call is the game-room voice lobby: the
- * bulletin group call, which is a standing voice room, not a call
- * (iOS `GameRoomVoiceLobbySection` / `LobbyBarView`). The lobby is
- * presented inline in the room — it never takes over the screen.
- */
-fun isLobbyCall(state: UiState): Boolean =
-    state.inGroupCall && state.bulletin != null &&
-        state.groupCallGroupIdHex.equals(state.bulletin.groupIdHex, ignoreCase = true)
-
-/**
  * True when the full-screen group-call surface should show. Real
- * group calls keep that surface; the voice lobby never does, so
- * entering the lobby keeps the room on screen (iPhone parity).
+ * group calls keep that surface; the voice lobby (177/178) is a
+ * separate session that never opens a call surface.
  */
 fun showsGroupCallOverlay(state: UiState): Boolean =
-    state.inGroupCall && !state.groupCallMinimized && !isLobbyCall(state)
-
-/** True when [groupIdHex] names the bulletin group, and so the voice lobby. */
-fun isLobbyGroupId(state: UiState, groupIdHex: String): Boolean =
-    state.bulletin != null && groupIdHex.equals(state.bulletin.groupIdHex, ignoreCase = true)
-
-/** The lobby route a pair engine should use, or null for a real group call. */
-fun lobbyRouteForGroup(state: UiState, groupIdHex: String): CallAudioPolicy.LobbyAudioRoute? =
-    if (isLobbyGroupId(state, groupIdHex)) state.lobbyAudioRoute else null
+    state.inGroupCall && !state.groupCallMinimized
 
 /**
  * Member management (add/remove/leave) is offered on ordinary groups only.
@@ -2470,8 +2457,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 postGroupCallNote(group.groupIdHex, GroupCalls.KIND_STARTED, callId)
                 myGroupCallGroupHex = group.groupIdHex.lowercase()
                 groupPairEndedPeers.clear()
-                _state.update { it.copy(inGroupCall = true, groupCallGroupIdHex = group.groupIdHex.lowercase(), callSpeakerOn = true, callCameraOn = false, groupCallMinimized = false, lobbyAudioRoute = if (isLobbyGroupId(it, group.groupIdHex)) CallAudioPolicy.LOBBY_DEFAULT_ROUTE else it.lobbyAudioRoute) }
-                markLobbyJoinedOnce(group)
+                _state.update { it.copy(inGroupCall = true, groupCallGroupIdHex = group.groupIdHex.lowercase(), callSpeakerOn = true, callCameraOn = false, groupCallMinimized = false) }
                 publishGroupCallUi()
                 reconcileGroupMesh()
             } catch (e: Exception) {
@@ -2503,8 +2489,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 groupCallRelayServers = fetchRelayServers()
                 myGroupCallGroupHex = group.groupIdHex.lowercase()
                 groupPairEndedPeers.clear()
-                _state.update { it.copy(inGroupCall = true, groupCallGroupIdHex = group.groupIdHex.lowercase(), callSpeakerOn = true, callCameraOn = false, groupCallMinimized = false, lobbyAudioRoute = if (isLobbyGroupId(it, group.groupIdHex)) CallAudioPolicy.LOBBY_DEFAULT_ROUTE else it.lobbyAudioRoute) }
-                markLobbyJoinedOnce(group)
+                _state.update { it.copy(inGroupCall = true, groupCallGroupIdHex = group.groupIdHex.lowercase(), callSpeakerOn = true, callCameraOn = false, groupCallMinimized = false) }
                 publishGroupCallUi()
                 reconcileGroupMesh()
             } catch (e: Exception) {
@@ -2579,7 +2564,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
         myGroupCallGroupHex = null
         groupPairEndedPeers.clear()
-        _state.update { it.copy(inGroupCall = false, groupCallGroupIdHex = "", groupCallTiles = emptyList(), callMuted = false, callCameraOn = true, groupCallMinimized = false, lobbyAudioRoute = CallAudioPolicy.LOBBY_DEFAULT_ROUTE) }
+        _state.update { it.copy(inGroupCall = false, groupCallGroupIdHex = "", groupCallTiles = emptyList(), callMuted = false, callCameraOn = true, groupCallMinimized = false) }
         publishGroupCallUi()
     }
 
@@ -2693,7 +2678,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         }
                     }
                     pair.engine = engine
-                    withContext(Dispatchers.Main) { engine.start(groupPairIsVideo, answering = false, iceServers = groupCallRelayServers, lobbyRoute = lobbyRouteForGroup(_state.value, groupHex)) }
+                    withContext(Dispatchers.Main) { engine.start(groupPairIsVideo, answering = false, iceServers = groupCallRelayServers) }
                     applyGroupCallToggles(pair)
                     engine.createOffer()
                 }
@@ -2720,7 +2705,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     flushGroupPairCandidates(pair)
                 }
                 pair.engine = engine
-                withContext(Dispatchers.Main) { engine.start(groupPairIsVideo, answering = true, iceServers = groupCallRelayServers, lobbyRoute = lobbyRouteForGroup(_state.value, myGroupCallGroupHex ?: "")) }
+                withContext(Dispatchers.Main) { engine.start(groupPairIsVideo, answering = true, iceServers = groupCallRelayServers) }
                 applyGroupCallToggles(pair)
                 engine.setRemoteOfferAndAnswer(remoteSdp)
             } catch (e: Exception) {
@@ -2781,10 +2766,87 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         return true
     }
 
-    /** Change where lobby audio plays; applies to every live lobby pair at once. */
+    // ---- Voice lobby (177/178): the real lobby session, not a group call ----
+
+    private val lobbySession: LobbySession by lazy {
+        LobbySession(
+            appContext = getApplication(),
+            scope = viewModelScope,
+            clientProvider = { client() },
+            identityProvider = { identity() },
+            iceServersProvider = { fetchRelayServers() },
+            audioRouteProvider = { _state.value.lobbyAudioRoute },
+            onError = { message -> _state.update { it.copy(lobbyError = message) } },
+        )
+    }
+
+    /** Step into the standing voice lobby — not a call (iOS `joinGameRoomLobby`). */
+    fun joinLobby() {
+        if (_state.value.inLobby) return
+        if (_state.value.inGroupCall) {
+            _state.update { it.copy(lobbyError = "Finish your group call before joining the voice lobby.") }
+            return
+        }
+        if (callMachine?.snapshot?.phase != null && callMachine?.snapshot?.phase != CallPhase.IDLE) {
+            _state.update { it.copy(lobbyError = "Finish your current call before joining the voice lobby.") }
+            return
+        }
+        val deviceHex = identity()?.deviceHex()?.lowercase() ?: ""
+        val alreadyListed = _state.value.lobbyOccupants.any { it.devicePubkey.equals(deviceHex, ignoreCase = true) }
+        if (_state.value.lobbyOccupants.size >= win.tinyweb.wire.Lobby.MAX_OCCUPANTS && !alreadyListed) {
+            _state.update { it.copy(lobbyError = "The voice lobby is full — it holds up to ${win.tinyweb.wire.Lobby.MAX_OCCUPANTS} people.") }
+            return
+        }
+        _state.update { it.copy(lobbyError = null) }
+        viewModelScope.launch {
+            try {
+                lobbySession.join()
+                _state.update { it.copy(inLobby = true, lobbyMuted = false, lobbyAudioRoute = CallAudioPolicy.LOBBY_DEFAULT_ROUTE) }
+                markLobbyJoinedOnce()
+                refreshLobbyPresence()
+            } catch (e: Exception) {
+                android.util.Log.e(CALL_LOG_TAG, "lobby join failed: ${HumanError.detail(e)}", e)
+                _state.update { it.copy(lobbyError = HumanError.forThrowable(e)) }
+            }
+        }
+    }
+
+    /** Leave the voice lobby: posts the 177 leave record and tears down the mesh. */
+    fun leaveLobby() {
+        viewModelScope.launch {
+            try { lobbySession.leave() } catch (e: Exception) { }
+            _state.update { it.copy(inLobby = false, lobbyMuted = false, lobbyAudioRoute = CallAudioPolicy.LOBBY_DEFAULT_ROUTE) }
+            refreshLobbyPresence()
+        }
+    }
+
+    fun setLobbyMuted(muted: Boolean) {
+        _state.update { it.copy(lobbyMuted = muted) }
+        try { lobbySession.setMuted(muted) } catch (e: Exception) { }
+    }
+
+    /** Who is in the game-room voice lobby right now; drives the occupant line and, while joined, the mesh. */
+    fun refreshLobbyPresence() {
+        viewModelScope.launch { refreshLobbyPresenceSuspending() }
+    }
+
+    private suspend fun refreshLobbyPresenceSuspending() {
+        val id = identity() ?: return
+        if (!id.enrolled) return
+        try {
+            val occupants = withContext(Dispatchers.IO) { client().getLobbyPresence(id) }
+            _state.update { it.copy(lobbyOccupants = occupants) }
+            if (_state.value.inLobby) lobbySession.poll(occupants)
+        } catch (e: Exception) {
+            android.util.Log.w(CALL_LOG_TAG, "lobby presence fetch failed: ${e.message}")
+            if (_state.value.inLobby) _state.update { it.copy(lobbyError = HumanError.forThrowable(e)) }
+        }
+    }
+
+    /** Change where lobby audio plays; applies to every live lobby engine at once. */
     fun setLobbyAudioRoute(route: CallAudioPolicy.LobbyAudioRoute) {
         _state.update { it.copy(lobbyAudioRoute = route) }
-        groupPairs.values.forEach { try { it.engine?.setLobbyAudioRoute(route) } catch (e: Exception) { } }
+        try { lobbySession.setAudioRoute(route) } catch (e: Exception) { }
     }
 
     /** Mute for the group call: flips my audio track on every pair; remote audio is never degraded. */
@@ -2820,6 +2882,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(screen = Screen.GAME_ROOM, gameError = null) }
         refreshGames()
         refreshGroupCallNotes()
+        refreshLobbyPresence()
         startGamePolling()
     }
 
@@ -2836,11 +2899,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /**
      * The lobby explanation hides once a join actually lands
      * (iOS `hasJoinedLobbyOnce`, set only after a join succeeds):
-     * remembered per family on this device, only for the bulletin
-     * group that is the game-room voice lobby.
+     * remembered per family on this device.
      */
-    private fun markLobbyJoinedOnce(group: NodeGroup) {
-        if (!group.groupIdHex.equals(_state.value.bulletin?.groupIdHex, ignoreCase = true)) return
+    private fun markLobbyJoinedOnce() {
         if (family()?.hasJoinedLobbyOnce == true) return
         updateActiveFamily { it.copy(hasJoinedLobbyOnce = true) }
     }
@@ -2862,10 +2923,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             while (true) {
                 kotlinx.coroutines.delay(3000)
                 try { withContext(Dispatchers.IO) { refreshGamesInternal() } } catch (e: Exception) { /* next tick retries */ }
-                // The voice lobby lives on group call notes:
-                // keep them fresh while in the game room so
-                // the banner shows a call the moment another
-                // phone starts or joins it.
+                // The voice lobby lives on 177 presence: keep it
+                // fresh while in the game room so the occupant
+                // line (and, while joined, the mesh) follows
+                // people stepping in and out.
+                try { refreshLobbyPresenceSuspending() } catch (e: Exception) { /* next tick retries */ }
+                // Real group calls still ride their notes: keep
+                // their banners fresh while in the game room.
                 try { withContext(Dispatchers.IO) { refreshGroupCallNotesSuspending() } } catch (e: Exception) { /* next tick retries */ }
             }
         }
