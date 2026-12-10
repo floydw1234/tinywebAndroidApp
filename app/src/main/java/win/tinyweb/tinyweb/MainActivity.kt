@@ -360,7 +360,6 @@ private fun GroupCallOverlay(vm: AppViewModel, s: UiState) {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(groupName, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
                 Text("${s.groupCallTiles.size} in the call", style = MaterialTheme.typography.titleMedium)
-                Text("Voice call \u2014 nothing is recorded.", style = MaterialTheme.typography.bodySmall, color = PlayerOnBackground.copy(alpha = 0.7f))
                 s.groupCallError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             }
             // Tiles fill the space between the header and the controls.
@@ -584,7 +583,6 @@ private fun CallOverlay(vm: AppViewModel, s: UiState) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(vm.callPeerName(), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
                     Text(statusText, style = MaterialTheme.typography.titleMedium)
-                    Text(if (video) "Video call — nothing is recorded." else "Voice call — nothing is recorded.", style = MaterialTheme.typography.bodySmall, color = PlayerOnBackground.copy(alpha = 0.7f))
                     if (s.callQualityLabel.isNotEmpty()) {
                         Text(
                             if (s.callPath.isNotEmpty()) "${s.callQualityLabel} · ${s.callPath}" else s.callQualityLabel,
