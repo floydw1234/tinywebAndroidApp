@@ -22,6 +22,8 @@ import win.tinyweb.wire.NodeAnnouncement
 import win.tinyweb.wire.EventRsvps
 import win.tinyweb.wire.NodeChore
 import win.tinyweb.wire.NodeFamilyRole
+import win.tinyweb.wire.FamilyMonitoring
+import win.tinyweb.wire.HouseholdMemberDevices
 import win.tinyweb.wire.GroupSessions
 import win.tinyweb.wire.Hex
 import win.tinyweb.wire.Identity
@@ -233,6 +235,15 @@ data class UiState(
     // People & permissions + parent monitoring (A2/A3): visibility rows, flag badges, the open member/thread.
     val familyVisibility: List<FamilyVisibilitySetting> = emptyList(),
     val familyVisibilityMonitoringEnabled: Boolean? = null,
+    // Family admin: the real monitoring master switch, the household device list, household name.
+    val familyMonitoring: FamilyMonitoring? = null,
+    val isChangingFamilyMonitoring: Boolean = false,
+    val familyPermissionsError: String? = null,
+    val householdDevices: List<HouseholdMemberDevices> = emptyList(),
+    val householdFounderHex: String? = null,
+    val householdName: String? = null,
+    val datasetKind: String? = null,
+    val isFamilyAdminBusy: Boolean = false,
     val familyVisibilityError: String? = null,
     val familyVisibilityNotice: String? = null,
     val monitoringFlagCounts: Map<String, Int> = emptyMap(),
@@ -1159,7 +1170,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 // householdConfig returns null on a non-200 reply (its contract);
                 // transport/pin failures still throw and are recorded here.
                 val cfg = c.householdConfig(id)
-                if (current()) _state.update { it.copy(enabledApps = cfg, configWarning = cfg == null) }
+                val full = try { c.householdConfigFull(id) } catch (e: Exception) { null }
+                if (current()) _state.update {
+                    it.copy(
+                        enabledApps = cfg, configWarning = cfg == null,
+                        householdName = full?.householdName ?: it.householdName,
+                        datasetKind = full?.datasetKind ?: it.datasetKind,
+                    )
+                }
             },
             HouseStep("Bulletin", idempotent = false) {
                 val effUsers = users ?: _state.value.members
@@ -4030,6 +4048,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun canChangeVisibilityFor(target: NodeFamilyRole): Boolean =
         FamilyPermissions.canChangeVisibility(myFamilyRole(), target)
 
+    fun isFamilyFounder(): Boolean = myFamilyRole() == "founder"
+
+    fun canManagePerson(target: NodeFamilyRole): Boolean =
+        FamilyPermissions.canManage(myFamilyRole(), identity()?.memberHex(), target)
+
+    fun canRemovePerson(target: NodeFamilyRole): Boolean =
+        FamilyPermissions.canRemove(myFamilyRole(), identity()?.memberHex(), target)
+
+    fun assignableRoles(): List<String> = FamilyPermissions.assignableRoles(myFamilyRole())
+
     /** Loads roles + visibility (admin list, else own single row); last-good stays on failure. */
     fun loadPeoplePermissions() {
         val id = identity() ?: return
@@ -4056,6 +4084,22 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 android.util.Log.w("TinyWeb", "family visibility fetch failed: ${HumanError.detail(e)}")
                 if (_state.value.activeFamily != familyIndex) return@launch
                 _state.update { it.copy(familyVisibilityError = HumanError.forThrowable(e)) }
+            }
+            try {
+                val monitoring = withContext(Dispatchers.IO) { client().familyMonitoring(id) }
+                if (_state.value.activeFamily != familyIndex) return@launch
+                _state.update { it.copy(familyMonitoring = monitoring, familyPermissionsError = null) }
+            } catch (e: Exception) {
+                android.util.Log.w("TinyWeb", "family monitoring fetch failed: ${HumanError.detail(e)}")
+                if (_state.value.activeFamily != familyIndex) return@launch
+                _state.update { it.copy(familyPermissionsError = HumanError.forThrowable(e)) }
+            }
+            try {
+                val devices = withContext(Dispatchers.IO) { client().householdDevices(id) }
+                if (_state.value.activeFamily != familyIndex) return@launch
+                _state.update { it.copy(householdDevices = devices.members, householdFounderHex = devices.founderMemberPubkey) }
+            } catch (e: Exception) {
+                android.util.Log.w("TinyWeb", "household devices fetch failed: ${HumanError.detail(e)}")
             }
             loadMonitoringFlagCountsInternal(id, familyIndex)
         }
@@ -4328,6 +4372,111 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Sets a member's role, then re-fetches so the screen shows the box's state. Founder-only sponsor rule is the box's. */
+    fun setFamilyRole(memberHex: String, role: String, sponsorHex: String? = null) {
+        val target = _state.value.familyRoles.firstOrNull { it.memberHex.equals(memberHex, ignoreCase = true) } ?: return
+        if (!canManagePerson(target)) {
+            _state.update { it.copy(familyPermissionsError = "You cannot change this person's role.") }
+            return
+        }
+        if (role == "fledgling" && sponsorHex.isNullOrBlank()) {
+            _state.update { it.copy(familyPermissionsError = "A fledgling needs a sponsor: pick a sponsor first.") }
+            return
+        }
+        val id = identity() ?: return
+        val familyIndex = _state.value.activeFamily
+        _state.update { it.copy(familyPermissionsError = null, isFamilyAdminBusy = true) }
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) { client().setFamilyRole(id, memberHex, role, sponsorHex) }
+            } catch (e: Exception) {
+                if (_state.value.activeFamily != familyIndex) return@launch
+                _state.update { it.copy(familyPermissionsError = HumanError.forThrowable(e), isFamilyAdminBusy = false) }
+                return@launch
+            } finally {
+                _state.update { it.copy(isFamilyAdminBusy = false) }
+            }
+            loadPeoplePermissions()
+        }
+    }
+
+    /** Removes a member from the household (admin-gated; the box enforces who may remove whom). */
+    fun removeFamilyMember(memberHex: String) {
+        val target = _state.value.familyRoles.firstOrNull { it.memberHex.equals(memberHex, ignoreCase = true) } ?: return
+        if (!canRemovePerson(target)) {
+            _state.update { it.copy(familyPermissionsError = "You cannot remove this person.") }
+            return
+        }
+        val id = identity() ?: return
+        val familyIndex = _state.value.activeFamily
+        _state.update { it.copy(familyPermissionsError = null, isFamilyAdminBusy = true) }
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) { client().removeFamilyMember(id, memberHex) }
+            } catch (e: Exception) {
+                if (_state.value.activeFamily != familyIndex) return@launch
+                _state.update { it.copy(familyPermissionsError = HumanError.forThrowable(e), isFamilyAdminBusy = false) }
+                return@launch
+            } finally {
+                _state.update { it.copy(isFamilyAdminBusy = false) }
+            }
+            _state.update { it.copy(screen = Screen.SETTINGS) }
+            loadPeoplePermissions()
+        }
+    }
+
+    /** Flips the monitoring master switch (founder only; the box refuses everyone else with 403). */
+    fun setFamilyMonitoring(enabled: Boolean) {
+        if (!isFamilyFounder()) {
+            _state.update { it.copy(familyPermissionsError = "Only the founder can change this.") }
+            return
+        }
+        val id = identity() ?: return
+        val familyIndex = _state.value.activeFamily
+        _state.update { it.copy(familyPermissionsError = null, isChangingFamilyMonitoring = true) }
+        viewModelScope.launch {
+            try {
+                val stored = withContext(Dispatchers.IO) { client().setFamilyMonitoring(id, enabled) }
+                if (_state.value.activeFamily != familyIndex) return@launch
+                _state.update { it.copy(familyMonitoring = stored) }
+            } catch (e: Exception) {
+                if (_state.value.activeFamily != familyIndex) return@launch
+                _state.update { it.copy(familyPermissionsError = HumanError.forThrowable(e)) }
+            } finally {
+                _state.update { it.copy(isChangingFamilyMonitoring = false) }
+            }
+            loadPeoplePermissions()
+        }
+    }
+
+    /** Sets the household display name (admin only on the box); empty names are refused here in plain words. */
+    fun setHouseholdName(name: String) {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) {
+            _state.update { it.copy(familyPermissionsError = "Give the household a name first.") }
+            return
+        }
+        if (!isFamilyAdminViewer()) {
+            _state.update { it.copy(familyPermissionsError = "Only a household admin may rename the household.") }
+            return
+        }
+        val id = identity() ?: return
+        val familyIndex = _state.value.activeFamily
+        _state.update { it.copy(familyPermissionsError = null, isFamilyAdminBusy = true) }
+        viewModelScope.launch {
+            try {
+                val stored = withContext(Dispatchers.IO) { client().setHouseholdConfigFull(id, null, trimmed) }
+                if (_state.value.activeFamily != familyIndex) return@launch
+                _state.update { it.copy(householdName = stored.householdName, enabledApps = stored.enabledApps, datasetKind = stored.datasetKind) }
+            } catch (e: Exception) {
+                if (_state.value.activeFamily != familyIndex) return@launch
+                _state.update { it.copy(familyPermissionsError = HumanError.forThrowable(e)) }
+            } finally {
+                _state.update { it.copy(isFamilyAdminBusy = false) }
+            }
+        }
+    }
+
     /** Switch flip: PUT carries the kid's current level + the new monitored value. Renders stored values. */
     fun setFamilyMonitored(memberHex: String, monitored: Boolean) {
         val current = FamilyPermissions.setting(memberHex, _state.value.familyVisibility)
@@ -4520,7 +4669,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         run {
             val (code, body) = client().setHouseholdConfig(id, apps)
             if (code in 200..299) {
-                _state.update { it.copy(enabledApps = apps, configRefusal = null, notice = "Household sections updated.") }
+                val stored = try { win.tinyweb.wire.FamilyAdmin.parseHouseholdConfig(body) } catch (e: Exception) { null }
+                _state.update {
+                    it.copy(
+                        enabledApps = stored?.enabledApps ?: apps, configRefusal = null, notice = "Household sections updated.",
+                        householdName = stored?.householdName ?: it.householdName,
+                        datasetKind = stored?.datasetKind ?: it.datasetKind,
+                    )
+                }
             } else if (!configRefusalShown) {
                 configRefusalShown = true
                 android.util.Log.w("TinyWeb", "settings: household config refused: ${HumanError.detail(code, body)}")
