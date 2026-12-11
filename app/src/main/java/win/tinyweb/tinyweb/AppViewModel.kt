@@ -1641,7 +1641,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }?.runtimeSeconds ?: 0L
             if (!win.tinyweb.wire.TvMath.isStandingBy(cur, curRuntime, System.currentTimeMillis() / 1000)) return@launch
             if (!win.tinyweb.wire.TvMath.isRemoteHolder(cur, actor.memberHex(), actor.deviceHex())) return@launch
-            turnOffTvInternal()
+            try { turnOffTvInternal() } catch (e: Exception) {
+                android.util.Log.e("TinyWebTV", "tv: auto-off failed: ${HumanError.detail(e)}", e)
+                _state.update { it.copy(tvRefusal = HumanError.forThrowable(e)) }
+            }
         }
     }
 
@@ -1652,6 +1655,21 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         android.util.Log.w("TinyWebTV", "tv: publish refused: ${HumanError.detail(code, body)}")
         _state.update { it.copy(tvRefusal = plainTvRefusal(code, body)) }
         return false
+    }
+
+    /**
+     * Every couch/TV tap publish runs through here: a failure in the
+     * publish (bad session hex, stamper/persist, signing, transport)
+     * is logged and shown in plain words on the TV card, never left
+     * to escape the coroutine and kill the app, and never swallowed.
+     */
+    private fun launchTvAction(block: suspend () -> Unit) {
+        viewModelScope.launch {
+            try { block() } catch (e: Exception) {
+                android.util.Log.e("TinyWebTV", "tv: action failed: ${HumanError.detail(e)}", e)
+                _state.update { it.copy(tvRefusal = HumanError.forThrowable(e)) }
+            }
+        }
     }
 
     private fun plainTvRefusal(code: Int, body: String): String {
@@ -1685,7 +1703,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun turnOnTv(item: win.tinyweb.wire.WatchItem) {
         val id = identity() ?: return
-        viewModelScope.launch {
+        launchTvAction {
             val stamp = nextWatchStamp()
             val state = win.tinyweb.wire.TvState(
                 itemId = Hex.decode(item.itemIdHex), status = "playing", positionSeconds = tvStartPositionSeconds(item), stampedAt = stamp,
@@ -1700,7 +1718,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Holder (or parent) play/pause toggle at the player's current position. */
     fun tvPlayPause(currentPositionSeconds: Long) {
         val id = identity() ?: return; val tv = _state.value.tvState ?: return; if (!tv.isOn) return
-        viewModelScope.launch {
+        launchTvAction {
             val stamp = nextWatchStamp()
             val nowSec = System.currentTimeMillis() / 1000
             val live = win.tinyweb.wire.TvMath.livePositionSeconds(tv, nowSec)
@@ -1719,7 +1737,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Holder (or parent) seek to an absolute live position. */
     fun tvSeekTo(positionSeconds: Long) {
         val id = identity() ?: return; val tv = _state.value.tvState ?: return; if (!tv.isOn) return
-        viewModelScope.launch {
+        launchTvAction {
             val stamp = nextWatchStamp()
             val state = win.tinyweb.wire.TvState(
                 itemId = Hex.decode(tv.itemIdHex), status = tv.status,
@@ -1732,7 +1750,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun turnOffTv() { viewModelScope.launch { turnOffTvInternal() } }
+    fun turnOffTv() { launchTvAction { turnOffTvInternal() } }
 
     /**
      * The one TV-off publish (manual and standing-by auto-off share it):
@@ -1759,7 +1777,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Pass the remote to another member (holder/parent only on the server); their device is resolved via the bulletin group. */
     fun passRemoteTo(member: NodeUser) {
         val id = identity() ?: return; val tv = _state.value.tvState ?: return; if (!tv.isOn) return
-        viewModelScope.launch {
+        launchTvAction {
             val stamp = nextWatchStamp()
             val nowSec = System.currentTimeMillis() / 1000
             val live = win.tinyweb.wire.TvMath.livePositionSeconds(tv, nowSec)
@@ -1769,7 +1787,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
             if (deviceHex == null) {
                 _state.update { it.copy(tvRefusal = "We could not find ${member.username}'s phone in this family, so the remote cannot go to them yet.") }
-                return@launch
+                return@launchTvAction
             }
             val state = win.tinyweb.wire.TvState(
                 itemId = Hex.decode(tv.itemIdHex), status = tv.status, positionSeconds = live, stampedAt = stamp,
@@ -1790,7 +1808,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun sitOnCouch() {
         val id = identity() ?: return; val tv = _state.value.tvState ?: return; if (!tv.isOn) return
         lastSeatHeartbeatAt = System.currentTimeMillis() / 1000
-        viewModelScope.launch {
+        launchTvAction {
             val ok = withContext(Dispatchers.IO) { publishSeatInternal(id, Hex.decode(tv.sessionIdHex), true) }
             if (ok) _state.update { it.copy(tvSeated = true) }
             try { withContext(Dispatchers.IO) { loadTvInternal() } } catch (e: Exception) { }
@@ -1799,7 +1817,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun leaveCouch() {
         val id = identity() ?: return; val tv = _state.value.tvState ?: return; if (!tv.isOn) return
-        viewModelScope.launch {
+        launchTvAction {
             val ok = withContext(Dispatchers.IO) { publishSeatInternal(id, Hex.decode(tv.sessionIdHex), false) }
             if (ok) _state.update { it.copy(tvSeated = false) }
             try { withContext(Dispatchers.IO) { loadTvInternal() } } catch (e: Exception) { }
@@ -1813,7 +1831,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         val id = identity() ?: return; val tv = _state.value.tvState ?: return; if (!tv.isOn) return
-        viewModelScope.launch {
+        launchTvAction {
             val stamp = nextWatchStamp()
             withContext(Dispatchers.IO) {
                 publishTvEnvelope(id, win.tinyweb.wire.Tv.buildCouchChatEnvelope(id, Hex.decode(tv.sessionIdHex), win.tinyweb.wire.Crypto.randomBytes(16), win.tinyweb.wire.Tv.KIND_TEXT, trimmed, stamp))
@@ -1825,7 +1843,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Ask-for-remote is a couch chat line of kind remote_request. */
     fun askForRemote() {
         val id = identity() ?: return; val tv = _state.value.tvState ?: return; if (!tv.isOn) return
-        viewModelScope.launch {
+        launchTvAction {
             val stamp = nextWatchStamp()
             withContext(Dispatchers.IO) {
                 publishTvEnvelope(id, win.tinyweb.wire.Tv.buildCouchChatEnvelope(id, Hex.decode(tv.sessionIdHex), win.tinyweb.wire.Crypto.randomBytes(16), win.tinyweb.wire.Tv.KIND_REMOTE_REQUEST, "Can I have the remote?", stamp))

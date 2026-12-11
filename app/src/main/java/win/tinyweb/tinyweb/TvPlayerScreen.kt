@@ -173,7 +173,7 @@ private fun CapsuleSeekBar(
         Box(Modifier.fillMaxWidth(bufferedFraction).height(6.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.4f)))
         Box(Modifier.fillMaxWidth(fraction).height(6.dp).clip(CircleShape).background(Color.White))
         Box(
-            Modifier.padding(start = (maxWidth * fraction) - 7.dp).size(14.dp).clip(CircleShape)
+            Modifier.padding(start = seekThumbStartDp(maxWidth.value, fraction).dp).size(14.dp).clip(CircleShape)
                 .background(if (enabled) Color.White else Color.White.copy(alpha = 0.5f)),
         )
         if (enabled) {

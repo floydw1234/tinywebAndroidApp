@@ -73,6 +73,15 @@ object TrackMenuModel {
     fun selection(entry: TrackMenuEntry): Int? = entry.optionIndex
 }
 
+/**
+ * Start offset (in dp) of the seek-bar thumb: centred on the played
+ * fraction of the track, but never negative. At position 0 the raw
+ * centred offset is -7 dp, and Compose padding must be non-negative,
+ * so the unclamped value throws on the player's first composition.
+ */
+fun seekThumbStartDp(trackWidthDp: Float, fraction: Float): Float =
+    (trackWidthDp * fraction.coerceIn(0f, 1f) - 7f).coerceAtLeast(0f)
+
 /** m:ss position label (hours fold into minutes, matching the iOS/TV-card style). */
 fun formatTvPosition(totalSeconds: Long): String {
     val s = totalSeconds.coerceAtLeast(0L)

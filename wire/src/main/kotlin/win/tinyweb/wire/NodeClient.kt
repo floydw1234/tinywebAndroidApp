@@ -302,6 +302,40 @@ class NodeClient(
             return ShareRecipientSet(devices, extractJsonStringArray(json, "box_reader_pubkeys"))
         }
 
+        /** Row of a GET /watch/tv reply (box `handle_watch_tv`): hex ids; the off shape is empty ids with status "off". */
+        fun parseTvStateRow(json: String): TvStateRow = TvStateRow(
+            itemIdHex = extractJsonString(json, "item_id") ?: "",
+            status = extractJsonString(json, "status") ?: "off",
+            positionSeconds = extractJsonLong(json, "position_seconds") ?: 0,
+            stampedAt = extractJsonLong(json, "stamped_at") ?: 0,
+            remoteMemberHex = extractJsonString(json, "remote_member_pubkey") ?: "",
+            remoteDeviceHex = extractJsonString(json, "remote_device_pubkey") ?: "",
+            sessionIdHex = extractJsonString(json, "session_id") ?: "",
+            updatedAt = extractJsonLong(json, "updated_at") ?: 0,
+            actorMemberHex = extractJsonString(json, "actor_member_pubkey") ?: "",
+            actorDeviceHex = extractJsonString(json, "actor_device_pubkey") ?: "",
+        )
+
+        /** Rows of a GET /watch/couch reply (box `handle_watch_couch`): seated members of the current session. */
+        fun parseCouchSeats(json: String): List<CouchSeatRow> =
+            extractJsonObjects(json, "seats").mapNotNull { obj ->
+                val pk = extractJsonString(obj, "member_pubkey") ?: return@mapNotNull null
+                CouchSeatRow(pk, extractJsonLong(obj, "updated_at") ?: 0)
+            }
+
+        /** Rows of a GET /watch/chat reply (box `handle_watch_chat`): lines for one session, ordered. */
+        fun parseCouchChat(json: String): List<CouchChatRow> =
+            extractJsonObjects(json, "lines").mapNotNull { obj ->
+                val id = extractJsonString(obj, "message_id") ?: return@mapNotNull null
+                CouchChatRow(
+                    messageIdHex = id,
+                    memberHex = extractJsonString(obj, "member_pubkey") ?: "",
+                    kind = extractJsonString(obj, "kind") ?: "text",
+                    text = extractJsonString(obj, "text") ?: "",
+                    createdAt = extractJsonLong(obj, "created_at") ?: 0,
+                )
+            }
+
         /** Rows of a GET /chores reply, decoded with the box's exact field names. Rows with no chore id are skipped. */
         fun parseChores(json: String): List<NodeChore> =
             extractJsonObjects(json, "chores").mapNotNull { obj ->
@@ -1053,30 +1087,14 @@ class NodeClient(
     fun watchTv(identity: Identity): TvStateRow {
         val (code, bytes) = openConnection("GET", "/watch/tv", "", identity, null, null)
         if (!(code == 200)) throw httpFailure("watch tv", bytes, code)
-        val text = String(bytes, Charsets.UTF_8)
-        return TvStateRow(
-            itemIdHex = extractJsonString(text, "item_id") ?: "",
-            status = extractJsonString(text, "status") ?: "off",
-            positionSeconds = extractJsonLong(text, "position_seconds") ?: 0,
-            stampedAt = extractJsonLong(text, "stamped_at") ?: 0,
-            remoteMemberHex = extractJsonString(text, "remote_member_pubkey") ?: "",
-            remoteDeviceHex = extractJsonString(text, "remote_device_pubkey") ?: "",
-            sessionIdHex = extractJsonString(text, "session_id") ?: "",
-            updatedAt = extractJsonLong(text, "updated_at") ?: 0,
-            actorMemberHex = extractJsonString(text, "actor_member_pubkey") ?: "",
-            actorDeviceHex = extractJsonString(text, "actor_device_pubkey") ?: "",
-        )
+        return parseTvStateRow(String(bytes, Charsets.UTF_8))
     }
 
     /** GET /watch/couch: current-session seats fresh within 120 seconds. */
     fun watchCouch(identity: Identity): List<CouchSeatRow> {
         val (code, bytes) = openConnection("GET", "/watch/couch", "", identity, null, null)
         if (!(code == 200)) throw httpFailure("watch couch", bytes, code)
-        val text = String(bytes, Charsets.UTF_8)
-        return extractJsonObjects(text, "seats").mapNotNull { obj ->
-            val pk = extractJsonString(obj, "member_pubkey") ?: return@mapNotNull null
-            CouchSeatRow(pk, extractJsonLong(obj, "updated_at") ?: 0)
-        }
+        return parseCouchSeats(String(bytes, Charsets.UTF_8))
     }
 
     /** GET /watch/chat?session=<hex>&since=<unix>: lines for the session, ordered. */
@@ -1084,17 +1102,7 @@ class NodeClient(
         val q = "session=${URLEncoder.encode(sessionIdHex, "UTF-8")}&since=$since"
         val (code, bytes) = openConnection("GET", "/watch/chat", q, identity, null, null)
         if (!(code == 200)) throw httpFailure("watch chat", bytes, code)
-        val text = String(bytes, Charsets.UTF_8)
-        return extractJsonObjects(text, "lines").mapNotNull { obj ->
-            val id = extractJsonString(obj, "message_id") ?: return@mapNotNull null
-            CouchChatRow(
-                messageIdHex = id,
-                memberHex = extractJsonString(obj, "member_pubkey") ?: "",
-                kind = extractJsonString(obj, "kind") ?: "text",
-                text = extractJsonString(obj, "text") ?: "",
-                createdAt = extractJsonLong(obj, "created_at") ?: 0,
-            )
-        }
+        return parseCouchChat(String(bytes, Charsets.UTF_8))
     }
 
     // ---- Calls (K7): transient WebRTC signaling relay ----
