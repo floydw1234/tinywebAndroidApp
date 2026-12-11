@@ -1779,10 +1779,53 @@ private fun InviteSomeoneSection(vm: AppViewModel, s: UiState) {
                             fontWeight = FontWeight.SemiBold,
                             color = if (nearby.isWeak) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
                         )
+                        Text("Role", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        win.tinyweb.wire.EnrollApproval.offeredRoles.forEach { role ->
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                RadioButton(
+                                    selected = nearby.selectedRole == role,
+                                    onClick = { vm.selectApprovalRole(nearby.address, role) },
+                                    enabled = !s.isPresenceApproving,
+                                )
+                                Text(familyRoleDisplayName(role))
+                            }
+                        }
+                        if (!vm.isFamilyFounder()) {
+                            Text("Only the founder can add a super user.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        if (nearby.selectedRole != "fledgling") {
+                            Text("Kind", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            listOf("resident" to "Resident", "helper" to "Helper").forEach { (kind, label) ->
+                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                    RadioButton(
+                                        selected = nearby.selectedMembershipKind == kind,
+                                        onClick = { vm.selectApprovalKind(nearby.address, kind) },
+                                        enabled = !s.isPresenceApproving,
+                                    )
+                                    Text(label)
+                                }
+                            }
+                        }
+                        if (nearby.selectedRole == "fledgling") {
+                            Text("Sponsor", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            s.familyRoles.filter { !it.memberHex.equals(nearby.memberHex ?: "", ignoreCase = true) }.forEach { sponsor ->
+                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                    RadioButton(
+                                        selected = nearby.selectedSponsorHex?.equals(sponsor.memberHex, ignoreCase = true) == true,
+                                        onClick = { vm.selectApprovalSponsor(nearby.address, sponsor.memberHex) },
+                                        enabled = !s.isPresenceApproving,
+                                    )
+                                    Text(vm.memberDisplayName(sponsor.memberHex))
+                                }
+                            }
+                            if (nearby.selectedSponsorHex.isNullOrBlank()) {
+                                Text("Pick a sponsor first.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
                         nearby.approvalError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                         Button(
                             onClick = { vm.approveNearby(nearby.address) },
-                            enabled = !s.isPresenceApproving,
+                            enabled = !s.isPresenceApproving && approvalPickError(nearby, vm.isFamilyFounder()) == null,
                             modifier = Modifier.fillMaxWidth(),
                         ) { IconText(Icons.Filled.PersonAdd, allowButtonLabel(nearby.displayName)) }
                     }

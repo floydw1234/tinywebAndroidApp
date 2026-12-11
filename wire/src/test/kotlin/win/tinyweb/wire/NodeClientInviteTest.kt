@@ -15,7 +15,7 @@ class NodeClientInviteTest {
         val body = NodeClient.enrollBeginBody(
             memberHex = "aa".repeat(32), deviceHex = "bb".repeat(32),
             displayName = "Kid", certHex = "cc",
-            inviteCode = null, inviteId = inviteId,
+            inviteId = inviteId,
         )
         assertTrue(body.contains("\"invite_id\":\"$inviteId\""))
         assertFalse(body.contains("invite_code"))
@@ -27,20 +27,21 @@ class NodeClientInviteTest {
         val body = NodeClient.enrollBeginBody(
             memberHex = "aa".repeat(32), deviceHex = "bb".repeat(32),
             displayName = "Kid", certHex = "cc",
-            inviteCode = null, inviteId = null,
+            inviteId = null,
         )
         assertFalse(body.contains("invite_id"))
         assertFalse(body.contains("invite_code"))
     }
 
     @Test
-    fun enrollBeginBodyStillCarriesLegacyInviteCode() {
+    fun enrollBeginBodyNeverCarriesInviteCode() {
+        // iOS never sends `invite_code` and the box ignores it; the field is gone.
         val body = NodeClient.enrollBeginBody(
             memberHex = "aa".repeat(32), deviceHex = "bb".repeat(32),
             displayName = "Kid", certHex = "cc",
-            inviteCode = "abc123", inviteId = inviteId,
+            inviteId = inviteId,
         )
-        assertTrue(body.contains("\"invite_code\":\"abc123\""))
+        assertFalse(body.contains("invite_code"))
         assertTrue(body.contains("\"invite_id\":\"$inviteId\""))
     }
 

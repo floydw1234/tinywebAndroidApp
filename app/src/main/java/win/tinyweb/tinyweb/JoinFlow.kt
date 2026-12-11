@@ -51,6 +51,36 @@ fun List<NearbyJoinerUi>.withApprovalError(address: String, message: String?): L
 fun List<NearbyJoinerUi>.clearingApprovalError(address: String): List<NearbyJoinerUi> =
     withApprovalError(address, null)
 
+/** The approver's role pick for one row; picking a non-fledgling drops its sponsor pick. */
+fun List<NearbyJoinerUi>.withApprovalRole(address: String, role: String): List<NearbyJoinerUi> =
+    map {
+        if (it.address != address) it
+        else it.copy(
+            selectedRole = role,
+            selectedSponsorHex = if (role == "fledgling") it.selectedSponsorHex else null,
+            selectedMembershipKind = if (role == "fledgling") "resident" else it.selectedMembershipKind,
+        )
+    }
+
+/** The approver's kind pick for one row (`resident` or `helper`). */
+fun List<NearbyJoinerUi>.withApprovalKind(address: String, kind: String): List<NearbyJoinerUi> =
+    map { if (it.address == address) it.copy(selectedMembershipKind = kind) else it }
+
+/** The approver's sponsor pick for one fledgling row. */
+fun List<NearbyJoinerUi>.withApprovalSponsor(address: String, sponsorHex: String?): List<NearbyJoinerUi> =
+    map { if (it.address == address) it.copy(selectedSponsorHex = sponsorHex) else it }
+
+/** Plain-words refusal when this row's pick cannot be signed, or null when it can. */
+fun approvalPickError(row: NearbyJoinerUi, approverIsFounder: Boolean): String? = when {
+    row.selectedRole == "super_user" && !approverIsFounder ->
+        "Only the founder can add a super user."
+    row.selectedRole == "fledgling" && row.selectedMembershipKind == "helper" ->
+        "Helper members cannot be fledglings."
+    row.selectedRole == "fledgling" && row.selectedSponsorHex.isNullOrBlank() ->
+        "A fledgling needs a sponsor: pick a sponsor first."
+    else -> null
+}
+
 /** Families left after abandoning the pending join at [active]: that not-yet-enrolled entry is dropped, enrolled families are untouched. */
 fun familiesAfterAbandoningPending(families: List<Family>, active: Int): List<Family> =
     families.filterIndexed { index, family -> !(index == active && !family.identity.enrolled) }
