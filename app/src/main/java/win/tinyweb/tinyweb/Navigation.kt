@@ -68,6 +68,5 @@ fun backActionFor(state: UiState): BackAction {
         Screen.MONITORING_THREAD -> BackAction.OpenMonitoringMember
         Screen.PHOTO_WALL -> BackAction.OpenLivingRoom
         Screen.PHOTO_DETAIL -> BackAction.OpenPhotoWall
-        Screen.PHOTO_SLIDESHOW -> BackAction.OpenLivingRoom
     }
 }

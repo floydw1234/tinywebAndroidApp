@@ -98,7 +98,7 @@ data class ChatLine(
     val replyToId: String? = null, val replyPreview: String? = null,
 )
 
-enum class Screen { FIRST_RUN, PENDING, HOUSE, LIVING_ROOM, KITCHEN, BEDROOM, CHAT, SETTINGS, FRONT_DOOR, ADD_FAMILY, SCAN_ENTRY, FAMILY_MAP, TV_PLAYER, GAME_ROOM, GAME_MATCH, TROPHY_SHELF, PERSON, MONITORING_MEMBER, MONITORING_THREAD, PHOTO_WALL, PHOTO_DETAIL, PHOTO_SLIDESHOW }
+enum class Screen { FIRST_RUN, PENDING, HOUSE, LIVING_ROOM, KITCHEN, BEDROOM, CHAT, SETTINGS, FRONT_DOOR, ADD_FAMILY, SCAN_ENTRY, FAMILY_MAP, TV_PLAYER, GAME_ROOM, GAME_MATCH, TROPHY_SHELF, PERSON, MONITORING_MEMBER, MONITORING_THREAD, PHOTO_WALL, PHOTO_DETAIL }
 
 /** A missed call left at the top of that person's bedroom (persisted per family on this device). */
 data class MissedCallNote(val memberHex: String, val atSeconds: Long, val isVideo: Boolean)
@@ -438,7 +438,7 @@ fun photoAuthorLabel(pubkeyHex: String, myMemberHex: String?, members: List<Node
     return members.firstOrNull { it.pubkeyHex.equals(pubkeyHex, ignoreCase = true) }?.username ?: pubkeyHex.take(8)
 }
 
-/** Comment-count wording for the slideshow detail ("1 comment" / "N comments"). */
+/** Comment-count wording for a photo detail ("1 comment" / "N comments"). */
 fun photoCommentCountLabel(count: Int): String = if (count == 1) "1 comment" else "$count comments"
 
 /** True when a newly registered backup key's file still has to be saved (iOS `backupFileSavePending`). */
@@ -1329,11 +1329,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             try { refreshPhotoPostsInternal() } catch (e: Exception) { /* already surfaced in state */ }
             markPhotoWallSeen()
         }
-    }
-
-    fun openPhotoSlideshow() {
-        _state.update { it.copy(screen = Screen.PHOTO_SLIDESHOW) }
-        refreshPhotoPosts()
     }
 
     fun openPhotoDetail(post: NodePhotoPost) {

@@ -13,7 +13,7 @@ import win.tinyweb.wire.PhotoWallSeen
 import win.tinyweb.wire.Photos
 import java.io.File
 
-/** Photo wall UI: slideshow state machine, unseen-count logic, wall-strip derivation, and Living Room / screen wiring. */
+/** Photo wall UI: unseen-count logic, wall-strip derivation, and Living Room / screen wiring (no slideshow). */
 class PhotosUiTest {
 
   private fun source(fileName: String): String {
@@ -41,67 +41,6 @@ class PhotosUiTest {
 
   private fun post(blobHex: String, createdAt: Long, poster: String = bobHex): NodePhotoPost =
     NodePhotoPost(blobId = blobHex, posterMemberPubkey = poster, createdAt = createdAt)
-
-  // ---- Slideshow state machine ----
-
-  @Test
-  fun slideshowAdvanceWrapsAndTickRespectsPause() {
-    val posts = listOf(post("11".repeat(32), 300L), post("22".repeat(32), 200L), post("33".repeat(32), 100L))
-    val show = PhotoWallSlideshow()
-    assertEquals(6L, PhotoWallSlideshow.ADVANCE_INTERVAL_SECONDS)
-    assertEquals(posts[0], show.currentPost(posts))
-    show.tick(3)
-    assertEquals(posts[1], show.currentPost(posts))
-    show.tick(3)
-    show.tick(3)
-    // Wrapped back to the start.
-    assertEquals(posts[0], show.currentPost(posts))
-    show.setPaused(true)
-    assertTrue(show.isPaused)
-    show.tick(3)
-    assertEquals(posts[0], show.currentPost(posts))
-    show.togglePause()
-    assertFalse(show.isPaused)
-    show.tick(3)
-    assertEquals(posts[1], show.currentPost(posts))
-  }
-
-  @Test
-  fun slideshowManualMovesWrapAndBumpTimerEpoch() {
-    val posts = listOf(post("11".repeat(32), 300L), post("22".repeat(32), 200L), post("33".repeat(32), 100L))
-    val show = PhotoWallSlideshow()
-    val epoch0 = show.timerEpoch
-    show.goBack(3)
-    // Back from the first wraps to the last, and resets the timer even though it is a manual move.
-    assertEquals(posts[2], show.currentPost(posts))
-    assertEquals(epoch0 + 1, show.timerEpoch)
-    show.advance(3)
-    assertEquals(posts[0], show.currentPost(posts))
-    assertEquals(epoch0 + 2, show.timerEpoch)
-    // Manual moves work while paused; ticks do not.
-    show.setPaused(true)
-    show.advance(3)
-    assertEquals(posts[1], show.currentPost(posts))
-  }
-
-  @Test
-  fun slideshowClampsWhenListShrinks() {
-    val posts = listOf(post("11".repeat(32), 300L), post("22".repeat(32), 200L), post("33".repeat(32), 100L))
-    val show = PhotoWallSlideshow()
-    show.advance(3)
-    show.advance(3)
-    assertEquals(posts[2], show.currentPost(posts))
-    show.clamp(1)
-    assertEquals(0, show.currentIndex)
-    show.clamp(0)
-    assertEquals(0, show.currentIndex)
-    assertNull(show.currentPost(emptyList()))
-    // Empty-count moves never crash and reset to the start.
-    show.advance(0)
-    show.goBack(0)
-    show.tick(0)
-    assertEquals(0, show.currentIndex)
-  }
 
   // ---- Unseen-count logic ----
 
@@ -176,25 +115,38 @@ class PhotosUiTest {
   // ---- Wiring (ChoresUiTest / MonitoringUiTest source style) ----
 
   @Test
-  fun livingRoomShowsPhotoWallTilesGatedOnPhotosApp() {
+  fun livingRoomShowsPhotoWallTileGatedOnPhotosApp() {
     val main = source("MainActivity.kt")
     val livingStart = main.indexOf("private fun LivingRoomScreen")
     assertTrue(livingStart >= 0)
     val living = main.substring(livingStart, main.indexOf("private fun PhotoImageView", livingStart))
     assertTrue(living.contains("appOn(\"photos\")"))
     assertTrue(living.contains("\"Photo Wall\""))
-    assertTrue(living.contains("\"Slideshow\""))
+    assertFalse(living.contains("Slideshow"))
     assertTrue(living.contains("s.unseenPhotoCount > 0"))
     assertTrue(living.contains("new"))
     assertTrue(living.contains("vm.openPhotoWall()"))
-    assertTrue(living.contains("vm.openPhotoSlideshow()"))
+    assertFalse(living.contains("vm.openPhotoSlideshow()"))
     assertTrue(main.contains("Screen.PHOTO_WALL -> PhotoWallScreen"))
     assertTrue(main.contains("Screen.PHOTO_DETAIL -> PhotoDetailScreen"))
-    assertTrue(main.contains("Screen.PHOTO_SLIDESHOW -> PhotoSlideshowScreen"))
+    assertFalse(main.contains("PHOTO_SLIDESHOW"))
+    assertFalse(main.contains("PhotoSlideshowScreen"))
   }
 
   @Test
-  fun photoScreensMirrorFeedDetailAndSlideshowWording() {
+  fun noSlideshowRemainsInAppSources() {
+    for (fileName in listOf("MainActivity.kt", "AppViewModel.kt", "Navigation.kt", "PhotoWall.kt")) {
+      val text = source(fileName)
+      assertFalse("$fileName must not mention Slideshow", text.contains("Slideshow"))
+      assertFalse("$fileName must not mention slideshow", text.contains("slideshow"))
+      assertFalse("$fileName must not mention PHOTO_SLIDESHOW", text.contains("PHOTO_SLIDESHOW"))
+    }
+    val vm = source("AppViewModel.kt")
+    assertFalse(vm.contains("fun openPhotoSlideshow"))
+  }
+
+  @Test
+  fun photoScreensMirrorFeedAndDetailWording() {
     val main = source("MainActivity.kt")
     assertTrue(main.contains("\"No photos on the wall yet.\""))
     assertTrue(main.contains("Photos couldn't load:"))
@@ -206,10 +158,8 @@ class PhotosUiTest {
     assertTrue(main.contains("\"Add a caption (optional)\""))
     assertTrue(main.contains("if (s.isPostingWallPhoto) \"Posting…\" else \"Post\""))
     assertTrue(main.contains("\"Add photo\"") || main.contains("else \"Add photo\""))
-    assertTrue(main.contains("\"No photos on the wall yet\""))
-    assertTrue(main.contains("\"Paused\""))
-    assertTrue(main.contains("PhotoWallSlideshow.ADVANCE_INTERVAL_SECONDS"))
-    assertTrue(main.contains("vm.fetchWallPhotoImage(posts[(index + 1) % posts.size].blobId)"))
+    assertFalse(main.contains("\"Paused\""))
+    assertFalse(main.contains("PhotoWallSlideshow"))
   }
 
   @Test
