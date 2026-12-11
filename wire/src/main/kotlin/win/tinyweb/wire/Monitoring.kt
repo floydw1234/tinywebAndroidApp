@@ -243,6 +243,53 @@ object FamilyPermissions {
 
     fun showsMonitoringControls(target: NodeFamilyRole): Boolean = showsMonitoringControls(target.role)
 
+    /**
+     * Roles the viewer may assign at all (iOS `assignableRoles`): the
+     * founder may use the whole picker; a super user may only make
+     * Members and Fledglings; everyone else may assign nothing. The
+     * founder role itself is never assignable from the picker.
+     */
+    fun assignableRoles(viewerRole: String?): List<String> = when (viewerRole) {
+        "founder" -> listOf("super_user", "user", "fledgling")
+        "super_user" -> listOf("user", "fledgling")
+        else -> emptyList()
+    }
+
+    /**
+     * Whether tapping this member may open their detail sheet (iOS
+     * `canManage`): nobody manages themselves, and nobody manages
+     * the founder. A super user manages non-admins only.
+     */
+    fun canManage(viewerRole: String?, viewerMember: String?, target: NodeFamilyRole): Boolean {
+        if (viewerRole == null || viewerMember.isNullOrBlank()) return false
+        if (target.memberHex.equals(viewerMember, ignoreCase = true)) return false
+        if (target.role == "founder") return false
+        return when (viewerRole) {
+            "founder" -> true
+            "super_user" -> target.role == "user" || target.role == "fledgling"
+            else -> false
+        }
+    }
+
+    /**
+     * Whether the viewer may remove this member (iOS `canRemove`):
+     * the founder can never be removed and nobody removes
+     * themselves; admins may remove fledglings, and only the
+     * founder removes Members and Super users.
+     */
+    fun canRemove(viewerRole: String?, viewerMember: String?, target: NodeFamilyRole): Boolean {
+        if (target.role == "founder") return false
+        if (!viewerMember.isNullOrBlank() && target.memberHex.equals(viewerMember, ignoreCase = true)) return false
+        return when (viewerRole) {
+            "founder" -> true
+            "super_user" -> target.role == "fledgling"
+            else -> false
+        }
+    }
+
+    /** Only the founder may change household monitoring (iOS `canChangeMonitoring`). */
+    fun canChangeMonitoring(viewerRole: String?): Boolean = viewerRole == "founder"
+
     fun setting(forMember: String, inSettings: List<FamilyVisibilitySetting>): FamilyVisibilitySetting? =
         inSettings.firstOrNull { it.member.equals(forMember, ignoreCase = true) }
 

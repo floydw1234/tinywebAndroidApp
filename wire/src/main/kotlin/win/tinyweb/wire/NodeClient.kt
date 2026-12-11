@@ -334,14 +334,7 @@ class NodeClient(
             }
 
         /** Rows of a GET /family/roles reply (`members`), decoded with the box's exact field names. */
-        fun parseFamilyRoles(json: String): List<NodeFamilyRole> =
-            extractJsonObjects(json, "members").mapNotNull { obj ->
-                val member = extractJsonString(obj, "member_pubkey") ?: return@mapNotNull null
-                NodeFamilyRole(
-                    memberHex = member,
-                    role = extractJsonString(obj, "role") ?: "",
-                )
-            }
+        fun parseFamilyRoles(json: String): List<NodeFamilyRole> = FamilyAdmin.parseFamilyRoles(json)
 
         /** Rows of a GET /events/rsvps reply, decoded with the box's exact field names. Rows with no member are skipped. */
         fun parseEventRsvps(json: String): List<NodeEventRsvp> =
@@ -1266,6 +1259,90 @@ class NodeClient(
         return parseFamilyRoles(String(bytes, Charsets.UTF_8))
     }
 
+    /**
+     * POST /family/roles (signed) `{member_pubkey, role}` plus
+     * `fledgling_sponsor_member_pubkey` when the role is fledgling and
+     * `membership_kind` when it changes. The box enforces who may set
+     * what; returns the stored row the box confirms.
+     */
+    fun setFamilyRole(
+        identity: Identity, memberHex: String, role: String,
+        sponsorHex: String? = null, membershipKind: String? = null,
+    ): NodeFamilyRole {
+        val body = FamilyAdmin.familyRoleSetBody(memberHex, role, sponsorHex, membershipKind)
+        val (code, bytes) = openConnection(
+            "POST", "/family/roles", "", identity,
+            body.toByteArray(Charsets.UTF_8), "application/json",
+        )
+        if (!(code == 200)) throw httpFailure("family role set", bytes, code)
+        return FamilyAdmin.parseFamilyRole(String(bytes, Charsets.UTF_8))
+            ?: throw IllegalStateException("The family box sent an incomplete reply. Try again.")
+    }
+
+    /** GET /family/monitoring (signed). Readable by every enrolled member. */
+    fun familyMonitoring(identity: Identity): FamilyMonitoring {
+        val (code, bytes) = openConnection("GET", "/family/monitoring", "", identity, null, null)
+        if (!(code == 200)) throw httpFailure("family monitoring", bytes, code)
+        return FamilyAdmin.parseFamilyMonitoring(String(bytes, Charsets.UTF_8))
+    }
+
+    /** PUT /family/monitoring (signed) `{enabled}`; founder only on the box. Returns the stored switch. */
+    fun setFamilyMonitoring(identity: Identity, enabled: Boolean): FamilyMonitoring {
+        val body = FamilyAdmin.familyMonitoringPutBody(enabled)
+        val (code, bytes) = openConnection(
+            "PUT", "/family/monitoring", "", identity,
+            body.toByteArray(Charsets.UTF_8), "application/json",
+        )
+        if (!(code == 200)) throw httpFailure("family monitoring", bytes, code)
+        return FamilyAdmin.parseFamilyMonitoring(String(bytes, Charsets.UTF_8))
+    }
+
+    /** POST /family/remove (signed) `{member_pubkey}`. The box enforces who may remove whom. */
+    fun removeFamilyMember(identity: Identity, memberHex: String): FamilyRemoveResult {
+        val body = FamilyAdmin.familyRemoveBody(memberHex)
+        val (code, bytes) = openConnection(
+            "POST", "/family/remove", "", identity,
+            body.toByteArray(Charsets.UTF_8), "application/json",
+        )
+        if (!(code == 200)) throw httpFailure("family remove", bytes, code)
+        return FamilyAdmin.parseFamilyRemoveResult(String(bytes, Charsets.UTF_8))
+    }
+
+    /** GET /household/devices (signed): every member with their devices, read-only. */
+    fun householdDevices(identity: Identity): HouseholdDevices {
+        val (code, bytes) = openConnection("GET", "/household/devices", "", identity, null, null)
+        if (!(code == 200)) throw httpFailure("household devices", bytes, code)
+        return FamilyAdmin.parseHouseholdDevices(String(bytes, Charsets.UTF_8))
+    }
+
+    /** GET /devices?member= (signed; the member themselves or a recorded parent only). */
+    fun listDevices(identity: Identity, memberHex: String): List<NodeDevice> {
+        val q = "member=${URLEncoder.encode(memberHex.trim().lowercase(), "UTF-8")}"
+        val (code, bytes) = openConnection("GET", "/devices", q, identity, null, null)
+        if (!(code == 200)) throw httpFailure("devices", bytes, code)
+        return FamilyAdmin.parseDeviceList(String(bytes, Charsets.UTF_8))
+    }
+
+    /** GET /household/config (signed): enabled apps, household name and dataset kind. */
+    fun householdConfigFull(identity: Identity): HouseholdConfig {
+        val (code, bytes) = openConnection("GET", "/household/config", "", identity, null, null)
+        if (!(code == 200)) throw httpFailure("household config", bytes, code)
+        return FamilyAdmin.parseHouseholdConfig(String(bytes, Charsets.UTF_8))
+    }
+
+    /** POST /household/config (signed) with enabled apps and/or a household name; admin only on the box. */
+    fun setHouseholdConfigFull(
+        identity: Identity, apps: List<String>?, householdName: String?,
+    ): HouseholdConfig {
+        val body = FamilyAdmin.householdConfigSetBody(apps, householdName)
+        val (code, bytes) = openConnection(
+            "POST", "/household/config", "", identity,
+            body.toByteArray(Charsets.UTF_8), "application/json",
+        )
+        if (!(code == 200)) throw httpFailure("household config", bytes, code)
+        return FamilyAdmin.parseHouseholdConfig(String(bytes, Charsets.UTF_8))
+    }
+
     // ---- Parent monitoring (brief A2, read-only GETs only) + visibility (A3) ----
 
     /** GET /monitoring/conversations?member=<hex> (signed). 403 means monitoring isn't on for this member. */
@@ -1394,10 +1471,7 @@ class NodeClient(
     fun householdConfig(identity: Identity): List<String>? {
         val (code, bytes) = openConnection("GET", "/household/config", "", identity, null, null)
         if (code != 200) return null
-        return extractJsonStringArray(String(bytes, Charsets.UTF_8), "enabled_apps")
-            .ifEmpty { // extractJsonStringArray only matches hex-ish; fall back to generic strings
-                Regex("\"([a-z_]+)\"").findAll(String(bytes, Charsets.UTF_8).substringAfter("[").substringBefore("]")).map { it.groupValues[1] }.toList()
-            }
+        return FamilyAdmin.parseHouseholdConfig(String(bytes, Charsets.UTF_8)).enabledApps
     }
 
     /** Returns (httpCode, bodyOrError). Non-2xx is a refusal to surface, not an exception. */
