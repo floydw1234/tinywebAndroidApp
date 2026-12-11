@@ -118,6 +118,13 @@ data class GroupCallTileUi(
     val phase: String, val reconnecting: Boolean,
 )
 
+/** Honest shelf-add progress: copying %, then uploading %, then done or failed. */
+data class WatchAddState(
+    val phase: String = "idle", // idle | copying | uploading | done | failed
+    val percent: Int = 0,
+    val message: String? = null,
+)
+
 data class NearbyJoinerUi(
     val address: String, val code: String? = null, val displayName: String,
     val bandLabel: String, val isWeak: Boolean, val rssi: Int,
@@ -197,6 +204,7 @@ data class UiState(
     val watchItems: List<win.tinyweb.wire.WatchItem> = emptyList(),
     val watchProgress: Map<String, win.tinyweb.wire.WatchProgressRow> = emptyMap(),
     val watchWarning: String? = null,
+    val watchAdd: WatchAddState = WatchAddState(),
     val posters: Map<String, android.graphics.Bitmap> = emptyMap(),
     // K6 Watch Together: the one TV, couch seats, couch chat, TV player.
     val tvState: win.tinyweb.wire.TvStateRow? = null,
@@ -1525,6 +1533,170 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /**
+     * THE one progress-save path (type 167): every 15 s while playing,
+     * on pause, and on stop/close. Mirrors iOS saveWatchProgress: sign
+     * with the shared monotonic stamper, mirror the row locally at
+     * once, and submit through POST /content/submit. A failure is
+     * never silent: it is logged and shown on the shelf (watchWarning),
+     * and the next periodic/pause/stop save retries with a newer stamp.
+     */
+    fun saveWatchProgress(item: win.tinyweb.wire.WatchItem, positionSeconds: Long, playerDurationSeconds: Long = 0L) {
+        val id = identity() ?: return
+        val position = positionSeconds.coerceAtLeast(0L)
+        val watched = win.tinyweb.wire.WatchMath.isWatched(position, item.runtimeSeconds, playerDurationSeconds)
+        val stamp = nextWatchStamp()
+        _state.update { s ->
+            val key = item.itemIdHex.lowercase()
+            val prev = s.watchProgress[key]
+            if (prev != null && stamp <= prev.updatedAt) s
+            else s.copy(watchProgress = s.watchProgress + (key to win.tinyweb.wire.WatchProgressRow(key, id.memberHex(), position, watched, stamp)))
+        }
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    client().submitWatchProgress(id, win.tinyweb.wire.Watch.buildWatchProgressEnvelope(id, Hex.decode(item.itemIdHex), position, watched, stamp))
+                }
+            } catch (e: Exception) {
+                android.util.Log.e("TinyWebWatch", "watch: progress save failed: ${HumanError.detail(e)}", e)
+                _state.update { it.copy(watchWarning = "Your watching progress could not be saved: ${HumanError.forThrowable(e)}") }
+            }
+        }
+    }
+
+    /** Save progress for the item now on the TV, when there is one. */
+    private fun saveCurrentTvProgress(positionSeconds: Long) {
+        val tv = _state.value.tvState ?: return; if (!tv.isOn) return
+        val item = _state.value.watchItems.firstOrNull { it.itemIdHex.equals(tv.itemIdHex, ignoreCase = true) } ?: return
+        saveWatchProgress(item, positionSeconds, item.runtimeSeconds)
+    }
+
+    /**
+     * Delete one shelf item (DELETE /watch/items/:id): the box is
+     * parent-only and wants the signed tombstone from the item's
+     * adder, so a refusal (not a parent, not the adder, already gone)
+     * is shown on the shelf in plain words, never swallowed.
+     */
+    fun deleteWatchItem(item: win.tinyweb.wire.WatchItem) {
+        val id = identity() ?: return
+        val stamp = maxOf(nextWatchStamp(), item.updatedAt + 1)
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    client().deleteWatchItem(id, item.itemIdHex, win.tinyweb.wire.Watch.buildWatchItemTombstone(id, item, stamp))
+                }
+                _state.update { s ->
+                    s.copy(
+                        watchItems = s.watchItems.filterNot { it.itemIdHex.equals(item.itemIdHex, ignoreCase = true) },
+                        watchProgress = s.watchProgress - item.itemIdHex.lowercase(),
+                        watchWarning = null,
+                    )
+                }
+                loadWatch()
+            } catch (e: Exception) {
+                android.util.Log.e("TinyWebWatch", "watch: item delete failed: ${HumanError.detail(e)}", e)
+                val plain = when {
+                    e is NodeHttpException && e.statusCode == 403 && e.responseBody.contains("parent", ignoreCase = true) ->
+                        "Only a parent may delete a video from the shelf."
+                    e is NodeHttpException && e.statusCode == 403 ->
+                        "Only the person who added \"${item.title}\" can delete it, and only a parent may delete from the shelf."
+                    e is NodeHttpException && e.statusCode == 404 ->
+                        "\"${item.title}\" is already gone from the shelf."
+                    else -> HumanError.forThrowable(e)
+                }
+                _state.update { it.copy(watchWarning = plain) }
+            }
+        }
+    }
+
+    fun clearWatchAdd() = _state.update { it.copy(watchAdd = WatchAddState()) }
+
+    /**
+     * Add a picked video to the shelf (types 165 then 166): MP4 with
+     * H.264 video and AAC sound goes up as-is; anything else is
+     * refused in plain words before anything is uploaded. The media
+     * blob is announced (library, no wraps) and uploaded first,
+     * because the box refuses an item whose media it does not hold;
+     * a poster frame goes up the same way. The item is submitted
+     * last, so the shelf never names bytes the box does not have.
+     */
+    fun addVideo(uri: android.net.Uri, title: String, kind: String, showTitle: String, season: Int, episode: Int) {
+        val id = identity() ?: return
+        val ctx = getApplication<Application>()
+        _state.update { it.copy(watchAdd = WatchAddState(phase = "copying", percent = 0, message = "Looking at the video…")) }
+        viewModelScope.launch {
+            try {
+                val picked = withContext(Dispatchers.IO) { WatchAdd.probe(ctx, uri) }
+                val (decision, why) = win.tinyweb.wire.WatchFormats.decide(picked.probe)
+                if (decision == win.tinyweb.wire.FormatDecision.REFUSE) {
+                    _state.update { it.copy(watchAdd = WatchAddState(phase = "failed", message = why)) }
+                    return@launch
+                }
+                if (decision == win.tinyweb.wire.FormatDecision.CONVERT) {
+                    _state.update { it.copy(watchAdd = WatchAddState(phase = "failed", message = "That video is not yet MP4 with H.264 video and AAC sound, so it cannot go on the shelf from this phone. Convert it to MP4 on a computer first, then add it here. Nothing was uploaded.")) }
+                    return@launch
+                }
+                val cleanKind = if (kind == "episode") "episode" else "movie"
+                if (cleanKind == "episode" && showTitle.isBlank()) {
+                    _state.update { it.copy(watchAdd = WatchAddState(phase = "failed", message = "Give the show a name first, so this episode lands on the right shelf.")) }
+                    return@launch
+                }
+                val workDir = java.io.File(ctx.cacheDir, "watch-add").apply { mkdirs() }
+                val mediaFile = java.io.File(workDir, "picked.mp4")
+                WatchAdd.copyToFile(ctx, uri, mediaFile) { sent, total ->
+                    val pct = if (total > 0) (sent * 100 / total).toInt() else 0
+                    _state.update { it.copy(watchAdd = WatchAddState(phase = "copying", percent = pct, message = "Copying the video… $pct%")) }
+                }
+                val posterJpeg = withContext(Dispatchers.IO) { WatchAdd.grabPosterJpeg(ctx, uri) }
+                val c = client()
+                val now = System.currentTimeMillis() / 1000
+                val mediaBytes = withContext(Dispatchers.IO) { mediaFile.readBytes() }
+                val mediaBlobId = win.tinyweb.wire.Crypto.sha256(mediaBytes)
+                val mediaHex = Hex.encode(mediaBlobId)
+                withContext(Dispatchers.IO) {
+                    c.submitContent(id, win.tinyweb.wire.Watch.buildLibraryBlobEnvelope(id, mediaBlobId, mediaBytes.size.toLong(), "video", mediaFile.name, now, now))
+                }
+                _state.update { it.copy(watchAdd = WatchAddState(phase = "uploading", percent = 0, message = "Uploading… 0%")) }
+                withContext(Dispatchers.IO) {
+                    c.putBlob(id, mediaHex, mediaBytes) { sent, total ->
+                        val pct = if (total > 0) (sent * 100 / total).toInt() else 100
+                        _state.update { s -> s.copy(watchAdd = WatchAddState(phase = "uploading", percent = pct, message = "Uploading… $pct%")) }
+                    }
+                }
+                var posterBlobId = ByteArray(0)
+                if (posterJpeg != null) {
+                    posterBlobId = win.tinyweb.wire.Crypto.sha256(posterJpeg)
+                    val posterHex = Hex.encode(posterBlobId)
+                    withContext(Dispatchers.IO) {
+                        c.submitContent(id, win.tinyweb.wire.Watch.buildLibraryBlobEnvelope(id, posterBlobId, posterJpeg.size.toLong(), "photo", "poster.jpg", now, now))
+                        c.putBlob(id, posterHex, posterJpeg)
+                    }
+                }
+                val cleanTitle = title.trim().ifEmpty { picked.displayName.substringBeforeLast('.').ifEmpty { "Untitled video" } }
+                val item = win.tinyweb.wire.WatchLibraryItem(
+                    itemId = win.tinyweb.wire.Crypto.randomBytes(16),
+                    title = cleanTitle,
+                    kind = cleanKind,
+                    showTitle = if (cleanKind == "episode") showTitle.trim() else "",
+                    season = if (cleanKind == "episode") season else 0,
+                    episode = if (cleanKind == "episode") episode else 0,
+                    runtimeSeconds = picked.runtimeSeconds,
+                    mediaBlobId = mediaBlobId,
+                    posterBlobId = posterBlobId,
+                    format = win.tinyweb.wire.WatchFormats.TARGET_FORMAT,
+                    createdAt = now, updatedAt = maxOf(now, nextWatchStamp()),
+                )
+                withContext(Dispatchers.IO) { c.submitWatchItem(id, win.tinyweb.wire.Watch.buildWatchItemEnvelope(id, item)) }
+                try { mediaFile.delete() } catch (e: Exception) { }
+                _state.update { it.copy(watchAdd = WatchAddState(phase = "done", percent = 100, message = "\"$cleanTitle\" is on the shelf.")) }
+                loadWatch()
+            } catch (e: Exception) {
+                android.util.Log.e("TinyWebWatch", "watch: item add failed: ${HumanError.detail(e)}", e)
+                _state.update { it.copy(watchAdd = WatchAddState(phase = "failed", message = "That video could not be added: ${HumanError.forThrowable(e)} Nothing was put on the shelf.")) }
+            }
+        }
+    }
+
     // ---- K6: Watch Together (the living-room TV) ----
 
     /**
@@ -1697,9 +1869,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Holder (or parent) play/pause toggle at the player's current position. */
+    /** Holder (or parent) play/pause toggle at the player's current position. Pausing also saves progress (167). */
     fun tvPlayPause(currentPositionSeconds: Long) {
         val id = identity() ?: return; val tv = _state.value.tvState ?: return; if (!tv.isOn) return
+        if (tv.status == "playing") saveCurrentTvProgress(currentPositionSeconds)
         viewModelScope.launch {
             val stamp = nextWatchStamp()
             val nowSec = System.currentTimeMillis() / 1000
@@ -1742,6 +1915,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      */
     private suspend fun turnOffTvInternal() {
         val id = identity() ?: return; val tv = _state.value.tvState ?: return; if (!tv.isOn) return
+        // Stopping saves progress (167) at the live position before the TV goes off.
+        saveCurrentTvProgress(win.tinyweb.wire.TvMath.livePositionSeconds(tv, System.currentTimeMillis() / 1000))
         // Leave the couch first so the seat does not linger into the next session.
         try { withContext(Dispatchers.IO) { publishSeatInternal(id, Hex.decode(tv.sessionIdHex), false) } } catch (e: Exception) { }
         val stamp = nextWatchStamp()

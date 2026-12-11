@@ -249,6 +249,8 @@ fun TvPlayerScreen(vm: AppViewModel, s: UiState) {
     val scope = rememberCoroutineScope()
     val player = remember(item.itemIdHex) { androidx.media3.exoplayer.ExoPlayer.Builder(context).build() }
     var joined by remember(item.itemIdHex) { mutableStateOf(false) }
+    var lastProgressSaveSeconds by remember(item.itemIdHex) { mutableStateOf(0L) }
+    val latestJoined = androidx.compose.runtime.rememberUpdatedState(joined)
     var chrome by remember(item.itemIdHex) { mutableStateOf(PlayerChromeState(lastInteractionMs = System.currentTimeMillis())) }
     var isSeeking by remember { mutableStateOf(false) }
     var isScrubbing by remember { mutableStateOf(false) }
@@ -304,7 +306,14 @@ fun TvPlayerScreen(vm: AppViewModel, s: UiState) {
             override fun onTracksChanged(tracks: androidx.media3.common.Tracks) { trackTick++ }
         }
         player.addListener(listener)
-        onDispose { player.removeListener(listener); player.release() }
+        onDispose {
+            // Stop/close saves progress (167), but only once the resume
+            // seek has landed — an early save at ~0 must never overwrite it.
+            if (latestJoined.value) {
+                vm.saveWatchProgress(item, player.currentPosition.coerceAtLeast(0L) / 1000, player.duration.coerceAtLeast(0L) / 1000)
+            }
+            player.removeListener(listener); player.release()
+        }
     }
     // Follow holder publishes: play/pause, standing-by park. Holder never follows itself.
     LaunchedEffect(player, tv.updatedAt, tv.status, tv.itemIdHex) {
@@ -338,6 +347,12 @@ fun TvPlayerScreen(vm: AppViewModel, s: UiState) {
         while (true) {
             if (!isSeeking && !isScrubbing) seekSeconds = player.currentPosition.coerceAtLeast(0L) / 1000.0
             bufferedSeconds = player.bufferedPosition.coerceAtLeast(0L) / 1000.0
+            // Periodic progress save (167) while playing, at the iOS interval.
+            val nowSeconds = System.currentTimeMillis() / 1000
+            if (joined && player.isPlaying && WatchMath.isProgressSaveDue(lastProgressSaveSeconds, nowSeconds)) {
+                lastProgressSaveSeconds = nowSeconds
+                vm.saveWatchProgress(item, player.currentPosition.coerceAtLeast(0L) / 1000, player.duration.coerceAtLeast(0L) / 1000)
+            }
             delay(500)
         }
     }

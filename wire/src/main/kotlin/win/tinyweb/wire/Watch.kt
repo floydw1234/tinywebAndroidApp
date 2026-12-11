@@ -265,6 +265,8 @@ data class WatchItem(
     val addedByMemberHex: String,
     val createdAt: Long,
     val updatedAt: Long,
+    /** The adder's device, as listed by the box; needed for a faithful tombstone. */
+    val addedByDeviceHex: String = "",
 )
 
 /** One own-progress row as listed by GET /watch/progress (hex ids). */
@@ -339,6 +341,36 @@ object Watch {
         if (record.actorMemberPubkey.size != 32 || record.actorDevicePubkey.size != 32) return false
         return Crypto.ed25519Verify(record.signature, Digests.watchProgressDigest(record), record.actorDevicePubkey)
     }
+
+    /** How often a playing viewer saves progress, matching iOS (15 s). */
+    const val PROGRESS_SAVE_INTERVAL_SECONDS: Long = 15L
+
+    /**
+     * Tombstone envelope for DELETE /watch/items/:id: the listed item
+     * re-issued with deleted = true at [updatedAt]. The box requires
+     * the tombstone to name the same item, keep its adder, and be
+     * signed by the adder's device (watch.rs verify_watch_item_envelope).
+     */
+    fun buildWatchItemTombstone(actor: Identity, item: WatchItem, updatedAt: Long): Envelope {
+        val record = WatchLibraryItem(
+            itemId = Hex.decode(item.itemIdHex),
+            title = item.title,
+            kind = item.kind,
+            showTitle = item.showTitle,
+            season = item.season,
+            episode = item.episode,
+            runtimeSeconds = item.runtimeSeconds,
+            mediaBlobId = Hex.decode(item.mediaBlobHex),
+            posterBlobId = if (item.posterBlobHex.isBlank()) ByteArray(0) else Hex.decode(item.posterBlobHex),
+            format = item.format,
+            addedByMemberPubkey = if (item.addedByMemberHex.isBlank()) ByteArray(0) else Hex.decode(item.addedByMemberHex),
+            addedByDevicePubkey = if (item.addedByDeviceHex.isBlank()) ByteArray(0) else Hex.decode(item.addedByDeviceHex),
+            createdAt = item.createdAt,
+            updatedAt = updatedAt,
+            deleted = true,
+        )
+        return buildWatchItemEnvelope(actor, record)
+    }
 }
 
 /** Resume / watched math and shelf grouping (pure, JVM-testable). */
@@ -361,6 +393,10 @@ object WatchMath {
         if (effective <= 0L || positionSeconds <= 0L) return 0f
         return (positionSeconds.toFloat() / effective.toFloat()).coerceIn(0f, 1f)
     }
+
+    /** True when a periodic progress save is due (first save is due at once). */
+    fun isProgressSaveDue(lastSavedAtSeconds: Long, nowSeconds: Long): Boolean =
+        lastSavedAtSeconds <= 0L || nowSeconds - lastSavedAtSeconds >= Watch.PROGRESS_SAVE_INTERVAL_SECONDS
 
     /** Saved positions below this are treated as not started. */
     const val RESUME_MIN_SECONDS: Long = 10L

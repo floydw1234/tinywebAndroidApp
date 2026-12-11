@@ -958,6 +958,7 @@ class NodeClient(
                 addedByMemberHex = extractJsonString(obj, "added_by_member_pubkey") ?: "",
                 createdAt = extractJsonLong(obj, "created_at") ?: 0,
                 updatedAt = extractJsonLong(obj, "updated_at") ?: 0,
+                addedByDeviceHex = extractJsonString(obj, "added_by_device_pubkey") ?: "",
             )
         }
     }
@@ -977,6 +978,30 @@ class NodeClient(
                 updatedAt = extractJsonLong(obj, "updated_at") ?: 0,
             )
         }
+    }
+
+    /** POST /content/submit — the watch-item envelope path (content type 166, TWWATCH). The box holds the item only after its media blob is announced and uploaded. */
+    fun submitWatchItem(identity: Identity, envelope: Envelope): String =
+        submitContent(identity, envelope)
+
+    /** POST /content/submit — the watch-progress envelope path (content type 167, TWPROG). */
+    fun submitWatchProgress(identity: Identity, envelope: Envelope): String =
+        submitContent(identity, envelope)
+
+    /**
+     * DELETE /watch/items/:id with the signed tombstone envelope in the
+     * body (box handle_watch_item_delete: parent-only, tombstone signed
+     * by the item adder, id is the item id or a media/poster blob id in
+     * hex). 200 returns {"deleted":true,"item_id":...}; any refusal
+     * throws, never swallowed.
+     */
+    fun deleteWatchItem(identity: Identity, itemIdHex: String, envelope: Envelope): String {
+        val (code, bytes) = openConnection(
+            "DELETE", "/watch/items/${itemIdHex.trim().lowercase()}", "", identity,
+            envelope.serialize(), "application/x-protobuf",
+        )
+        if (!(code == 202 || code == 200)) throw httpFailure("watch item delete", bytes, code)
+        return String(bytes, Charsets.UTF_8)
     }
 
     /** POST /watch/stream-token: (token, expires_at); the token works for this one blob only. */

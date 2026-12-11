@@ -996,13 +996,26 @@ private fun IntercomDialog(vm: AppViewModel, s: UiState, onDismiss: () -> Unit) 
 }
 
 /**
- * The library, read-only: titles only. Watching is on
- * the TV, together — there is no solo player
- * (togetherness rule, Nov 19, 2026: if people want to
- * do things alone, they can — just not in tinyweb).
+ * The library shelf. Watching is on the TV, together — there is
+ * no solo player (togetherness rule, Nov 19, 2026) — but the shelf
+ * itself can now be filled and pruned from this phone: add submits
+ * a library item (166) after its media is uploaded, and delete
+ * sends the signed tombstone the box's DELETE route requires.
  */
 @Composable
 private fun ShelfList(vm: AppViewModel, s: UiState) {
+    var addTitle by remember { mutableStateOf("") }
+    var addKind by remember { mutableStateOf("movie") }
+    var addShow by remember { mutableStateOf("") }
+    var addSeason by remember { mutableStateOf("") }
+    var addEpisode by remember { mutableStateOf("") }
+    val picker = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.GetContent(),
+    ) { uri ->
+        if (uri != null) {
+            vm.addVideo(uri, addTitle, addKind, addShow, addSeason.toIntOrNull() ?: 0, addEpisode.toIntOrNull() ?: 0)
+        }
+    }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("On the shelf", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
@@ -1015,13 +1028,46 @@ private fun ShelfList(vm: AppViewModel, s: UiState) {
         )
         s.watchWarning?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         if (s.watchItems.isEmpty() && s.watchWarning == null) {
-            Text("Nothing on the shelf yet — the shelf is filled from the family web page.")
+            Text("Nothing on the shelf yet — add a video below, or use the family web page.")
         }
         s.watchItems.forEach { item ->
             Card(modifier = Modifier.fillMaxWidth()) {
-                Box(Modifier.padding(12.dp)) {
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     WatchPickerRow(s, item, onClick = null, contentColor = MaterialTheme.colorScheme.onSurface)
+                    TextButton(onClick = { vm.deleteWatchItem(item) }, enabled = !s.busy) {
+                        Icon(Icons.Filled.Delete, contentDescription = null)
+                        Text("Delete from shelf")
+                    }
                 }
+            }
+        }
+        // Add flow: pick a video; copy/upload progress and refusals are honest.
+        Text("Add a video", fontWeight = FontWeight.SemiBold)
+        OutlinedTextField(addTitle, { addTitle = it }, label = { Text("Title (blank uses the file name)") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            TextButton(onClick = { addKind = "movie" }, enabled = addKind != "movie") { Text("Movie") }
+            TextButton(onClick = { addKind = "episode" }, enabled = addKind != "episode") { Text("Episode") }
+        }
+        if (addKind == "episode") {
+            OutlinedTextField(addShow, { addShow = it }, label = { Text("Show name") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(addSeason, { addSeason = it.filter { c -> c.isDigit() } }, label = { Text("Season") }, modifier = Modifier.weight(1f), singleLine = true)
+                OutlinedTextField(addEpisode, { addEpisode = it.filter { c -> c.isDigit() } }, label = { Text("Episode") }, modifier = Modifier.weight(1f), singleLine = true)
+            }
+        }
+        Button(
+            onClick = { picker.launch("video/*") },
+            enabled = !s.busy && s.watchAdd.phase != "copying" && s.watchAdd.phase != "uploading",
+            modifier = Modifier.fillMaxWidth(),
+        ) { Text("Pick a video to add") }
+        s.watchAdd.message?.let { msg ->
+            Text(
+                msg,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (s.watchAdd.phase == "failed") MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (s.watchAdd.phase == "done" || s.watchAdd.phase == "failed") {
+                TextButton(onClick = { vm.clearWatchAdd() }) { Text("Dismiss") }
             }
         }
     }
@@ -1042,7 +1088,7 @@ private fun TvCard(vm: AppViewModel, s: UiState) {
                 if (tv == null || !tv.isOn) {
                     Text("📺 The TV is off", fontWeight = FontWeight.SemiBold)
                     Text("Pick something from the shelf below to turn it on — you will hold the remote.")
-                    if (s.watchItems.isEmpty()) Text("Nothing on the shelf yet — the shelf is filled from the family web page.")
+                    if (s.watchItems.isEmpty()) Text("Nothing on the shelf yet — add a video from the shelf below.")
                     s.watchItems.forEach { item ->
                         WatchPickerRow(s, item, onClick = { vm.turnOnTv(item) }, contentColor = PlayerOnBackground)
                     }

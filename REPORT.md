@@ -1,123 +1,157 @@
-# Report: Android enroll approve v2/v3 + fledgling begin (audit P0 #12-13, #39)
+# Report: Android watch submit wiring (audit P1 #14-15, #23)
 
-Brief: [BRIEF-android-enroll-approve.md](briefs/BRIEF-android-enroll-approve.md)
+Brief: [BRIEF-android-watch-submit.md](briefs/BRIEF-android-watch-submit.md)
 Contract sources read field-by-field: the box at `~/TinyWebC/rust/src/api.rs`
-(`handle_enroll_begin`, `handle_enroll_approve`, `parse_approval_version`,
-`parse_enroll_member_role`, `parse_membership_kind`, `parse_fledgling_marker`,
-`pending_entry`, test `approve_v3_as_parent`) and `~/TinyWebC/rust/src/identity.rs`
-(`enrollment_approval_digest` v1, `enrollment_approval_digest_v2` v2,
-`enrollment_approval_digest_v3` v3, role/kind byte constants); iOS at
-`~/tinywebIosApp` (`Digests.swift:225-248`, `Client.swift:1111-1145` begin and
-`1272-1307` approve, `Enrollment.swift:883-941`, `FamilyPermissions.swift`
-join-approval role helpers, `JoinPeopleViews.swift:335-420`). iOS has v2 only;
-for v3 the box and its Rust test are the spec, as the brief states.
+(`/content/submit` per-type checks at 6223-6262, `handle_watch_items`,
+`handle_watch_item_delete` at 7286, `handle_watch_progress` at 7453) and
+`~/TinyWebC/rust/src/watch.rs` (`watch_item_digest`, `watch_progress_digest`,
+`verify_watch_item_envelope`, `verify_watch_progress_envelope`, types
+166/167); iOS at `~/tinywebIosApp` (`Watch.swift:174-214` progress envelope,
+`AppModel.swift:3057-3092` `saveWatchProgress`, `WatchViews.swift:1035`
+15 s periodic save, `:437-439` and `:614` save on close,
+`Client.swift:1862-1865` `submitWatchProgress` over `POST /content/submit`).
 Not merged. Not installed. Live proof: **UNPROVEN** (see the last section).
 
 ## What shipped
 
 | Area | Files |
 |---|---|
-| Version/role/kind selection, bytes, validation | [EnrollApprove.kt](wire/src/main/kotlin/win/tinyweb/wire/EnrollApprove.kt) |
-| v2/v3 signing digests | [Digests.kt](wire/src/main/kotlin/win/tinyweb/wire/Digests.kt) |
-| Begin/approve bodies, pending fledgling fields, HTTP calls | [NodeClient.kt](wire/src/main/kotlin/win/tinyweb/wire/NodeClient.kt) |
-| Approver picks carried per nearby row | [AppViewModel.kt](app/src/main/java/win/tinyweb/tinyweb/AppViewModel.kt), [JoinFlow.kt](app/src/main/java/win/tinyweb/tinyweb/JoinFlow.kt) |
-| Role/kind/sponsor pickers on the invite screen | [MainActivity.kt](app/src/main/java/win/tinyweb/tinyweb/MainActivity.kt) |
-| Tests | [EnrollApproveTest.kt](wire/src/test/kotlin/win/tinyweb/wire/EnrollApproveTest.kt), [EnrollApproveLiveScratchTest.kt](wire/src/test/kotlin/win/tinyweb/wire/EnrollApproveLiveScratchTest.kt), [EnrollApproveUiTest.kt](app/src/test/java/win/tinyweb/tinyweb/EnrollApproveUiTest.kt), updated [NodeClientInviteTest.kt](wire/src/test/kotlin/win/tinyweb/wire/NodeClientInviteTest.kt) |
+| Progress (167) and item (166) submit calls, DELETE wire call | [NodeClient.kt](wire/src/main/kotlin/win/tinyweb/wire/NodeClient.kt) |
+| Tombstone builder, 15 s save interval and due rule, adder device on listed items | [Watch.kt](wire/src/main/kotlin/win/tinyweb/wire/Watch.kt) |
+| Progress save path, shelf add, shelf delete in the view model | [AppViewModel.kt](app/src/main/java/win/tinyweb/tinyweb/AppViewModel.kt) |
+| Picked-video probe, poster frame, byte copy for shelf add | [WatchAdd.kt](app/src/main/java/win/tinyweb/tinyweb/WatchAdd.kt) |
+| Shelf add form, per-item delete button, honest add progress and refusals | [MainActivity.kt](app/src/main/java/win/tinyweb/tinyweb/MainActivity.kt) |
+| Periodic, pause, and stop progress saves in the TV player | [TvPlayerScreen.kt](app/src/main/java/win/tinyweb/tinyweb/TvPlayerScreen.kt) |
+| Tests | [WatchSubmitWireTest.kt](wire/src/test/kotlin/win/tinyweb/wire/WatchSubmitWireTest.kt), [WatchSubmitWiringTest.kt](app/src/test/java/win/tinyweb/tinyweb/WatchSubmitWiringTest.kt), updated [WatchAddRemovalTest.kt](app/src/test/java/win/tinyweb/tinyweb/WatchAddRemovalTest.kt) |
 
-## POST /enroll/approve — was DIFFERENT (legacy v1 only), now v2/v3
+Design notes, stated plainly:
 
-### Digest contract (approver device key signs)
+- There is no solo player to wire: K53 removed it under the togetherness
+  rule, and the iOS progress saves the brief cites also happen in the
+  shared TV player. So "solo watch progress" here means each viewer's own
+  per-member progress row (167), saved from the Android TV player.
+- Shelf add supersedes the K23 web-only rule for the submit call, as the
+  brief orders (Android goes first). Only MP4 with H.264 video and AAC
+  sound goes up as-is. Anything else is refused in plain words before
+  any upload. On-device conversion was **not** restored, because the
+  Media3 Transformer dependency was removed in K23 and the brief asks
+  for the submit wiring, not the converter.
+- The solo-player half of K53 still holds: no `playerItem` or `playerUrl`
+  state came back, and the updated removal test still pins that.
 
-| Version | Box (identity.rs) | iOS (Digests.swift) | Android before | Android now |
-|---|---|---|---|---|
-| v1 | `SHA256("TWENROLLAPPROVE\0" ‖ member ‖ device ‖ cert_hash ‖ u64le(ts))` | Same as `enrollmentApprovalDigest` | Only version; digest at old `Digests.kt:92-101` | Kept, unchanged and vector-checked; no longer used by the normal approve path |
-| v2 | `SHA256("TWENROLLAPPROVE2\0" ‖ member ‖ device ‖ cert_hash ‖ u64le(ts) ‖ role_byte ‖ sponsor_or_zero)` | Same, `enrollmentApprovalDigestV2` | Missing | `Digests.enrollApproveDigestV2`, byte-for-byte with both |
-| v3 | `SHA256("TWENROLLAPPROVE3\0" ‖ …v2 layout… ‖ kind_byte)` after the sponsor | None (iOS has no v3) | Missing | `Digests.enrollApproveDigestV3`, from the box and `approve_v3_as_parent` |
+## Per-route contract proof
 
-Bytes: role `user`/`founder` = 0, `super_user` = 1, `fledgling` = 2
-(box `enroll_role_byte`); kind `resident` = 0, `helper` = 1
-(box `enroll_kind_byte`); `sponsor_or_zero` is the sponsor member pubkey for a
-fledgling and 32 zero bytes otherwise. Digest test vectors were computed
-independently with Python `hashlib` from the box layout and are asserted as
-hex in `EnrollApproveTest` (v1 `67370a5a…`, v2 user `8e365c18…`, v2 fledgling
-`8be8b87a…`, v3 helper `b1bf92cc…`, v3 super-user resident `58968f74…`).
+### Row 14: Type 167 watch progress submit — was PARTIAL (builder, no call), now wired
 
-### Body contract
-
-| Source | Field list |
+| Source | Contract |
 |---|---|
-| Box `handle_enroll_approve` | One of `code`/`code_hash`, `timestamp`, `signature` (64-byte hex), `approver_member_pubkey`, `approver_device_pubkey`, required `presence_nonce` + `presence_signature`; `approval_version` absent/1 = v1, 2 binds role+sponsor, 3 also binds `membership_kind`; `role` (`super_user`/`user`/`fledgling`), `fledgling_sponsor_member_pubkey` required for a fledgling; helper requires version 3; helper+fledgling refused; `super_user` requires a founder approver |
-| iOS `Client.enrollApprove` | Always `approval_version: 2`; `role` only when a non-default role is passed; sponsor only for a fledgling (local refusal without one); caller signs the v2 digest with the effective role (default `user`) |
-| Android before | No `approval_version`, no `role`, no `membership_kind`, no sponsor; v1 digest only, so every approval enrolled a plain resident `user` and a helper request could never be granted |
-| Android now | `NodeClient.enrollApprove` picks the version from the signed pick: helper kind → v3, anything else → v2; it signs that version's digest and sends `approval_version`, `role`, the sponsor for a fledgling, and `membership_kind` at v3 only — the box's `approve_v3_as_parent` body shape. The body builder still defaults to the legacy v1 shape (no version/role/kind fields) for the old raw/test callers |
+| Box `watch.rs` | `CONTENT_WATCH_PROGRESS = 167`; digest `SHA256("TWPROG\0" ‖ item_id raw ‖ position u64 LE ‖ watched 1 byte ‖ updated_at u64 LE ‖ actor_member raw ‖ actor_device raw)`, signature (field 7) excluded; item id must be 16 bytes; header timestamp must equal `updated_at`; no recipients, group, or key wraps; actor must be enrolled with a trusted device; a save older than the held row, or a different save at the same stamp, is refused as stale |
+| Box `api.rs:6248-6262` | `POST /content/submit` verifies the envelope, then requires the progress actor member to be the signed requester (403 otherwise), then projects `watch_progress` |
+| iOS | `Watch.buildProgressEnvelope` builds the same record and envelope; `AppModel.saveWatchProgress` stamps from a monotonic stamper, computes watched from the 90% rule, mirrors the row locally, and submits; saves fire every 15 s while playing and on close |
+| Android before | `Watch.buildWatchProgressEnvelope` and `Digests.watchProgressDigest` matched the box (already KAT-proven in `K5WireTest`), but no app code ever called them |
+| Android now | `NodeClient.submitWatchProgress` posts the envelope to `POST /content/submit`, exactly as iOS `submitWatchProgress` does. `AppViewModel.saveWatchProgress` is the one save path: watched from `WatchMath.isWatched` (effective runtime, 90%), stamp from the shared per-family monotonic stamper (`nextWatchStamp`), local row mirrored at once, and resume still reads back through `GET /watch/progress` (the MATCH route) via `loadWatch` and `WatchMath.resumePositionSeconds` |
 
-Local refusals mirror the box so a bad pick never burns the single-use
-presence challenge: unknown role/kind, helper at anything but v3,
-helper+fledgling, and a fledgling with no sponsor all fail before signing.
-Unit-proven: yes — digest vectors, byte maps, version choice, v1/v2/v3 body
-shapes, code-hash identification, sponsor binding, and a sign/verify check
-that a v3 signature does not verify under the v2 digest. Live-proven: no.
+Save triggers, matching iOS timing:
 
-### App flow (approver picks/confirms, as on iOS)
-
-| Step | iOS | Android before | Android now |
-|---|---|---|---|
-| Pending fields read | `is_fledgling`, `fledgling_sponsor_member_pubkey` on `EnrollPendingResult` | Dropped by `parsePendingInfo` | Parsed into `PendingInfo.isFledgling` / `fledglingSponsorMemberPubkey` (box `pending_entry` sends them only on fledgling pendings) |
-| Default pick | Effective role defaults to `user`; the row's picker starts there | No pick existed | Row starts at the pending's own marker: a fledgling pending starts as role `fledgling` with its begun sponsor (`EnrollApproval.defaultRoleFor` / `defaultSponsorFor`), others as `user`/`resident`; earlier picks survive nearby refreshes |
-| Picker | Role segmented picker (`user`/`super_user`/`fledgling`, founder-gated for super user) + sponsor menu for a fledgling | Allow button only | Per-row Role radios (same three roles, "Only the founder can add a super user." note), Kind radios (`Resident`/`Helper`, hidden for a fledgling), and Sponsor radios for a fledgling from the family roles, excluding the joiner |
-| Gate before the exchange | Founder check for `super_user`, sponsor required for a fledgling | None | `approvalPickError` gives the same plain-words refusals and disables Allow; `approveNearby` re-checks before any challenge is minted |
-| Submit | v2 digest + version-2 body | v1 digest + unversioned body | `presenceApproveAttempt` passes the row's role/kind/sponsor into `enrollApprove`, so a Helper pick produces a v3 approval — never a v1/v2 the box rejects |
-
-Unit-proven: yes (`EnrollApproveUiTest`: pick helpers, error matrix, and
-source checks that the screen offers the pickers and the view model passes
-the pick through). Live-proven: no.
-
-## POST /enroll/begin — was PARTIAL, now iOS-shaped
-
-| Source | Field list |
+| Trigger | Where |
 |---|---|
-| Box `handle_enroll_begin` | `member_pubkey`, `device_pubkey`, `display_name`, `device_cert`, optional `invite_id`; the fledgling marker from `parse_fledgling_marker` (`is_fledgling` true requires `fledgling_sponsor_member_pubkey`). Any `invite_code` field is ignored |
-| iOS `Client.enrollBegin` | The four base fields; `invite_id` only when scanned; `is_fledgling: true` + sponsor when the role is fledgling (local refusal without a sponsor), `is_fledgling: false` for any other named role, neither when no role is given; never `invite_code` |
-| Android before | Base fields + `invite_id`, plus the box-ignored `invite_code` on a separate parameter; no fledgling marker at all |
-| Android now | `enrollBeginBody` / `enrollBegin` match iOS field-for-field: `invite_code` is gone (parameter and field), the fledgling marker rides exactly as iOS sends it, and the app's join flow forwards only `inviteId` (its scanned join code still gates the flow locally, it just never reaches the box) |
+| Every 15 s while playing | [TvPlayerScreen.kt](app/src/main/java/win/tinyweb/tinyweb/TvPlayerScreen.kt) ticker: `WatchMath.isProgressSaveDue` against `Watch.PROGRESS_SAVE_INTERVAL_SECONDS = 15`, gated on the player having joined (resume seek landed) and playing |
+| On pause | `AppViewModel.tvPlayPause` saves the current item at the current position whenever playing becomes paused, so every pause funnel (player transport, TV card, two-finger tap) saves |
+| On stop | `turnOffTvInternal` saves at the live position before publishing off, and leaving the player (back, system back, TV off) saves in the player dispose path, gated on joined so an early save at about 0 never overwrites the resume row |
 
-Unit-proven: yes — fledgling/named-role/plain begin bodies, the sponsorless
-fledgling refusal, and the updated invite tests that assert no `invite_code`
-field ever appears. Live-proven: no (the gated live test begins a fledgling
-with a sponsor and reads the marker back from the pending, but it has not run).
+Never fail silently: a failed save is logged (`TinyWebWatch`) and shown
+on the shelf through `watchWarning` in plain words. The next periodic,
+pause, or stop save retries with a newer stamp. Unit-proven: yes (wire
+test posts a real type-167 envelope to a local server and checks the
+method, path, and bytes; the 15 s due rule is unit-tested). Live-proven: no.
+
+### Row 15: Type 166 watch item submit — was PARTIAL (builder, no call), now wired
+
+| Source | Contract |
+|---|---|
+| Box `watch.rs` | `CONTENT_WATCH_LIBRARY_ITEM = 166`; digest `SHA256("TWWATCH\0" ‖ item_id raw ‖ lp(title) ‖ lp(kind) ‖ lp(show_title) ‖ season u32 LE ‖ episode u32 LE ‖ runtime u64 LE ‖ media_blob_id raw ‖ poster_blob_id raw ‖ lp(format) ‖ added_by_member raw ‖ added_by_device raw ‖ created_at u64 LE ‖ updated_at u64 LE ‖ deleted 1 byte ‖ actor_member raw ‖ actor_device raw)`; item id 16 bytes, media blob 32 bytes, poster empty or 32 bytes; a movie has no show title or season/episode, an episode must name its show; only the adder may issue versions of an item; creation refuses a media blob the node does not hold |
+| Box `api.rs:6223-6247` | `POST /content/submit` verifies the envelope, requires the actor to be the requester, and refuses with 400 when the media blob bytes are not held |
+| Android before | `Watch.buildWatchItemEnvelope` matched and was KAT-proven, but no app code called it; iOS has no builder at all |
+| Android now | `NodeClient.submitWatchItem` posts the envelope to `POST /content/submit`. `AppViewModel.addVideo` announces the media as a library blob (type 165, library flag set, no key wraps), uploads its bytes with `putBlob`, does the same for a poster frame when one can be grabbed, and only then submits the item — the order the box requires |
+
+The add form sits in the Living Room shelf: title (blank uses the file
+name), Movie or Episode, and show name plus season and episode for an
+episode, then "Pick a video to add". Copy and upload progress are shown
+as percentages, and every refusal lands in the add message in plain
+words, including the not-yet-MP4 refusal and the episode-without-a-show
+refusal, both before anything is uploaded. Unit-proven: yes (type-166
+envelope posted to a local server; builder and digest already KAT-proven).
+Live-proven: no. Not covered: on-device format conversion (see above).
+
+### Row 23: DELETE /watch/items/:id — was MISSING both clients, now wired
+
+| Source | Contract |
+|---|---|
+| Box `api.rs:7286-7449` | Signed `DELETE /watch/items/:id`, where the id is 16 or 32 bytes of hex (item id, or a media/poster blob id). Parent-only: a non-parent gets 403 "Only a parent may delete a watch item" before the body is read. The body must be the signed tombstone envelope: a type-166 item with `deleted = true`, a newer `updated_at`, the same item id as the path, and an actor who is both the signed requester and the item's adder. A bare DELETE gets 400, a missing item 404, an id mismatch 400. Success stores and broadcasts the tombstone, confirms the item no longer lists, reclaims blob bytes only when nothing else references them, and returns `{"deleted":true,"item_id":...}` |
+| Android now | `NodeClient.deleteWatchItem` sends DELETE to the exact path with the serialized tombstone as the body, mirroring the existing `deleteEvent` precedent, and throws on any non-200 reply. `Watch.buildWatchItemTombstone` re-issues the listed item with `deleted = true`, preserving its title, kind, show fields, runtime, media and poster blob ids, adder member and device, and `created_at`. Listed items now also carry `added_by_device_pubkey` from `GET /watch/items`, which the box already sent and the client used to drop |
+
+In the app, each shelf row has "Delete from shelf".
+`AppViewModel.deleteWatchItem` stamps the tombstone at the later of the
+shared monotonic stamp and the item's `updated_at + 1`, so the box's
+stale-version rule cannot refuse a fresh delete, removes the item and
+its progress row locally on success, then reloads the shelf. Failures
+surface in plain words on the shelf (parent-only, not-the-adder, or
+already gone), never silently, with the full detail in the log.
+Unit-proven: yes (DELETE method, exact path, tombstone bytes, and the
+403 surfacing are all tested against a local server; the tombstone
+verifies under the existing item signature check). Live-proven: no.
+
+### GET /watch/progress — MATCH, used as the resume proof path
+
+Unchanged. `loadWatch` reads items and own progress together, and
+`tvStartPositionSeconds` resumes from those rows. Progress saved by the
+new type-167 path is read back by this route on the next load, which is
+the resume proof the brief asks for. Unit-proven: parsing was already
+covered in `K5WireTest`. Live-proven: no.
 
 ## Tests
 
-Both suites were run in the foreground in this worktree after the final edit:
+Both suites and the build were run in the foreground in this worktree
+after the final edit, with test tasks cleaned first so the counts are
+fresh:
 
 | Suite | Command | Result |
 |---|---|---|
-| Wire | `./gradlew :wire:test` | 441 tests, 0 failures, 0 errors, 10 skipped (the env-gated live-scratch tests) |
-| App | `./gradlew :app:testDebugUnitTest` | 221 tests, 0 failures, 0 errors, 0 skipped |
+| Wire | `./gradlew :wire:test` | 447 tests, 0 failures, 0 errors, 10 skipped (the env-gated live-scratch tests) |
+| App | `./gradlew :app:testDebugUnitTest` | 227 tests, 0 failures, 0 errors, 0 skipped |
+| Build | `./gradlew :app:assembleDebug` | Success; APK built but **not installed** |
 
-New maintained coverage: 14 wire tests in `EnrollApproveTest` (digest vectors,
-bytes, version choice, body shapes, begin markers, pending parsing, sign/verify),
-1 gated live test in `EnrollApproveLiveScratchTest`, 5 app tests in
-`EnrollApproveUiTest`, plus the re-contracted `enrollBeginBodyNeverCarriesInviteCode`
-in `NodeClientInviteTest`. Existing approve callers keep compiling through the
-unchanged default signatures, which now sign v2 for a plain resident instead
-of v1; the raw no-presence-proof path (`enrollApproveRaw`) is untouched and
-stays v1, as it exists only to prove the box refuses it.
+Before this change the suites were 441 wire and 221 app. New maintained
+coverage: 6 wire tests in `WatchSubmitWireTest` (tombstone preservation
+and signature, the 15 s due rule, type-167 and type-166 posts with
+method, path, and envelope bytes captured by a local HTTP server, the
+DELETE path and body, and the parent-only 403 surfacing), 6 app tests
+in `WatchSubmitWiringTest` (view-model entry points, wire-path usage,
+failure surfacing, player save triggers, shelf add and delete UI, and
+no solo player resurrected), and `WatchAddRemovalTest` updated from the
+K23 web-only contract to the brief's add-and-delete contract while
+keeping the no-solo-player pin. The new tests were run before the
+implementation and failed with unresolved references, as expected.
 
-## Live-proof status: UNPROVEN
+## What is NOT live-proven
 
-`EnrollApproveLiveScratchTest` is gated exactly like
-`FamilyAdminLiveScratchTest` (skipped unless `TW_LIVE_BASE_URL` names a
-scratch node on port 8001; it starts and stops nothing). It was **not run**:
-no scratch node was started for this brief, and the shared lab node was not
-touched — its STUN 3478 binding is the known constraint from the family-admin
-report. When a scratch node is available, one command proves the whole slice
-end to end (default v2 resident, v3 helper with no residency, fledgling begin
-marker read back from the pending and approved with its sponsor):
+Nothing here has run against a real box, phone, or TV. In particular:
 
-```sh
-TW_LIVE_BASE_URL=http://127.0.0.1:8001 ./gradlew :wire:test --tests "win.tinyweb.wire.EnrollApproveLiveScratchTest"
-```
+- No live type-167 save has been submitted and read back through
+  `GET /watch/progress` on a real box, so resume after a real save is
+  proven only by the shared envelope and digest tests, not end to end.
+- No live type-166 add has created an item on a real box: the
+  announce-then-upload-then-submit order, and the box's held-media
+  check, are proven only from the parser code and local-server tests.
+- No live DELETE has removed an item: the parent gate, the
+  adder-signed tombstone, blob byte reclamation, and the 404 and
+  stale-version replies are proven only from `handle_watch_item_delete`
+  and its Rust test, plus the local-server tests.
+- The 15 s periodic, pause, and stop saves have not been observed on a
+  device: there is no emulator or instrumented run in this change, so
+  the player timing is unit- and source-proven only.
+- Whether the box's blob byte cleanup keeps shared media after a delete
+  is box behavior (`watch_item_delete_keeps_shared_blob_bytes` in the
+  box tests); the app neither controls nor re-checks it.
 
-Until that runs against a real box, every claim above is unit-proof and
-contract-reading only, not live proof.
+Not merged. Not installed.
