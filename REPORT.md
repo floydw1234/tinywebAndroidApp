@@ -1,165 +1,49 @@
-# Report: Android family admin — the missing half (mirror iPhone)
+# Report: Android remote invite (mirror iOS)
 
-Brief: [BRIEF-android-family-admin.md](briefs/BRIEF-android-family-admin.md)
-Reference: iOS `~/tinywebIosApp` (`Client.swift`, `FamilyPermissions.swift`,
-`FamilyPermissionsView.swift`, `SettingsView.swift`); box `~/TinyWebC/rust/src/api.rs`.
-Device REVOKE was not built (out of scope, tracked separately).
+Brief: [BRIEF-android-remote-invite.md](briefs/BRIEF-android-remote-invite.md)
+Reference: iOS `~/tinywebIosApp` (`RemoteInvite.swift`, `RemoteInviteViews.swift`, `Client.swift`, `AppModel.swift`, `RemoteInviteTests.swift`); box `~/TinyWebC/rust/src/api.rs` + `identity.rs`.
 
 ## What shipped
 
 | Area | Files |
 |---|---|
-| Wire types, parsers, bodies, gating | [FamilyAdmin.kt](wire/src/main/kotlin/win/tinyweb/wire/FamilyAdmin.kt), [Chores.kt](wire/src/main/kotlin/win/tinyweb/wire/Chores.kt), [Monitoring.kt](wire/src/main/kotlin/win/tinyweb/wire/Monitoring.kt) |
+| Wire crypto, words, link, bodies, parsers | [RemoteInvite.kt](wire/src/main/kotlin/win/tinyweb/wire/RemoteInvite.kt), word list [remote-words.txt](wire/src/main/resources/remote-words.txt) (same 2048 words as iOS) |
 | HTTP routes | [NodeClient.kt](wire/src/main/kotlin/win/tinyweb/wire/NodeClient.kt) |
 | App state and actions | [AppViewModel.kt](app/src/main/java/win/tinyweb/tinyweb/AppViewModel.kt) |
-| Utility Room UI | [MainActivity.kt](app/src/main/java/win/tinyweb/tinyweb/MainActivity.kt) |
-| Tests | [FamilyAdminTest.kt](wire/src/test/kotlin/win/tinyweb/wire/FamilyAdminTest.kt), [FamilyAdminLiveScratchTest.kt](wire/src/test/kotlin/win/tinyweb/wire/FamilyAdminLiveScratchTest.kt), [FamilyAdminUiTest.kt](app/src/test/java/win/tinyweb/tinyweb/FamilyAdminUiTest.kt) |
+| Front Door founder card and first-run joiner card | [MainActivity.kt](app/src/main/java/win/tinyweb/tinyweb/MainActivity.kt) |
+| Tests | [RemoteInviteTest.kt](wire/src/test/kotlin/win/tinyweb/wire/RemoteInviteTest.kt), [RemoteInviteUiTest.kt](app/src/test/java/win/tinyweb/tinyweb/RemoteInviteUiTest.kt) |
 
-## Proof per route
+Founder flow (Front Door, founders only): remote-add switch on the same card, role (Member and Super user and Fledgling) and kind (Resident and Helper) pickers, sponsor picker for a fledgling, Create, then the 3 words in large type with the voice-only warning, Copy Link and Share, and a waiting card with link, expiry, role and kind and sponsor, wrong-word attempts, a 5-second poll, Check again, and Cancel. One outstanding invite is shown instead of the create form, and a 409 is shown plainly and refreshes the status.
 
-### GET /family/roles — was PARTIAL, now full
+Joiner flow (first run): paste the link, type the 3 words, local unseal preview of role and kind and household, and Join. A failed local preview does not block the redeem, because the box counts the attempt. On success the joiner makes fresh keys and a device certificate, redeems with no approval step, and lands enrolled in the House. A link opened with the app also reaches the card, and paste stays the reliable path. The box refusal text is shown verbatim.
 
-| Source | Field list |
-|---|---|
-| api.rs `handle_family_roles_get` (9603) | `members[]` and `residents[]`; each row `member_pubkey`, `role`, `membership_kind`, `fledgling_sponsor_member_pubkey` (fledgling rows only), `remote_added`, `remote_cleared_at` |
-| iOS `FamilyMemberRole` | `member` (from `member_pubkey`), `name`, `role` — iOS drops kind, sponsor and remote fields |
-| Android before | `member_pubkey`, `role` only; kind, sponsor and remote fields dropped |
-| Android now | All box fields: `memberHex`, `role`, `membershipKind`, `sponsorHex`, `remoteAdded`, `remoteClearedAt`; `residents` parser kept too |
+Rules kept: founder-only create and cancel in the UI and on the box; words never travel in the link (tested); the link is sealed with the key from the words; 5 wrong words burns the invite on the box and that text is shown; 24-hour expiry; single use; one outstanding invite.
 
-Gating: any enrolled member may read. The People list shows kind ("Helper"),
-"Added remotely" and the sponsor name from the new fields.
-Live-proven: no. Unit-proven: yes (`rolesKeepKindSponsorAndRemoteFields`,
-`residentsExcludeHelpers`, `roleRowsWithoutMemberAreSkipped`).
+## Proof per route (vs the api.rs parser)
 
-### POST /family/roles — was MISSING, now built
+| Route | Box shape checked | Client |
+|---|---|---|
+| `GET /family/remote-add` | `remote_add_json`: `{enabled, set_by, updated_at}`; any enrolled member | signed `remoteAdd` |
+| `PUT /family/remote-add` | body `{enabled}` only; founder exactly, else 403 `Only the founder may change remote add` | signed `setRemoteAdd` |
+| `POST /enroll/remote-invite` | body `invite_id` (32 lower hex), `role`, `membership_kind`, `fledgling_sponsor_member_pubkey` only for fledgling, `expires_at` within 24h, `signature` (64 bytes hex), `household_id` must match, `verifier_hash` (32 bytes hex), `sealed_payload`; founder only, switch on, one outstanding (409), daily cap (429) | signed `issueRemoteInvite` with the locally prepared body |
+| `GET /enroll/remote-invite` | reply `{invite: remote_invite_json or null, remote_add_enabled, remote_used_last_24h, remote_per_day_max, household_id}`; household admin only | signed `remoteInviteStatus` |
+| `POST /enroll/remote-invite/cancel` | body `{invite_id}`; founder only; reply `{status: cancelled, invite_id}` | signed `cancelRemoteInvite` |
+| `POST /enroll/remote-redeem` | body `invite_id, word_key, member_pubkey, device_pubkey, display_name, device_cert`; reply `{status: enrolled, member_pubkey, device_pubkey, role, membership_kind, sponsor, household_id, remote: true, remote_added: true}`; wrong key 401 with the attempt count, burned, used, cancelled, expired and switch-off texts as in `handle_remote_redeem` | unsigned `remoteRedeem` |
 
-| Source | Field list |
-|---|---|
-| api.rs `handle_family_roles_set` (9675) | Body `member_pubkey`, `role` (`super_user`/`user`/`fledgling`; `founder` refused 403), `fledgling_sponsor_member_pubkey` (required for fledgling, refused otherwise), optional `membership_kind`. Reply: the one stored row |
-| iOS `setFamilyRole` | Same body minus `membership_kind`; refuses locally when a fledgling has no sponsor |
-| Android now | `FamilyAdmin.familyRoleSetBody` + `NodeClient.setFamilyRole`, field-for-field with the box, `membership_kind` sent only when it changes; the reply row is parsed with the GET parser |
+Crypto checked byte for byte against `identity.rs`: `word_key = SHA256("TWREMOTEWORDS1\0" || invite || normalized words)`, `verifier_hash = SHA256("TWREMOTEVERIFIER\0" || word_key)`, and the founder digest `SHA256("TWREMOTEINVITE2\0" || invite || role_byte || sponsor || kind_byte || SHA256(household) || expires u64 LE || verifier)` signed with the founder MEMBER key. Role bytes are user 0, super_user 1 and fledgling 2, and kind bytes are resident 0 and helper 1. The link seal is AES-GCM with wire bytes IV(12) then ciphertext then tag(16), in base64url with no padding, and it opens a seal made outside this code (Python `cryptography`).
 
-Gating (UI, box stays the authority): `FamilyPermissions.assignableRoles` —
-founder gets `super_user`, `user`, `fledgling`; a super user gets `user`,
-`fledgling`; others get nothing. The Person page only opens for
-`canManage` targets (never self, never the founder; a super user manages
-`user` and `fledgling` only). A fledgling pick reveals the sponsor picker;
-no sponsor means a plain-words refusal, as on iOS.
-Live-proven: no. Unit-proven: yes (`roleSetBodyIsFieldForField`,
-`roleSetReplyParsesAsOneRow`, `assignableRolesMatchIos`, `canManageMatrix`).
+Vectors (same as iOS, checked with Python hashlib): word key `5b66c78d72f400ddd4e95f1deef86a1d12f189a911bda044a1b5e93ca034b732`, verifier `11b8ce271c5cb9b26a5252c10a546289a750cf09667eeb9ed17522f635ba1cc1`, and founder digest `f98373546827d48cf0f00d31dec5c83f8eb0b0285103cb89b60e87f5bbf8ded7`.
 
-### Monitoring master switch — was MISSING (embedded flag only), now real read/write
+Exact fields only: the Android parsers accept the box field names above and no fallback keys, in the same style as the family-admin work. This is stricter than the tolerant iOS decode.
 
-| Source | Field list |
-|---|---|
-| api.rs `handle_family_monitoring_get/put` (9855, 9828) | Reply `{enabled, set_by, updated_at}`. PUT body `{enabled}`; founder exactly, others 403. Default off |
-| iOS `getFamilyMonitoring` / `setFamilyMonitoring` | Same fields; `FamilyPermissions.canChangeMonitoring` is founder-only |
-| Android before | Only the `monitoring_enabled` flag embedded in the visibility reply; no route |
-| Android now | `FamilyMonitoring` type, `NodeClient.familyMonitoring` and `setFamilyMonitoring`; the Utility Room shows "Household monitoring: On/Off" with a Switch that only the founder can move, plus "Only the founder can change this." |
+Household id: the founder asks the box for the status first and uses its `household_id` when it sends one, else this founder member pubkey. That matches the box, because its household id is the dataset founder pubkey.
 
-Gating: read for every enrolled member; write founder-only in the UI
-(`canChangeMonitoring`) and on the box.
-Live-proven: no. Unit-proven: yes (`monitoringRoundTrip`,
-`monitoringSwitchIsFounderOnly`).
+## Tests and build
 
-### Device lists — was MISSING, now read-only
+Fresh run: `./gradlew :wire:test :app:testDebugUnitTest --rerun-tasks` — wire 443 tests, 0 failures (9 skipped: the pre-existing live-scratch tests that need a real box), and app 223 tests, 0 failures. New tests: wire 17 (vectors, word list, seal and unseal, link, bodies and parsers, prepared-invite signature, and signed and unsigned requests over a stub HTTP server) and app 7 (route wiring, UI wording, state defaults, verbatim refusals, and the founder gate).
 
-| Source | Field list |
-|---|---|
-| api.rs `handle_household_devices` (5401) | `founder_member_pubkey`, `members[]` with `member`, `username`, `parents`, `devices[]`; device rows `device_pubkey`, `label`, `status`, `issued_at`, `expires_at`, `revoked_at` |
-| api.rs `handle_list_devices` (5349) | `GET /devices?member=` returns `{member, devices}`; caller must be the member or a recorded parent |
-| iOS | `getHouseholdDevices`, `listDevices`, `NodeDevice`, `HouseholdMember`; "Your devices" card in Settings, device rows show label and "This phone" |
-| Android now | `NodeDevice`, `HouseholdMemberDevices`, `HouseholdDevices`, `NodeClient.householdDevices`, `NodeClient.listDevices`. Person page lists the member's devices (label, status, "This phone"); Settings gains the "Your devices" card; member rows show a device count. No revoke control anywhere |
+APK: `./gradlew :app:assembleDebug` builds `app/build/outputs/apk/debug/app-debug.apk` (about 90 MB). The APK contains `remote-words.txt`, so the word list ships with the app. Not installed, as the brief says.
 
-Gating: household overview for any enrolled member; single-member list is
-the box's member-or-parent rule. Both lists are read-only.
-Live-proven: no. Unit-proven: yes (`householdDevicesParse`,
-`singleMemberDeviceListParses`).
+## What is NOT live-proven
 
-### POST /family/remove — was MISSING, now built (admin-gated UI)
-
-| Source | Field list |
-|---|---|
-| api.rs `handle_family_remove` (10591) | Body `{member_pubkey}`. Reply `{status` (`removed` or `already_removed`), `member_pubkey`, `removed_at`, `removed_by`}`. Self-removal 403; founder removes anyone else; super users and helpers remove fledglings only |
-| iOS `removeFamilyMember` | Same body; `canRemove` gates the button and a confirmation dialog asks first |
-| Android now | `NodeClient.removeFamilyMember` returns `FamilyRemoveResult`; the Person page shows "Remove from household" only when `canRemovePerson` passes, behind the same confirmation wording as iOS |
-
-Gating: founder removes any non-founder; a super user removes fledglings
-only; nobody removes themselves or the founder.
-Live-proven: no. Unit-proven: yes (`removeBodyAndReplies`, `canRemoveMatrix`).
-
-### Household config — was PARTIAL, now aligned
-
-| Source | Field list |
-|---|---|
-| api.rs `handle_household_config_get/set` (11150, 11175) | Reply and write echo `{enabled_apps, household_name, dataset_kind}`. Write body carries `enabled_apps` and/or `household_name`, at least one field; admin only (founder, super user, or helper) |
-| iOS `FamilyConfig`, `fetchFamilyConfig` | Reads `enabled_apps` only; a 404 reads as unrestricted |
-| Android before | Read `enabled_apps` only (with a regex fallback); wrote `enabled_apps` only; name and kind dropped; section checkboxes offered to everyone |
-| Android now | `HouseholdConfig` type, `householdConfigFull`, `setHouseholdConfigFull`; the name is shown to everyone and editable by admins ("Save household name"), `dataset_kind` is shown, and the section checkboxes are disabled for non-admins with "Only a household admin may change these." |
-
-Gating: read for any enrolled member; writes admin-only in the UI and on
-the box.
-Live-proven: no. Unit-proven: yes (`householdConfigParseAndBodies`).
-
-### Visibility read/write — MATCH already, not disturbed
-
-`GET|PUT /family/visibility` code paths were not changed. The existing
-wire and app tests for them still pass (see test results).
-
-## Gating summary
-
-| Action | Founder | Super user | User / fledgling |
-|---|---|---|---|
-| See member list and manage a person | All but self and founder | `user` and `fledgling` only | No |
-| Assign roles | `super_user`, `user`, `fledgling` | `user`, `fledgling` | None |
-| Remove a member | Anyone but self and founder | Fledglings only | No |
-| Monitoring master switch | Yes | No | No |
-| Visibility controls | Kid (`user`) targets | Kid (`user`) targets | Own row, read-only |
-| Household config writes | Yes | Yes | No |
-| Device lists | Read-only | Read-only | Read-only |
-
-## Build and test results
-
-| Check | Result |
-|---|---|
-| `./gradlew :app:assembleDebug` | BUILD SUCCESSFUL; `app/build/outputs/apk/debug/app-debug.apk` (93,253,013 bytes) |
-| `./gradlew :wire:test` | 426 tests, 0 failures, 0 errors, 9 skipped (live-gated) |
-| `./gradlew :app:testDebugUnitTest` | 216 tests, 0 failures, 0 errors |
-| New wire tests | `FamilyAdminTest`: 14 tests, all pass |
-| New app tests | `FamilyAdminUiTest`: 4 tests, all pass |
-
-## Live check: not done, and why
-
-No path above is live-proven. A live test exists and is ready:
-[FamilyAdminLiveScratchTest.kt](wire/src/test/kotlin/win/tinyweb/wire/FamilyAdminLiveScratchTest.kt)
-covers every route in this brief against a scratch node, including the
-403 refusals (non-founder monitoring PUT, self role change, non-admin
-config write) and the `already_removed` second remove. It is gated on
-`TW_LIVE_BASE_URL`, like the existing `K2LiveScratchTest`, and was
-skipped in the run above.
-
-It could not run in this worktree session. The scratch node
-(`~/TinyWebC/rust/target/release/tinyweb -p 8001`) exits at startup
-because its STUN server binds the fixed UDP port 3478, which the
-running lab node on port 8000 already holds, and the node offers no
-flag or environment setting to move or skip it. Stopping the lab node
-was not an option (it is a long-lived process this session did not
-start), and network namespaces are not permitted on this host. The
-running lab node itself is an already-founded household, so running
-the fresh-setup live test against it would mutate shared state.
-
-To live-prove later, on a host where UDP 3478 is free:
-
-```sh
-mkdir -p /tmp/tw-scratch && cd /tmp/tw-scratch
-~/TinyWebC/rust/target/release/tinyweb -p 8001 -g 19001 &
-TW_LIVE_BASE_URL=https://127.0.0.1:8001 ./gradlew :wire:test --tests "win.tinyweb.wire.FamilyAdminLiveScratchTest"
-```
-
-## Notes
-
-- `local.properties` and `app/google-services.json` were copied from
-  `~/tinyweb-android` so the build can run in this worktree. Both are
-  gitignored and are not part of the commits.
-- `NodeFamilyRole` gained fields with defaults, so existing callers and
-  tests (chores, monitoring) compile and behave as before.
+No live box was used. The founder create, status and cancel, the remote-add switch, and the joiner redeem were not run against a real `TinyWebC` box in this work, and no phone ran the APK. The household-id choice, the TLS pin after redeem, and the word-list load from the APK on a device still need that live check. The box side is already proven on the server (42 of 42, per the brief), so this work was checked against the `api.rs` parser, the `identity.rs` digests, the iOS vectors, and stub HTTP servers only.
