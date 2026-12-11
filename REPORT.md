@@ -1,165 +1,123 @@
-# Report: Android family admin — the missing half (mirror iPhone)
+# Report: Android enroll approve v2/v3 + fledgling begin (audit P0 #12-13, #39)
 
-Brief: [BRIEF-android-family-admin.md](briefs/BRIEF-android-family-admin.md)
-Reference: iOS `~/tinywebIosApp` (`Client.swift`, `FamilyPermissions.swift`,
-`FamilyPermissionsView.swift`, `SettingsView.swift`); box `~/TinyWebC/rust/src/api.rs`.
-Device REVOKE was not built (out of scope, tracked separately).
+Brief: [BRIEF-android-enroll-approve.md](briefs/BRIEF-android-enroll-approve.md)
+Contract sources read field-by-field: the box at `~/TinyWebC/rust/src/api.rs`
+(`handle_enroll_begin`, `handle_enroll_approve`, `parse_approval_version`,
+`parse_enroll_member_role`, `parse_membership_kind`, `parse_fledgling_marker`,
+`pending_entry`, test `approve_v3_as_parent`) and `~/TinyWebC/rust/src/identity.rs`
+(`enrollment_approval_digest` v1, `enrollment_approval_digest_v2` v2,
+`enrollment_approval_digest_v3` v3, role/kind byte constants); iOS at
+`~/tinywebIosApp` (`Digests.swift:225-248`, `Client.swift:1111-1145` begin and
+`1272-1307` approve, `Enrollment.swift:883-941`, `FamilyPermissions.swift`
+join-approval role helpers, `JoinPeopleViews.swift:335-420`). iOS has v2 only;
+for v3 the box and its Rust test are the spec, as the brief states.
+Not merged. Not installed. Live proof: **UNPROVEN** (see the last section).
 
 ## What shipped
 
 | Area | Files |
 |---|---|
-| Wire types, parsers, bodies, gating | [FamilyAdmin.kt](wire/src/main/kotlin/win/tinyweb/wire/FamilyAdmin.kt), [Chores.kt](wire/src/main/kotlin/win/tinyweb/wire/Chores.kt), [Monitoring.kt](wire/src/main/kotlin/win/tinyweb/wire/Monitoring.kt) |
-| HTTP routes | [NodeClient.kt](wire/src/main/kotlin/win/tinyweb/wire/NodeClient.kt) |
-| App state and actions | [AppViewModel.kt](app/src/main/java/win/tinyweb/tinyweb/AppViewModel.kt) |
-| Utility Room UI | [MainActivity.kt](app/src/main/java/win/tinyweb/tinyweb/MainActivity.kt) |
-| Tests | [FamilyAdminTest.kt](wire/src/test/kotlin/win/tinyweb/wire/FamilyAdminTest.kt), [FamilyAdminLiveScratchTest.kt](wire/src/test/kotlin/win/tinyweb/wire/FamilyAdminLiveScratchTest.kt), [FamilyAdminUiTest.kt](app/src/test/java/win/tinyweb/tinyweb/FamilyAdminUiTest.kt) |
+| Version/role/kind selection, bytes, validation | [EnrollApprove.kt](wire/src/main/kotlin/win/tinyweb/wire/EnrollApprove.kt) |
+| v2/v3 signing digests | [Digests.kt](wire/src/main/kotlin/win/tinyweb/wire/Digests.kt) |
+| Begin/approve bodies, pending fledgling fields, HTTP calls | [NodeClient.kt](wire/src/main/kotlin/win/tinyweb/wire/NodeClient.kt) |
+| Approver picks carried per nearby row | [AppViewModel.kt](app/src/main/java/win/tinyweb/tinyweb/AppViewModel.kt), [JoinFlow.kt](app/src/main/java/win/tinyweb/tinyweb/JoinFlow.kt) |
+| Role/kind/sponsor pickers on the invite screen | [MainActivity.kt](app/src/main/java/win/tinyweb/tinyweb/MainActivity.kt) |
+| Tests | [EnrollApproveTest.kt](wire/src/test/kotlin/win/tinyweb/wire/EnrollApproveTest.kt), [EnrollApproveLiveScratchTest.kt](wire/src/test/kotlin/win/tinyweb/wire/EnrollApproveLiveScratchTest.kt), [EnrollApproveUiTest.kt](app/src/test/java/win/tinyweb/tinyweb/EnrollApproveUiTest.kt), updated [NodeClientInviteTest.kt](wire/src/test/kotlin/win/tinyweb/wire/NodeClientInviteTest.kt) |
 
-## Proof per route
+## POST /enroll/approve — was DIFFERENT (legacy v1 only), now v2/v3
 
-### GET /family/roles — was PARTIAL, now full
+### Digest contract (approver device key signs)
 
-| Source | Field list |
-|---|---|
-| api.rs `handle_family_roles_get` (9603) | `members[]` and `residents[]`; each row `member_pubkey`, `role`, `membership_kind`, `fledgling_sponsor_member_pubkey` (fledgling rows only), `remote_added`, `remote_cleared_at` |
-| iOS `FamilyMemberRole` | `member` (from `member_pubkey`), `name`, `role` — iOS drops kind, sponsor and remote fields |
-| Android before | `member_pubkey`, `role` only; kind, sponsor and remote fields dropped |
-| Android now | All box fields: `memberHex`, `role`, `membershipKind`, `sponsorHex`, `remoteAdded`, `remoteClearedAt`; `residents` parser kept too |
+| Version | Box (identity.rs) | iOS (Digests.swift) | Android before | Android now |
+|---|---|---|---|---|
+| v1 | `SHA256("TWENROLLAPPROVE\0" ‖ member ‖ device ‖ cert_hash ‖ u64le(ts))` | Same as `enrollmentApprovalDigest` | Only version; digest at old `Digests.kt:92-101` | Kept, unchanged and vector-checked; no longer used by the normal approve path |
+| v2 | `SHA256("TWENROLLAPPROVE2\0" ‖ member ‖ device ‖ cert_hash ‖ u64le(ts) ‖ role_byte ‖ sponsor_or_zero)` | Same, `enrollmentApprovalDigestV2` | Missing | `Digests.enrollApproveDigestV2`, byte-for-byte with both |
+| v3 | `SHA256("TWENROLLAPPROVE3\0" ‖ …v2 layout… ‖ kind_byte)` after the sponsor | None (iOS has no v3) | Missing | `Digests.enrollApproveDigestV3`, from the box and `approve_v3_as_parent` |
 
-Gating: any enrolled member may read. The People list shows kind ("Helper"),
-"Added remotely" and the sponsor name from the new fields.
-Live-proven: no. Unit-proven: yes (`rolesKeepKindSponsorAndRemoteFields`,
-`residentsExcludeHelpers`, `roleRowsWithoutMemberAreSkipped`).
+Bytes: role `user`/`founder` = 0, `super_user` = 1, `fledgling` = 2
+(box `enroll_role_byte`); kind `resident` = 0, `helper` = 1
+(box `enroll_kind_byte`); `sponsor_or_zero` is the sponsor member pubkey for a
+fledgling and 32 zero bytes otherwise. Digest test vectors were computed
+independently with Python `hashlib` from the box layout and are asserted as
+hex in `EnrollApproveTest` (v1 `67370a5a…`, v2 user `8e365c18…`, v2 fledgling
+`8be8b87a…`, v3 helper `b1bf92cc…`, v3 super-user resident `58968f74…`).
 
-### POST /family/roles — was MISSING, now built
-
-| Source | Field list |
-|---|---|
-| api.rs `handle_family_roles_set` (9675) | Body `member_pubkey`, `role` (`super_user`/`user`/`fledgling`; `founder` refused 403), `fledgling_sponsor_member_pubkey` (required for fledgling, refused otherwise), optional `membership_kind`. Reply: the one stored row |
-| iOS `setFamilyRole` | Same body minus `membership_kind`; refuses locally when a fledgling has no sponsor |
-| Android now | `FamilyAdmin.familyRoleSetBody` + `NodeClient.setFamilyRole`, field-for-field with the box, `membership_kind` sent only when it changes; the reply row is parsed with the GET parser |
-
-Gating (UI, box stays the authority): `FamilyPermissions.assignableRoles` —
-founder gets `super_user`, `user`, `fledgling`; a super user gets `user`,
-`fledgling`; others get nothing. The Person page only opens for
-`canManage` targets (never self, never the founder; a super user manages
-`user` and `fledgling` only). A fledgling pick reveals the sponsor picker;
-no sponsor means a plain-words refusal, as on iOS.
-Live-proven: no. Unit-proven: yes (`roleSetBodyIsFieldForField`,
-`roleSetReplyParsesAsOneRow`, `assignableRolesMatchIos`, `canManageMatrix`).
-
-### Monitoring master switch — was MISSING (embedded flag only), now real read/write
+### Body contract
 
 | Source | Field list |
 |---|---|
-| api.rs `handle_family_monitoring_get/put` (9855, 9828) | Reply `{enabled, set_by, updated_at}`. PUT body `{enabled}`; founder exactly, others 403. Default off |
-| iOS `getFamilyMonitoring` / `setFamilyMonitoring` | Same fields; `FamilyPermissions.canChangeMonitoring` is founder-only |
-| Android before | Only the `monitoring_enabled` flag embedded in the visibility reply; no route |
-| Android now | `FamilyMonitoring` type, `NodeClient.familyMonitoring` and `setFamilyMonitoring`; the Utility Room shows "Household monitoring: On/Off" with a Switch that only the founder can move, plus "Only the founder can change this." |
+| Box `handle_enroll_approve` | One of `code`/`code_hash`, `timestamp`, `signature` (64-byte hex), `approver_member_pubkey`, `approver_device_pubkey`, required `presence_nonce` + `presence_signature`; `approval_version` absent/1 = v1, 2 binds role+sponsor, 3 also binds `membership_kind`; `role` (`super_user`/`user`/`fledgling`), `fledgling_sponsor_member_pubkey` required for a fledgling; helper requires version 3; helper+fledgling refused; `super_user` requires a founder approver |
+| iOS `Client.enrollApprove` | Always `approval_version: 2`; `role` only when a non-default role is passed; sponsor only for a fledgling (local refusal without one); caller signs the v2 digest with the effective role (default `user`) |
+| Android before | No `approval_version`, no `role`, no `membership_kind`, no sponsor; v1 digest only, so every approval enrolled a plain resident `user` and a helper request could never be granted |
+| Android now | `NodeClient.enrollApprove` picks the version from the signed pick: helper kind → v3, anything else → v2; it signs that version's digest and sends `approval_version`, `role`, the sponsor for a fledgling, and `membership_kind` at v3 only — the box's `approve_v3_as_parent` body shape. The body builder still defaults to the legacy v1 shape (no version/role/kind fields) for the old raw/test callers |
 
-Gating: read for every enrolled member; write founder-only in the UI
-(`canChangeMonitoring`) and on the box.
-Live-proven: no. Unit-proven: yes (`monitoringRoundTrip`,
-`monitoringSwitchIsFounderOnly`).
+Local refusals mirror the box so a bad pick never burns the single-use
+presence challenge: unknown role/kind, helper at anything but v3,
+helper+fledgling, and a fledgling with no sponsor all fail before signing.
+Unit-proven: yes — digest vectors, byte maps, version choice, v1/v2/v3 body
+shapes, code-hash identification, sponsor binding, and a sign/verify check
+that a v3 signature does not verify under the v2 digest. Live-proven: no.
 
-### Device lists — was MISSING, now read-only
+### App flow (approver picks/confirms, as on iOS)
 
-| Source | Field list |
-|---|---|
-| api.rs `handle_household_devices` (5401) | `founder_member_pubkey`, `members[]` with `member`, `username`, `parents`, `devices[]`; device rows `device_pubkey`, `label`, `status`, `issued_at`, `expires_at`, `revoked_at` |
-| api.rs `handle_list_devices` (5349) | `GET /devices?member=` returns `{member, devices}`; caller must be the member or a recorded parent |
-| iOS | `getHouseholdDevices`, `listDevices`, `NodeDevice`, `HouseholdMember`; "Your devices" card in Settings, device rows show label and "This phone" |
-| Android now | `NodeDevice`, `HouseholdMemberDevices`, `HouseholdDevices`, `NodeClient.householdDevices`, `NodeClient.listDevices`. Person page lists the member's devices (label, status, "This phone"); Settings gains the "Your devices" card; member rows show a device count. No revoke control anywhere |
-
-Gating: household overview for any enrolled member; single-member list is
-the box's member-or-parent rule. Both lists are read-only.
-Live-proven: no. Unit-proven: yes (`householdDevicesParse`,
-`singleMemberDeviceListParses`).
-
-### POST /family/remove — was MISSING, now built (admin-gated UI)
-
-| Source | Field list |
-|---|---|
-| api.rs `handle_family_remove` (10591) | Body `{member_pubkey}`. Reply `{status` (`removed` or `already_removed`), `member_pubkey`, `removed_at`, `removed_by`}`. Self-removal 403; founder removes anyone else; super users and helpers remove fledglings only |
-| iOS `removeFamilyMember` | Same body; `canRemove` gates the button and a confirmation dialog asks first |
-| Android now | `NodeClient.removeFamilyMember` returns `FamilyRemoveResult`; the Person page shows "Remove from household" only when `canRemovePerson` passes, behind the same confirmation wording as iOS |
-
-Gating: founder removes any non-founder; a super user removes fledglings
-only; nobody removes themselves or the founder.
-Live-proven: no. Unit-proven: yes (`removeBodyAndReplies`, `canRemoveMatrix`).
-
-### Household config — was PARTIAL, now aligned
-
-| Source | Field list |
-|---|---|
-| api.rs `handle_household_config_get/set` (11150, 11175) | Reply and write echo `{enabled_apps, household_name, dataset_kind}`. Write body carries `enabled_apps` and/or `household_name`, at least one field; admin only (founder, super user, or helper) |
-| iOS `FamilyConfig`, `fetchFamilyConfig` | Reads `enabled_apps` only; a 404 reads as unrestricted |
-| Android before | Read `enabled_apps` only (with a regex fallback); wrote `enabled_apps` only; name and kind dropped; section checkboxes offered to everyone |
-| Android now | `HouseholdConfig` type, `householdConfigFull`, `setHouseholdConfigFull`; the name is shown to everyone and editable by admins ("Save household name"), `dataset_kind` is shown, and the section checkboxes are disabled for non-admins with "Only a household admin may change these." |
-
-Gating: read for any enrolled member; writes admin-only in the UI and on
-the box.
-Live-proven: no. Unit-proven: yes (`householdConfigParseAndBodies`).
-
-### Visibility read/write — MATCH already, not disturbed
-
-`GET|PUT /family/visibility` code paths were not changed. The existing
-wire and app tests for them still pass (see test results).
-
-## Gating summary
-
-| Action | Founder | Super user | User / fledgling |
+| Step | iOS | Android before | Android now |
 |---|---|---|---|
-| See member list and manage a person | All but self and founder | `user` and `fledgling` only | No |
-| Assign roles | `super_user`, `user`, `fledgling` | `user`, `fledgling` | None |
-| Remove a member | Anyone but self and founder | Fledglings only | No |
-| Monitoring master switch | Yes | No | No |
-| Visibility controls | Kid (`user`) targets | Kid (`user`) targets | Own row, read-only |
-| Household config writes | Yes | Yes | No |
-| Device lists | Read-only | Read-only | Read-only |
+| Pending fields read | `is_fledgling`, `fledgling_sponsor_member_pubkey` on `EnrollPendingResult` | Dropped by `parsePendingInfo` | Parsed into `PendingInfo.isFledgling` / `fledglingSponsorMemberPubkey` (box `pending_entry` sends them only on fledgling pendings) |
+| Default pick | Effective role defaults to `user`; the row's picker starts there | No pick existed | Row starts at the pending's own marker: a fledgling pending starts as role `fledgling` with its begun sponsor (`EnrollApproval.defaultRoleFor` / `defaultSponsorFor`), others as `user`/`resident`; earlier picks survive nearby refreshes |
+| Picker | Role segmented picker (`user`/`super_user`/`fledgling`, founder-gated for super user) + sponsor menu for a fledgling | Allow button only | Per-row Role radios (same three roles, "Only the founder can add a super user." note), Kind radios (`Resident`/`Helper`, hidden for a fledgling), and Sponsor radios for a fledgling from the family roles, excluding the joiner |
+| Gate before the exchange | Founder check for `super_user`, sponsor required for a fledgling | None | `approvalPickError` gives the same plain-words refusals and disables Allow; `approveNearby` re-checks before any challenge is minted |
+| Submit | v2 digest + version-2 body | v1 digest + unversioned body | `presenceApproveAttempt` passes the row's role/kind/sponsor into `enrollApprove`, so a Helper pick produces a v3 approval — never a v1/v2 the box rejects |
 
-## Build and test results
+Unit-proven: yes (`EnrollApproveUiTest`: pick helpers, error matrix, and
+source checks that the screen offers the pickers and the view model passes
+the pick through). Live-proven: no.
 
-| Check | Result |
+## POST /enroll/begin — was PARTIAL, now iOS-shaped
+
+| Source | Field list |
 |---|---|
-| `./gradlew :app:assembleDebug` | BUILD SUCCESSFUL; `app/build/outputs/apk/debug/app-debug.apk` (93,253,013 bytes) |
-| `./gradlew :wire:test` | 426 tests, 0 failures, 0 errors, 9 skipped (live-gated) |
-| `./gradlew :app:testDebugUnitTest` | 216 tests, 0 failures, 0 errors |
-| New wire tests | `FamilyAdminTest`: 14 tests, all pass |
-| New app tests | `FamilyAdminUiTest`: 4 tests, all pass |
+| Box `handle_enroll_begin` | `member_pubkey`, `device_pubkey`, `display_name`, `device_cert`, optional `invite_id`; the fledgling marker from `parse_fledgling_marker` (`is_fledgling` true requires `fledgling_sponsor_member_pubkey`). Any `invite_code` field is ignored |
+| iOS `Client.enrollBegin` | The four base fields; `invite_id` only when scanned; `is_fledgling: true` + sponsor when the role is fledgling (local refusal without a sponsor), `is_fledgling: false` for any other named role, neither when no role is given; never `invite_code` |
+| Android before | Base fields + `invite_id`, plus the box-ignored `invite_code` on a separate parameter; no fledgling marker at all |
+| Android now | `enrollBeginBody` / `enrollBegin` match iOS field-for-field: `invite_code` is gone (parameter and field), the fledgling marker rides exactly as iOS sends it, and the app's join flow forwards only `inviteId` (its scanned join code still gates the flow locally, it just never reaches the box) |
 
-## Live check: not done, and why
+Unit-proven: yes — fledgling/named-role/plain begin bodies, the sponsorless
+fledgling refusal, and the updated invite tests that assert no `invite_code`
+field ever appears. Live-proven: no (the gated live test begins a fledgling
+with a sponsor and reads the marker back from the pending, but it has not run).
 
-No path above is live-proven. A live test exists and is ready:
-[FamilyAdminLiveScratchTest.kt](wire/src/test/kotlin/win/tinyweb/wire/FamilyAdminLiveScratchTest.kt)
-covers every route in this brief against a scratch node, including the
-403 refusals (non-founder monitoring PUT, self role change, non-admin
-config write) and the `already_removed` second remove. It is gated on
-`TW_LIVE_BASE_URL`, like the existing `K2LiveScratchTest`, and was
-skipped in the run above.
+## Tests
 
-It could not run in this worktree session. The scratch node
-(`~/TinyWebC/rust/target/release/tinyweb -p 8001`) exits at startup
-because its STUN server binds the fixed UDP port 3478, which the
-running lab node on port 8000 already holds, and the node offers no
-flag or environment setting to move or skip it. Stopping the lab node
-was not an option (it is a long-lived process this session did not
-start), and network namespaces are not permitted on this host. The
-running lab node itself is an already-founded household, so running
-the fresh-setup live test against it would mutate shared state.
+Both suites were run in the foreground in this worktree after the final edit:
 
-To live-prove later, on a host where UDP 3478 is free:
+| Suite | Command | Result |
+|---|---|---|
+| Wire | `./gradlew :wire:test` | 441 tests, 0 failures, 0 errors, 10 skipped (the env-gated live-scratch tests) |
+| App | `./gradlew :app:testDebugUnitTest` | 221 tests, 0 failures, 0 errors, 0 skipped |
+
+New maintained coverage: 14 wire tests in `EnrollApproveTest` (digest vectors,
+bytes, version choice, body shapes, begin markers, pending parsing, sign/verify),
+1 gated live test in `EnrollApproveLiveScratchTest`, 5 app tests in
+`EnrollApproveUiTest`, plus the re-contracted `enrollBeginBodyNeverCarriesInviteCode`
+in `NodeClientInviteTest`. Existing approve callers keep compiling through the
+unchanged default signatures, which now sign v2 for a plain resident instead
+of v1; the raw no-presence-proof path (`enrollApproveRaw`) is untouched and
+stays v1, as it exists only to prove the box refuses it.
+
+## Live-proof status: UNPROVEN
+
+`EnrollApproveLiveScratchTest` is gated exactly like
+`FamilyAdminLiveScratchTest` (skipped unless `TW_LIVE_BASE_URL` names a
+scratch node on port 8001; it starts and stops nothing). It was **not run**:
+no scratch node was started for this brief, and the shared lab node was not
+touched — its STUN 3478 binding is the known constraint from the family-admin
+report. When a scratch node is available, one command proves the whole slice
+end to end (default v2 resident, v3 helper with no residency, fledgling begin
+marker read back from the pending and approved with its sponsor):
 
 ```sh
-mkdir -p /tmp/tw-scratch && cd /tmp/tw-scratch
-~/TinyWebC/rust/target/release/tinyweb -p 8001 -g 19001 &
-TW_LIVE_BASE_URL=https://127.0.0.1:8001 ./gradlew :wire:test --tests "win.tinyweb.wire.FamilyAdminLiveScratchTest"
+TW_LIVE_BASE_URL=http://127.0.0.1:8001 ./gradlew :wire:test --tests "win.tinyweb.wire.EnrollApproveLiveScratchTest"
 ```
 
-## Notes
-
-- `local.properties` and `app/google-services.json` were copied from
-  `~/tinyweb-android` so the build can run in this worktree. Both are
-  gitignored and are not part of the commits.
-- `NodeFamilyRole` gained fields with defaults, so existing callers and
-  tests (chores, monitoring) compile and behave as before.
+Until that runs against a real box, every claim above is unit-proof and
+contract-reading only, not live proof.

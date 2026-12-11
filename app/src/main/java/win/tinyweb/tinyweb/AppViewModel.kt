@@ -123,6 +123,18 @@ data class NearbyJoinerUi(
     val bandLabel: String, val isWeak: Boolean, val rssi: Int,
     val approvalError: String? = null,
     val codeHash: String? = null,
+    /** The pending began as a fledgling (box `is_fledgling` on the pending entry). */
+    val isFledgling: Boolean = false,
+    /** The sponsor the pending began with, when it is a fledgling. */
+    val fledglingSponsorMemberPubkey: String? = null,
+    /** Role the approver picks/confirms for this enrollment. */
+    val selectedRole: String = "user",
+    /** Kind the approver picks: `resident` or `helper` (helper forces a v3 approval). */
+    val selectedMembershipKind: String = "resident",
+    /** Sponsor the approver picks when the role is fledgling. */
+    val selectedSponsorHex: String? = null,
+    /** The pending's joining member pubkey, when known. */
+    val memberHex: String? = null,
 ) {
     /** True when this pending is identified by its code hash alone (no raw code). */
     val isHashIdentified: Boolean get() = code.isNullOrBlank() && !codeHash.isNullOrBlank()
@@ -599,7 +611,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val id = Identity.generate(trimmed)
         val c = NodeClient(nodeUrl, BuildConfig.TW_DEV_KEY)
         android.util.Log.i(BLE_LOG_TAG, "join flow: calling enroll begin on the family box now inviteIdPrefix=${inviteId?.take(8)} hasInviteCode=${inviteCode != null} name=$trimmed")
-        val result = c.enrollBegin(id, inviteCode, inviteId)
+        val result = c.enrollBegin(id, inviteId = inviteId)
         android.util.Log.i(BLE_LOG_TAG, "join flow: enroll begin succeeded inviteIdPrefix=${inviteId?.take(8)} status=${result.status} expiresAt=${result.expiresAt} (pairing code kept off the log)")
         val pin = result.tlsCertSha256 ?: c.tlsPinFromResponse(null)
         val fam = Family(
@@ -854,14 +866,23 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         // the enrollment code its token matched. No advertisement bytes here.
         // A row's approval failure survives refreshes so it stays retryable.
         val previousErrors = _state.value.nearbyJoiners.associate { it.address to it.approvalError }
+        val previousRows = _state.value.nearbyJoiners.associateBy { it.address }
         val matched = sightings.mapNotNull { s ->
             val key = s.pendingKey() ?: return@mapNotNull null
             val info = knownPending[key] ?: return@mapNotNull null
+            val previous = previousRows[s.address]
             NearbyJoinerUi(
                 address = s.address, code = s.code, codeHash = s.codeHash,
                 displayName = s.name ?: info.displayName ?: "Someone nearby",
                 bandLabel = s.band.label, isWeak = s.band.isWeak, rssi = s.rssi,
                 approvalError = previousErrors[s.address],
+                isFledgling = info.isFledgling,
+                fledglingSponsorMemberPubkey = info.fledglingSponsorMemberPubkey,
+                selectedRole = previous?.selectedRole ?: win.tinyweb.wire.EnrollApproval.defaultRoleFor(info),
+                selectedMembershipKind = previous?.selectedMembershipKind ?: "resident",
+                selectedSponsorHex = previous?.selectedSponsorHex
+                    ?: win.tinyweb.wire.EnrollApproval.defaultSponsorFor(info),
+                memberHex = info.memberHex,
             )
         }.sortedByDescending { it.rssi }
         android.util.Log.i(BLE_LOG_TAG, "join flow: nearby joiners refreshed count=${matched.size} joiners=${matched.map { "${it.address} name=${it.displayName} rssi=${it.rssi} band=${it.bandLabel}" }} sightingsCount=${sightings.size} knownPendingCount=${knownPending.size}")
@@ -880,11 +901,28 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      * here. A failure is said in plain words on that row, and the button
      * stays available to retry.
      */
+    /** The approver picks this row's role before tapping Allow. */
+    fun selectApprovalRole(address: String, role: String) =
+        _state.update { it.copy(nearbyJoiners = it.nearbyJoiners.withApprovalRole(address, role)) }
+
+    /** The approver picks this row's kind (`resident`/`helper`) before tapping Allow. */
+    fun selectApprovalKind(address: String, kind: String) =
+        _state.update { it.copy(nearbyJoiners = it.nearbyJoiners.withApprovalKind(address, kind)) }
+
+    /** The approver picks this fledgling row's sponsor before tapping Allow. */
+    fun selectApprovalSponsor(address: String, sponsorHex: String?) =
+        _state.update { it.copy(nearbyJoiners = it.nearbyJoiners.withApprovalSponsor(address, sponsorHex)) }
+
     fun approveNearby(address: String) {
         android.util.Log.i(BLE_LOG_TAG, "join flow: approve requested (Allow tapped) address=$address isPresenceApproving=${_state.value.isPresenceApproving} nearbyCount=${_state.value.nearbyJoiners.size}")
         if (_state.value.isPresenceApproving) { android.util.Log.i(BLE_LOG_TAG, "join flow: approve ignored, another approval is already running address=$address"); return }
         val nearby = _state.value.nearbyJoiners.firstOrNull { it.address == address }
         if (nearby == null) { android.util.Log.e(BLE_LOG_TAG, "join flow: approve failed, no nearby joiner row for address=$address (row already gone)"); return }
+        val pickError = approvalPickError(nearby, isFamilyFounder())
+        if (pickError != null) {
+            _state.update { it.copy(nearbyJoiners = it.nearbyJoiners.withApprovalError(address, pickError)) }
+            return
+        }
         android.util.Log.i(BLE_LOG_TAG, "join flow: approving nearby joiner address=$address name=${nearby.displayName} rssi=${nearby.rssi} band=${nearby.bandLabel}")
         val approver = identity()
         if (approver == null) {
@@ -957,7 +995,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
         android.util.Log.i(BLE_LOG_TAG, "join flow: approve submission started address=${nearby.address} name=${info.displayName ?: nearby.displayName} noncePrefix=${nonceHex.take(16)}... signaturePrefix=${Hex.encode(exchange.signature.copyOf(minOf(8, exchange.signature.size)))}..., sending approve to the family box now")
         val approveResult = withContext(Dispatchers.IO) {
-            c.enrollApprove(approver, nearby.code, nearby.codeHash, info.memberHex ?: "", info.deviceHex ?: "", certHash, nonceHex, Hex.encode(exchange.signature))
+            c.enrollApprove(
+                approver, nearby.code, nearby.codeHash, info.memberHex ?: "", info.deviceHex ?: "", certHash, nonceHex, Hex.encode(exchange.signature),
+                role = nearby.selectedRole,
+                membershipKind = nearby.selectedMembershipKind,
+                fledglingSponsorMemberPubkey = nearby.selectedSponsorHex ?: info.fledglingSponsorMemberPubkey,
+            )
         }
         android.util.Log.i(BLE_LOG_TAG, "join flow: approve submission succeeded address=${nearby.address} name=${info.displayName ?: nearby.displayName} result=$approveResult")
         android.util.Log.i(BLE_LOG_TAG, "join flow: approve done, removing this joiner from the watched pending list address=${nearby.address} remainingKnownPending=${knownPending.size - 1}")

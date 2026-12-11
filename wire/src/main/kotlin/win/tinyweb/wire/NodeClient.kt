@@ -49,6 +49,10 @@ data class PendingInfo(
     val code: String? = null,
     val inviteId: String? = null,
     val codeHash: String? = null,
+    /** Box `pending_entry`: true only when the joiner began as a fledgling. */
+    val isFledgling: Boolean = false,
+    /** Box `pending_entry`: the fledgling sponsor, only on fledgling pendings. */
+    val fledglingSponsorMemberPubkey: String? = null,
 ) {
     /** True when this pending is identified by its code hash alone (no raw code). */
     val isHashIdentified: Boolean
@@ -394,18 +398,36 @@ class NodeClient(
                 )
             }
 
-        /** POST /enroll/begin body. invite_id rides only when the joiner scanned an invite. */
+        /**
+         * POST /enroll/begin body, field-for-field with iOS `Client.enrollBegin`:
+         * invite_id only when scanned; the box's fledgling marker
+         * (`is_fledgling` + sponsor) only from a role — fledgling requires
+         * a sponsor, any other named role sends `is_fledgling:false`, and
+         * no role sends neither. No `invite_code`: iOS never sends it and
+         * the box ignores it.
+         */
         fun enrollBeginBody(
             memberHex: String, deviceHex: String, displayName: String, certHex: String,
-            inviteCode: String?, inviteId: String?,
+            inviteId: String? = null,
+            role: String? = null,
+            fledglingSponsorMemberPubkey: String? = null,
         ): String = buildString {
             append("{")
             append("\"member_pubkey\":\"$memberHex\",")
             append("\"device_pubkey\":\"$deviceHex\",")
             append("\"display_name\":\"${jsonEscapeValue(displayName)}\",")
             append("\"device_cert\":\"$certHex\"")
-            if (!inviteCode.isNullOrBlank()) append(",\"invite_code\":\"${jsonEscapeValue(inviteCode.trim())}\"")
             if (!inviteId.isNullOrBlank()) append(",\"invite_id\":\"${jsonEscapeValue(inviteId.trim())}\"")
+            val normalizedRole = role?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+            if (normalizedRole == EnrollApproval.ROLE_FLEDGLING) {
+                require(!fledglingSponsorMemberPubkey.isNullOrBlank()) {
+                    "A fledgling needs a sponsor: pick a sponsor first."
+                }
+                append(",\"is_fledgling\":true")
+                append(",\"fledgling_sponsor_member_pubkey\":\"${jsonEscapeValue(fledglingSponsorMemberPubkey.trim().lowercase())}\"")
+            } else if (normalizedRole != null) {
+                append(",\"is_fledgling\":false")
+            }
             append("}")
         }
 
@@ -422,6 +444,8 @@ class NodeClient(
             code = extractJsonString(json, "code"),
             inviteId = extractJsonString(json, "invite_id"),
             codeHash = extractJsonString(json, "code_hash")?.trim()?.lowercase()?.takeIf { it.isNotEmpty() },
+            isFledgling = extractJsonBool(json, "is_fledgling") ?: false,
+            fledglingSponsorMemberPubkey = extractJsonString(json, "fledgling_sponsor_member_pubkey"),
         )
 
         /** All entries of a /enroll/pending list response ("pending", falling back to "entries"). */
@@ -442,13 +466,34 @@ class NodeClient(
                 "{\"code\":\"${jsonEscapeValue(code ?: "")}\"}"
             }
 
-        /** POST /enroll/approve body: code_hash for hash-identified pendings, code otherwise. */
+        /**
+         * POST /enroll/approve body: code_hash for hash-identified pendings,
+         * code otherwise. Version 1 (the default, legacy callers only)
+         * sends no version/role/kind/sponsor fields, exactly as before.
+         * Version 2 adds `approval_version` + `role` (+ sponsor for a
+         * fledgling), as iOS sends it; version 3 also adds
+         * `membership_kind`, the box's `approve_v3_as_parent` shape.
+         * A helper kind requires version 3 and never rides a fledgling.
+         */
         fun enrollApproveBody(
             code: String?, codeHash: String?,
             timestamp: Long, signatureHex: String,
             approverMemberHex: String, approverDeviceHex: String,
             presenceNonceHex: String, presenceSignatureHex: String,
+            approvalVersion: Int = 1,
+            role: String? = null,
+            membershipKind: String? = null,
+            fledglingSponsorMemberPubkey: String? = null,
         ): String = buildString {
+            require(approvalVersion in 1..3) { "invalid approval_version" }
+            val normalizedRole = EnrollApproval.normalizeRole(role)
+            val normalizedKind = EnrollApproval.normalizeKind(membershipKind)
+            if (approvalVersion >= 2) {
+                EnrollApproval.validate(normalizedRole, normalizedKind, fledglingSponsorMemberPubkey)
+            }
+            require(normalizedKind != EnrollApproval.KIND_HELPER || approvalVersion == 3) {
+                "Helper enrollment requires approval_version 3"
+            }
             append("{")
             if (isHashIdentified(code, codeHash)) {
                 append("\"code_hash\":\"${jsonEscapeValue(codeHash!!.trim().lowercase())}\",")
@@ -461,6 +506,16 @@ class NodeClient(
             append("\"approver_device_pubkey\":\"$approverDeviceHex\",")
             append("\"presence_nonce\":\"$presenceNonceHex\",")
             append("\"presence_signature\":\"$presenceSignatureHex\"")
+            if (approvalVersion >= 2) {
+                append(",\"approval_version\":$approvalVersion")
+                append(",\"role\":\"${jsonEscapeValue(normalizedRole)}\"")
+                if (normalizedRole == EnrollApproval.ROLE_FLEDGLING) {
+                    append(",\"fledgling_sponsor_member_pubkey\":\"${jsonEscapeValue(fledglingSponsorMemberPubkey!!.trim().lowercase())}\"")
+                }
+            }
+            if (approvalVersion == 3) {
+                append(",\"membership_kind\":\"${jsonEscapeValue(normalizedKind)}\"")
+            }
             append("}")
         }
 
@@ -578,11 +633,14 @@ class NodeClient(
         return String(bytes, Charsets.UTF_8)
     }
 
-    fun enrollBegin(identity: Identity, inviteCode: String? = null, inviteId: String? = null): BeginResult {
+    fun enrollBegin(
+        identity: Identity, inviteId: String? = null,
+        role: String? = null, fledglingSponsorMemberPubkey: String? = null,
+    ): BeginResult {
         val cert = identity.deviceCertificate(System.currentTimeMillis() / 1000)
         val body = enrollBeginBody(
             identity.memberHex(), identity.deviceHex(), identity.displayName,
-            Hex.encode(cert.serialize()), inviteCode, inviteId,
+            Hex.encode(cert.serialize()), inviteId, role, fledglingSponsorMemberPubkey,
         )
         val (code, bytes) = openConnection(
             "POST", "/enroll/begin", "", null,
@@ -659,7 +717,12 @@ class NodeClient(
         joinerMemberHex, joinerDeviceHex, certHashHex, presenceNonceHex, presenceSignatureHex,
     )
 
-    /** Approve a pending identified by raw code or, when hash-identified, by code_hash. */
+    /**
+     * Approve a pending identified by raw code or, when hash-identified, by
+     * code_hash. The signed role/kind decide the version: a helper kind
+     * produces a v3 approval (never a v1/v2 the box rejects), anything
+     * else a v2 approval binding role + sponsor, as iOS signs it.
+     */
     fun enrollApprove(
         approver: Identity,
         pairingCode: String?,
@@ -669,17 +732,36 @@ class NodeClient(
         certHashHex: String,
         presenceNonceHex: String,
         presenceSignatureHex: String,
+        role: String? = null,
+        membershipKind: String? = null,
+        fledglingSponsorMemberPubkey: String? = null,
     ): String {
         val now = System.currentTimeMillis() / 1000
-        val digest = Digests.enrollApproveDigest(
-            Hex.decode(joinerMemberHex), Hex.decode(joinerDeviceHex),
-            Hex.decode(certHashHex), now,
-        )
+        val normalizedRole = EnrollApproval.normalizeRole(role)
+        val normalizedKind = EnrollApproval.normalizeKind(membershipKind)
+        EnrollApproval.validate(normalizedRole, normalizedKind, fledglingSponsorMemberPubkey)
+        val approvalVersion = EnrollApproval.approvalVersionFor(normalizedRole, normalizedKind)
+        val sponsorOrZero = EnrollApproval.sponsorOrZero(normalizedRole, fledglingSponsorMemberPubkey)
+        val digest = if (approvalVersion == 3) {
+            Digests.enrollApproveDigestV3(
+                Hex.decode(joinerMemberHex), Hex.decode(joinerDeviceHex),
+                Hex.decode(certHashHex), now,
+                EnrollApproval.roleByte(normalizedRole), sponsorOrZero,
+                EnrollApproval.kindByte(normalizedKind),
+            )
+        } else {
+            Digests.enrollApproveDigestV2(
+                Hex.decode(joinerMemberHex), Hex.decode(joinerDeviceHex),
+                Hex.decode(certHashHex), now,
+                EnrollApproval.roleByte(normalizedRole), sponsorOrZero,
+            )
+        }
         // Approval signature is by the approver DEVICE key.
         val signature = Crypto.ed25519Sign(digest, approver.deviceSecret)
         val body = enrollApproveBody(
             pairingCode, codeHash, now, Hex.encode(signature),
             approver.memberHex(), approver.deviceHex(), presenceNonceHex, presenceSignatureHex,
+            approvalVersion, normalizedRole, normalizedKind, fledglingSponsorMemberPubkey,
         )
         val (http, bytes) = openConnection(
             "POST", "/enroll/approve", "", null,

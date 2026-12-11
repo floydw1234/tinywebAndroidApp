@@ -100,6 +100,34 @@ object Digests {
         )
     }
 
+    /** SHA256("TWENROLLAPPROVE2\0" || member || device || certHash || timestamp u64le || roleByte || sponsorOrZero). Box identity.rs v2 / iOS Digests v2. */
+    fun enrollApproveDigestV2(
+        memberPubkey: ByteArray, devicePubkey: ByteArray, certHash: ByteArray, timestamp: Long,
+        roleByte: Byte, sponsorOrZero: ByteArray,
+    ): ByteArray {
+        require(memberPubkey.size == 32 && devicePubkey.size == 32 && certHash.size == 32)
+        require(sponsorOrZero.size == 32)
+        return Crypto.sha256(
+            "TWENROLLAPPROVE2\u0000".toByteArray(Charsets.UTF_8),
+            memberPubkey, devicePubkey, certHash, u64le(timestamp),
+            byteArrayOf(roleByte), sponsorOrZero,
+        )
+    }
+
+    /** SHA256("TWENROLLAPPROVE3\0" || member || device || certHash || timestamp u64le || roleByte || sponsorOrZero || kindByte). Box identity.rs v3; iOS has no v3. */
+    fun enrollApproveDigestV3(
+        memberPubkey: ByteArray, devicePubkey: ByteArray, certHash: ByteArray, timestamp: Long,
+        roleByte: Byte, sponsorOrZero: ByteArray, kindByte: Byte,
+    ): ByteArray {
+        require(memberPubkey.size == 32 && devicePubkey.size == 32 && certHash.size == 32)
+        require(sponsorOrZero.size == 32)
+        return Crypto.sha256(
+            "TWENROLLAPPROVE3\u0000".toByteArray(Charsets.UTF_8),
+            memberPubkey, devicePubkey, certHash, u64le(timestamp),
+            byteArrayOf(roleByte), sponsorOrZero, byteArrayOf(kindByte),
+        )
+    }
+
     /** SHA256("TWBACKUPREG\0" || member_pk || backup_pk || u64le(timestamp)). Signed with the MEMBER key. */
     fun backupRegistrationDigest(memberPubkey: ByteArray, backupPubkey: ByteArray, timestamp: Long): ByteArray {
         require(memberPubkey.size == 32 && backupPubkey.size == 32)
