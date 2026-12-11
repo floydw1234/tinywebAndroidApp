@@ -1343,6 +1343,76 @@ class NodeClient(
         return FamilyAdmin.parseHouseholdConfig(String(bytes, Charsets.UTF_8))
     }
 
+    // ---- Remote invites (link + 3 words) ----
+
+    /** GET /family/remote-add (signed). Any enrolled member reads the switch. */
+    fun remoteAdd(identity: Identity): RemoteAddState {
+        val (code, bytes) = openConnection("GET", "/family/remote-add", "", identity, null, null)
+        if (!(code == 200)) throw httpFailure("remote add", bytes, code)
+        return RemoteInvite.parseRemoteAdd(String(bytes, Charsets.UTF_8))
+    }
+
+    /** PUT /family/remote-add (signed) `{enabled}`; founder only on the box. */
+    fun setRemoteAdd(identity: Identity, enabled: Boolean): RemoteAddState {
+        val body = RemoteInvite.remoteAddPutBody(enabled)
+        val (code, bytes) = openConnection(
+            "PUT", "/family/remote-add", "", identity,
+            body.toByteArray(Charsets.UTF_8), "application/json",
+        )
+        if (!(code == 200)) throw httpFailure("remote add", bytes, code)
+        return RemoteInvite.parseRemoteAdd(String(bytes, Charsets.UTF_8))
+    }
+
+    /** POST /enroll/remote-invite (signed, founder only). Returns the stored invite the box confirms. */
+    fun issueRemoteInvite(identity: Identity, body: String): RemoteInviteRecord {
+        val (code, bytes) = openConnection(
+            "POST", "/enroll/remote-invite", "", identity,
+            body.toByteArray(Charsets.UTF_8), "application/json",
+        )
+        if (!(code == 200)) throw httpFailure("remote invite", bytes, code)
+        return RemoteInvite.parseRemoteInviteRecord(String(bytes, Charsets.UTF_8))
+            ?: throw IllegalStateException("The family box sent an incomplete reply. Try again.")
+    }
+
+    /** GET /enroll/remote-invite (signed, household admin). The outstanding invite, if any. */
+    fun remoteInviteStatus(identity: Identity): RemoteInviteStatus {
+        val (code, bytes) = openConnection("GET", "/enroll/remote-invite", "", identity, null, null)
+        if (!(code == 200)) throw httpFailure("remote invite status", bytes, code)
+        return RemoteInvite.parseRemoteInviteStatus(String(bytes, Charsets.UTF_8))
+    }
+
+    /** POST /enroll/remote-invite/cancel (signed, founder only) `{invite_id}`. */
+    fun cancelRemoteInvite(identity: Identity, inviteIdHex: String): RemoteInviteCancelResult {
+        val body = RemoteInvite.remoteInviteCancelBody(inviteIdHex)
+        val (code, bytes) = openConnection(
+            "POST", "/enroll/remote-invite/cancel", "", identity,
+            body.toByteArray(Charsets.UTF_8), "application/json",
+        )
+        if (!(code == 200)) throw httpFailure("remote invite cancel", bytes, code)
+        return RemoteInvite.parseRemoteInviteCancel(String(bytes, Charsets.UTF_8))
+    }
+
+    /**
+     * POST /enroll/remote-redeem (UNSIGNED: the word key is the
+     * authorization). The joiner's key is bound here, at redemption;
+     * on success this phone is enrolled automatically.
+     */
+    fun remoteRedeem(joiner: Identity, inviteIdHex: String, wordKeyHex: String): RemoteRedeemResult {
+        val cert = joiner.deviceCertificate(System.currentTimeMillis() / 1000)
+        val body = RemoteInvite.remoteRedeemBody(
+            inviteIdHex, wordKeyHex, joiner.memberHex(), joiner.deviceHex(),
+            joiner.displayName, Hex.encode(cert.serialize()),
+        )
+        val (code, bytes) = openConnection(
+            "POST", "/enroll/remote-redeem", "", null,
+            body.toByteArray(Charsets.UTF_8), "application/json",
+        )
+        if (!(code == 200)) throw httpFailure("remote redeem", bytes, code)
+        val text = String(bytes, Charsets.UTF_8)
+        tlsPinFromResponse(text)
+        return RemoteInvite.parseRemoteRedeemResult(text)
+    }
+
     // ---- Parent monitoring (brief A2, read-only GETs only) + visibility (A3) ----
 
     /** GET /monitoring/conversations?member=<hex> (signed). 403 means monitoring isn't on for this member. */
