@@ -290,6 +290,29 @@ object FamilyPermissions {
     /** Only the founder may change household monitoring (iOS `canChangeMonitoring`). */
     fun canChangeMonitoring(viewerRole: String?): Boolean = viewerRole == "founder"
 
+    /**
+     * Settled revoke rule: only the founder may revoke a device, and
+     * the founder is never a target (so there is no self-revoke for
+     * anyone, and no super-user or parent revoke). Only active
+     * devices are offered; an already-revoked device needs no action.
+     */
+    fun canRevokeDevice(viewerRole: String?, viewerMember: String?, target: NodeFamilyRole, device: NodeDevice): Boolean {
+        if (target.role == "founder") return false
+        return canRevokeDeviceMember(viewerRole, viewerMember, target.memberHex, viewerMember, device)
+    }
+
+    /** Member-hex form of [canRevokeDevice] for household device lists, where the founder is known by hex. */
+    fun canRevokeDeviceMember(
+        viewerRole: String?, viewerMember: String?,
+        targetMemberHex: String, founderMemberHex: String?, device: NodeDevice,
+    ): Boolean {
+        if (viewerRole != "founder") return false
+        if (viewerMember.isNullOrBlank()) return false
+        if (!founderMemberHex.isNullOrBlank() && targetMemberHex.equals(founderMemberHex, ignoreCase = true)) return false
+        if (targetMemberHex.equals(viewerMember, ignoreCase = true)) return false
+        return device.isActive
+    }
+
     fun setting(forMember: String, inSettings: List<FamilyVisibilitySetting>): FamilyVisibilitySetting? =
         inSettings.firstOrNull { it.member.equals(forMember, ignoreCase = true) }
 

@@ -89,6 +89,18 @@ object Digests {
     }
 
     /** SHA256("TWENROLLAPPROVE\0" || member || device || certHash || timestamp u64le) */
+    /** SHA256("TWDEVREVOKE" + NUL || member || device || u64le(timestamp) || SHA256(utf8(reason))). Signed with the founder DEVICE key. Byte-identical to identity.rs `device_revocation_digest`. */
+    fun deviceRevocationDigest(memberPubkey: ByteArray, devicePubkey: ByteArray, timestamp: Long, reason: String): ByteArray {
+        require(memberPubkey.size == 32 && devicePubkey.size == 32)
+        return Crypto.sha256(
+            "TWDEVREVOKE\u0000".toByteArray(Charsets.UTF_8),
+            memberPubkey,
+            devicePubkey,
+            u64le(timestamp),
+            Crypto.sha256(reason.toByteArray(Charsets.UTF_8)),
+        )
+    }
+
     fun enrollApproveDigest(memberPubkey: ByteArray, devicePubkey: ByteArray, certHash: ByteArray, timestamp: Long): ByteArray {
         require(memberPubkey.size == 32 && devicePubkey.size == 32 && certHash.size == 32)
         return Crypto.sha256(
