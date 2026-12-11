@@ -2190,18 +2190,51 @@ private fun SettingsScreen(vm: AppViewModel, s: UiState) {
         if (s.identity?.enrolled == true) LocationSection(vm, s)
         SetUpFamilyCard(vm)
         Text("Household sections (parent-only on the node)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+        if (vm.isFamilyAdminViewer()) {
+            var householdNameDraft by remember(s.householdName) { mutableStateOf(s.householdName ?: "") }
+            OutlinedTextField(householdNameDraft, { householdNameDraft = it }, label = { Text("Household name") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+            Button(onClick = { vm.setHouseholdName(householdNameDraft) }, modifier = Modifier.fillMaxWidth(), enabled = !s.isFamilyAdminBusy) { Text("Save household name") }
+        } else {
+            s.householdName?.takeIf { it.isNotBlank() }?.let { Text("Household: $it", style = MaterialTheme.typography.bodyMedium) }
+        }
+        s.datasetKind?.let { Text("Kind: $it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         val current = s.enabledApps ?: allApps
         allApps.forEach { app ->
             Row(Modifier.fillMaxWidth()) {
-                Checkbox(checked = app in current, onCheckedChange = { on ->
+                Checkbox(checked = app in current, enabled = vm.isFamilyAdminViewer(), onCheckedChange = { on ->
                     vm.setEnabledApps(if (on) (current + app).distinct() else current - app)
                 })
                 Text(app)
             }
         }
+        if (!vm.isFamilyAdminViewer()) {
+            Text("Only a household admin may change these.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
         s.identity?.let { Text("You: ${it.displayName} · ${it.memberHex().take(12)}…", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         if (s.identity?.enrolled == true) BackupKeyCard(vm, s)
         PeoplePermissionsSection(vm, s)
+        if (s.identity?.enrolled == true) {
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Your devices", fontWeight = FontWeight.SemiBold)
+                    val myDevices = s.householdDevices.firstOrNull { it.memberHex.equals(s.identity?.memberHex() ?: "", ignoreCase = true) }?.devices ?: emptyList()
+                    if (myDevices.isEmpty()) {
+                        Text("No devices found.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    myDevices.forEach { device ->
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(device.label.ifBlank { device.devicePubkey.take(12) })
+                                if (device.devicePubkey.equals(s.identity?.deviceHex() ?: "", ignoreCase = true)) {
+                                    Text("This phone", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                            Text(device.status, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+            }
+        }
         IconPillButton(Icons.Filled.DeleteForever, "Reset all families on this phone", onClick = { vm.resetAll() }, modifier = Modifier.fillMaxWidth())
     }
 }
@@ -2217,18 +2250,33 @@ private fun PeoplePermissionsSection(vm: AppViewModel, s: UiState) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("People & permissions", fontWeight = FontWeight.SemiBold)
             s.familyVisibilityError?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+            s.familyPermissionsError?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
             if (vm.isFamilyAdminViewer()) {
                 if (s.familyRoles.isEmpty()) {
                     Text("No one is in this household yet.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 s.familyRoles.forEach { entry ->
+                    val manageable = vm.canManagePerson(entry)
                     Row(
-                        Modifier.fillMaxWidth().clickable { vm.openPerson(entry.memberHex) },
+                        Modifier.fillMaxWidth().then(if (manageable) Modifier.clickable { vm.openPerson(entry.memberHex) } else Modifier),
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Column(Modifier.weight(1f)) {
                             Text(vm.memberDisplayName(entry.memberHex), fontWeight = FontWeight.SemiBold)
                             Text(familyRoleDisplayName(entry.role), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            if (entry.isHelper) {
+                                Text("Helper", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            if (entry.remoteAdded) {
+                                Text("Added remotely", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            entry.sponsorHex?.let {
+                                Text("Sponsor: ${vm.memberDisplayName(it)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            val deviceCount = s.householdDevices.firstOrNull { it.memberHex.equals(entry.memberHex, ignoreCase = true) }?.devices?.size ?: 0
+                            if (deviceCount > 0) {
+                                Text(if (deviceCount == 1) "1 device" else "$deviceCount devices", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
                         }
                         if (entry.role == "user") {
                             val count = monitoringBadgeCount(s.monitoringFlagCounts, entry.memberHex)
@@ -2237,7 +2285,9 @@ private fun PeoplePermissionsSection(vm: AppViewModel, s: UiState) {
                                     modifier = Modifier.background(Color.Red.copy(alpha = 0.85f), RoundedCornerShape(50)).padding(horizontal = 6.dp, vertical = 2.dp))
                             }
                         }
-                        Icon(Icons.Filled.ChevronRight, contentDescription = "Open ${vm.memberDisplayName(entry.memberHex)}")
+                        if (manageable) {
+                            Icon(Icons.Filled.ChevronRight, contentDescription = "Open ${vm.memberDisplayName(entry.memberHex)}")
+                        }
                     }
                 }
             } else if (vm.myFamilyRole() == "user") {
@@ -2251,13 +2301,28 @@ private fun PeoplePermissionsSection(vm: AppViewModel, s: UiState) {
             } else {
                 Text("Your role will appear here once the box answers.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
+            s.familyMonitoring?.let { monitoring ->
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Household monitoring: ${if (monitoring.enabled) "On" else "Off"}", Modifier.weight(1f))
+                    Switch(
+                        checked = monitoring.enabled,
+                        onCheckedChange = { vm.setFamilyMonitoring(it) },
+                        enabled = vm.isFamilyFounder() && !s.isChangingFamilyMonitoring,
+                    )
+                }
+                if (!vm.isFamilyFounder()) {
+                    Text("Only the founder can change this.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
         }
     }
 }
 
-/** One member's person page: A3 Monitored controls (admin + kid only) and the Messages entry. */
+/** One member's person page: role picker, A3 Monitored controls, devices and removal. */
 @Composable
 private fun PersonScreen(vm: AppViewModel, s: UiState) {
+    var showRemoveConfirmation by remember { mutableStateOf(false) }
+    var pendingFledgling by remember { mutableStateOf(false) }
     val target = s.familyRoles.firstOrNull { it.memberHex.equals(s.monitoringPersonHex, ignoreCase = true) }
     Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         BackTitleRow(vm.memberDisplayName(s.monitoringPersonHex)) { vm.goSettings() }
@@ -2267,8 +2332,89 @@ private fun PersonScreen(vm: AppViewModel, s: UiState) {
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(vm.memberDisplayName(target.memberHex), fontWeight = FontWeight.SemiBold)
-                    Text(familyRoleDisplayName(target.role), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("Currently: ${familyRoleDisplayName(target.role)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (target.isHelper) {
+                        Text("Helper", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                     s.familyVisibilityError?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+                    s.familyPermissionsError?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+                    if (vm.canManagePerson(target)) {
+                        val assignable = vm.assignableRoles()
+                        if (assignable.isNotEmpty()) {
+                            Text("Role", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            assignable.forEach { role ->
+                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                    RadioButton(
+                                        selected = target.role == role && !pendingFledgling,
+                                        onClick = {
+                                            if (role == "fledgling") {
+                                                pendingFledgling = true
+                                            } else {
+                                                pendingFledgling = false
+                                                vm.setFamilyRole(target.memberHex, role)
+                                            }
+                                        },
+                                        enabled = !s.isFamilyAdminBusy,
+                                    )
+                                    Text(familyRoleDisplayName(role))
+                                }
+                            }
+                            if (pendingFledgling || target.role == "fledgling") {
+                                Text("Sponsor", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                s.familyRoles.filter { !it.memberHex.equals(target.memberHex, ignoreCase = true) }.forEach { sponsor ->
+                                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                        RadioButton(
+                                            selected = target.sponsorHex?.equals(sponsor.memberHex, ignoreCase = true) == true,
+                                            onClick = {
+                                                pendingFledgling = false
+                                                vm.setFamilyRole(target.memberHex, "fledgling", sponsor.memberHex)
+                                            },
+                                            enabled = !s.isFamilyAdminBusy,
+                                        )
+                                        Text(vm.memberDisplayName(sponsor.memberHex))
+                                    }
+                                }
+                                if (target.role != "fledgling") {
+                                    Text("Pick a sponsor to make ${vm.memberDisplayName(target.memberHex)} a Fledgling.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                        }
+                    }
+                    val memberDevices = s.householdDevices.firstOrNull { it.memberHex.equals(target.memberHex, ignoreCase = true) }?.devices ?: emptyList()
+                    Text("Devices", fontWeight = FontWeight.SemiBold)
+                    if (memberDevices.isEmpty()) {
+                        Text("No devices found.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    memberDevices.forEach { device ->
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(device.label.ifBlank { device.devicePubkey.take(12) })
+                                if (device.devicePubkey.equals(s.identity?.deviceHex() ?: "", ignoreCase = true)) {
+                                    Text("This phone", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                            Text(device.status, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                    if (vm.canRemovePerson(target)) {
+                        Button(
+                            onClick = { showRemoveConfirmation = true },
+                            modifier = Modifier.fillMaxWidth(),
+                            enabled = !s.isFamilyAdminBusy,
+                            colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                        ) { Text("Remove from household") }
+                    }
+                    if (showRemoveConfirmation) {
+                        androidx.compose.material3.AlertDialog(
+                            onDismissRequest = { showRemoveConfirmation = false },
+                            title = { Text("Remove ${vm.memberDisplayName(target.memberHex)} from the household?") },
+                            text = { Text("They will no longer be part of this household.") },
+                            confirmButton = {
+                                TextButton(onClick = { showRemoveConfirmation = false; vm.removeFamilyMember(target.memberHex) }) { Text("Remove from household") }
+                            },
+                            dismissButton = { TextButton(onClick = { showRemoveConfirmation = false }) { Text("Cancel") } },
+                        )
+                    }
                     if (FamilyPermissions.showsMonitoringControls(target.role) && vm.canChangeVisibilityFor(target)) {
                         val state = vm.visibilityPresentationFor(target.memberHex)
                         Text("Monitoring", fontWeight = FontWeight.SemiBold)

@@ -68,9 +68,23 @@ data class NodeChore(
 }
 
 /** One member and their role, from `GET /family/roles` (`members` rows). */
-data class NodeFamilyRole(val memberHex: String, val role: String) {
+data class NodeFamilyRole(
+    val memberHex: String,
+    val role: String,
+    /** `membership_kind` on the box: `resident` or `helper`. */
+    val membershipKind: String = "resident",
+    /** `fledgling_sponsor_member_pubkey`; only fledgling rows carry it (null otherwise). */
+    val sponsorHex: String? = null,
+    /** `remote_added`: the member joined through a remote invite. */
+    val remoteAdded: Boolean = false,
+    /** `remote_cleared_at`: when a remote-added mark was cleared; null while it stands. */
+    val remoteClearedAt: Long? = null,
+) {
     /** Parents are founders and super users — the box's `is_household_parent` rule. */
     val isParent: Boolean get() = role == "founder" || role == "super_user"
+
+    /** Helpers hold admin standing without a founder/super_user role (box `member_is_helper`). */
+    val isHelper: Boolean get() = membershipKind == "helper"
 }
 
 object Chores {
