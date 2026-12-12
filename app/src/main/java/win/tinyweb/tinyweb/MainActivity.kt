@@ -2289,6 +2289,7 @@ private fun PeoplePermissionsSection(vm: AppViewModel, s: UiState) {
 @Composable
 private fun PersonScreen(vm: AppViewModel, s: UiState) {
     var showRemoveConfirmation by remember { mutableStateOf(false) }
+    var pendingRevokeDevice by remember { mutableStateOf<win.tinyweb.wire.NodeDevice?>(null) }
     var pendingFledgling by remember { mutableStateOf(false) }
     val target = s.familyRoles.firstOrNull { it.memberHex.equals(s.monitoringPersonHex, ignoreCase = true) }
     Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -2361,7 +2362,24 @@ private fun PersonScreen(vm: AppViewModel, s: UiState) {
                                 }
                             }
                             Text(device.status, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            if (vm.canRevokeDeviceFor(target, device)) {
+                                TextButton(onClick = { pendingRevokeDevice = device }, enabled = !s.isFamilyAdminBusy) { Text("Revoke device") }
+                            }
                         }
+                    }
+                    pendingRevokeDevice?.let { device ->
+                        androidx.compose.material3.AlertDialog(
+                            onDismissRequest = { pendingRevokeDevice = null },
+                            title = { Text("Revoke this device?") },
+                            text = { Text("${device.label.ifBlank { device.devicePubkey.take(12) }} will no longer be trusted for ${vm.memberDisplayName(target.memberHex)}. Only the founder can revoke a device.") },
+                            confirmButton = {
+                                TextButton(onClick = { pendingRevokeDevice = null; vm.revokeDevice(target.memberHex, device) }) { Text("Revoke device") }
+                            },
+                            dismissButton = { TextButton(onClick = { pendingRevokeDevice = null }) { Text("Cancel") } },
+                        )
+                    }
+                    if (!vm.isFamilyFounder() && target.role != "founder") {
+                        Text("Only the founder can revoke a device.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     if (vm.canRemovePerson(target)) {
                         Button(

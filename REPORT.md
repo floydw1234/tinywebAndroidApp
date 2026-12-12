@@ -1,55 +1,101 @@
-# Report: Call while in lobby — auto-leave (Android)
+# Report: Revoke alignment — Android slice (+ server verification)
 
-Brief: [BRIEF-call-lobby-android.md](briefs/BRIEF-call-lobby-android.md)
-Decision (William, Dec 10, 2026): when a call starts while you are in the voice lobby, you leave the lobby automatically. No prompt.
-Branch: `wt-calllobby`. Not merged. APK not installed.
+Brief: [BRIEF-revoke-alignment-android.md](briefs/BRIEF-revoke-alignment-android.md)
+Settled rule (William, Dec 2, 2026): the founder is the ONLY revoker of member devices. No self-revocation, no parent/super-user revocation. The founder is never a valid target, including by themself.
 
-## What shipped
+## Server verdict (Step 1, read-only)
 
-| File | Change |
-|---|---|
-| [AppViewModel.kt](app/src/main/java/win/tinyweb/tinyweb/AppViewModel.kt) | New `leaveLobbyForCall` helper, called from `startCall` (outgoing) and `acceptCall` (incoming) before any call engine is created |
-| [LobbySession.kt](app/src/main/java/win/tinyweb/tinyweb/LobbySession.kt) | `leave()` now sends the 177 leave before mesh teardown, and teardown runs even when that send fails |
-| [CallLobbyAutoLeaveTest.kt](app/src/test/java/win/tinyweb/tinyweb/CallLobbyAutoLeaveTest.kt) | 5 new tests pinning the wiring, the ordering, and the failure rule |
+The server in `~/TinyWebC` on branch `rust-port` ALREADY enforces the settled rule. No server fix was needed, so no `~/wt-revokealign-server` worktree was created and `~/TinyWebC` was not modified.
 
-No wire-format change was needed, so nothing in `wire/` changed. The 177 leave, the 178 mesh, and the 168 call invite and accept keep the exact shapes already verified against `~/TinyWebC/rust/src/lobby.rs` and `~/TinyWebC/rust/src/calls.rs` (content types 177, 178, and 168, as in `api.rs`).
+What the parser and handler do, exactly:
 
-## How it works
+- Routing: `POST /devices/revoke` maps to `Route::RevokeDevice` in [api.rs](</home/william/TinyWebC/rust/src/api.rs:930>), and the dispatcher calls `handle_revoke_device` for `POST` only (405 otherwise) in [api.rs](</home/william/TinyWebC/rust/src/api.rs:2287>). The path is also in the body-signed `POST, OPTIONS` allowlist in [api.rs](</home/william/TinyWebC/rust/src/api.rs:1057>).
+- Handler: `handle_revoke_device` in [api.rs](</home/william/TinyWebC/rust/src/api.rs:5513>) parses the JSON body, then checks in this order:
+  1. Body must be valid JSON (400 `Invalid JSON body`), with hex 32-byte `member_pubkey` (400 `Missing or invalid member_pubkey`) and `device_pubkey` (400 `Missing or invalid device_pubkey`). `reason` is optional and defaults to `""`.
+  2. Founder-as-target check first, before any authorization or device-existence check: if the target member's stored role is `founder`, it returns 403 `Founder cannot be revoked`.
+  3. Founder authorization is the only authorization. Missing `founder_member_pubkey` or `founder_device_pubkey` returns 403 `Founder authorization required`. Missing `timestamp` returns 403 `Missing timestamp`. A missing or non-64-byte hex `signature` returns 403 `Missing or invalid signature`.
+  4. The signer must be the household founder: `member_role_get(founder_member_pubkey)` must be `Founder`, else 403 `Not the household founder`. A parent or super user therefore gets 403, and a `parent_links` row grants nothing.
+  5. The founder device must be trusted (`device_is_trusted`), else 403 `Founder device not trusted`. The timestamp must be inside the request window, else 403 `Authorization timestamp out of window`.
+  6. The Ed25519 signature must verify over `device_revocation_digest(member, device, timestamp, reason)` with the founder device key, else 403 `Invalid founder device signature`. The digest is `SHA256("TWDEVREVOKE\0" || member || device || u64le(timestamp) || SHA256(utf8(reason)))` in [identity.rs](</home/william/TinyWebC/rust/src/identity.rs:142>).
+  7. Only then does it check that the device exists (404 `Device not found`, 500 `Store error`) and call `device_revoke`. Success is 200 with `revoked` the first time and `already_revoked` after that.
+- There is no self-revocation path on the server. A request signed only with a member TWREQUEST key and no founder authorization is refused 403, including a member revoking their own device.
+- The household device list already helps clients gate this action. `GET /household/devices` returns `founder_member_pubkey` as a top-level field in [api.rs](</home/william/TinyWebC/rust/src/api.rs:5418>).
+- Server test coverage already exists. The test `devices_revoke_founder_only_for_other_members_devices` in [api.rs](</home/william/TinyWebC/rust/src/api.rs:17024>) covers a stranger, a super user who is a recorded parent, a signer with only a parent link, a wrong signature, a stale timestamp, the founder as target, self-revocation, a founder revoking a child and a super user, and an unknown device. I did not run the Rust tests, because Step 1 was read-only for `~/TinyWebC`.
 
-`startCall` resolves the peer phone first, then calls `leaveLobbyForCall("outgoing")`, and only then fetches relay servers and starts the call engine. Because the engine is what sends the 168 invite, the 177 leave is always submitted before the invite.
+### Exact revoke route and fields (copied from api.rs)
 
-`acceptCall` calls `leaveLobbyForCall("incoming")` at the top of its work, before the answer engine starts. Because that engine is what sends the 168 accept, the 177 leave is always submitted before the accept.
+Route:
 
-`leaveLobbyForCall` does nothing when you are not in the lobby. When you are, it runs the normal `LobbySession.leave()`, which cancels the heartbeat, submits the 177 `leave` record for room `game-room`, and closes every lobby mesh peer engine (the local half of the 178 mesh; the lobby has no 178 leave signal, so closing the peers is the teardown). It then clears `inLobby`, mute, and the audio route in the UI state. There is no prompt and no confirmation anywhere on this path.
+```text
+POST /devices/revoke
+```
 
-## Contract rows checked
+Request body (`handle_revoke_device`):
 
-| Row | Check | Result |
-|---|---|---|
-| Outgoing call while lobby-joined leaves first | `leaveLobbyForCall("outgoing")` sits before `newCallEngine` and `engine.start` in `startCall` | Unit-proven (`outgoingCallLeavesLobbyBeforeCallEngineStarts`) |
-| Accepting a call while lobby-joined leaves first | `leaveLobbyForCall("incoming")` sits before `newCallEngine` and `engine.start` in `acceptCall` | Unit-proven (`acceptingCallLeavesLobbyBeforeAnswerEngineStarts`) |
-| Clean leave: 177 sent, mesh torn down | `LobbySession.leave()` builds `Lobby.ACTION_LEAVE` (177) before `tearDownPeers()` (178 mesh engines) | Unit-proven (`lobbyLeaveSends177BeforeMeshTeardownAndTeardownSurvivesFailure`); 177 bytes unchanged from [LobbyTest.kt](wire/src/test/kotlin/win/tinyweb/wire/LobbyTest.kt) |
-| No prompt | The helper has no dialog and sets no `callError` | Unit-proven (`autoLeaveIsNoPromptAndNeverBlocksTheCall`) |
-| A failed leave never blocks the call | `LobbySession.leave()` logs `leave record failed` and still tears down; the helper logs `proceeding with call`, clears lobby state in `finally`, and both call paths then continue | Unit-proven (same two tests above) |
-| Not in the lobby: call path unchanged | The helper returns at once when `inLobby` is false | Unit-proven (`autoLeaveIsNoPromptAndNeverBlocksTheCall`) |
-| Declining keeps you in the lobby | `declineCall` has no auto-leave call | Unit-proven (`decliningOrMissingACallDoesNotLeaveTheLobby`) |
-| A start that finds no peer phone keeps you in the lobby | The no-device return in `startCall` sits before the auto-leave | Unit-proven (`decliningOrMissingACallDoesNotLeaveTheLobby`) |
-| Call proceeds exactly as today after the leave | No change to `startOutgoing`, `acceptIncoming`, fingerprints, relay fetch, or engine start beyond the inserted leave | Source-checked; full suites green below |
+| Field | Type | Required | Meaning |
+|---|---|---|---|
+| `member_pubkey` | hex, 32 bytes | yes | Target member |
+| `device_pubkey` | hex, 32 bytes | yes | Target device |
+| `reason` | string | no, defaults to `""` | Covered by the signature digest |
+| `founder_member_pubkey` | hex, 32 bytes | yes | Founder member who is revoking |
+| `founder_device_pubkey` | hex, 32 bytes | yes | Founder device key that signs |
+| `timestamp` | unsigned integer, seconds | yes | Must be inside the server time window |
+| `signature` | hex, 64 bytes | yes | Ed25519 by the founder device key over the TWDEVREVOKE digest |
 
-Scope note: this covers the 1:1 call paths named in the brief (`startCall` and `acceptCall`, which every call button and the incoming-call screen route through). Group calls, decline, end, and ICE restart paths are unchanged, and joining the lobby while in a call is still refused as before.
+Success reply (200):
 
-## Suites
+```json
+{"status":"revoked","member_pubkey":"<hex>","device_pubkey":"<hex>"}
+```
 
-Fresh run in this worktree with `ANDROID_HOME=/home/william/sdk/android`:
+A second revoke of the same device returns 200 with `"status":"already_revoked"`. Refusals return `{"error":"<message>"}` with 400, 403, 404 or 500 as listed above.
 
-`./gradlew clean :app:testDebugUnitTest :wire:test :app:assembleDebug` — BUILD SUCCESSFUL.
+## Android changes (Step 2, this worktree)
 
-- App unit tests: 221 run, 0 failures, 0 errors, 0 skipped (includes the 5 new tests).
-- Wire tests: 426 run, 0 failures, 0 errors, 9 skipped (pre-existing skips).
-- Debug APK built at `app/build/outputs/apk/debug/app-debug.apk` (89 MB). Not installed.
+Before this change, Android had no revoke action at all. The device lists were read-only, and there was no self-revoke, parent revoke or founder revoke in the app. This change adds only the founder path and adds no self-revoke path.
 
-The build used the gitignored `local.properties` and `app/google-services.json` copied from `~/tinyweb-android`. Both stay gitignored and are not in the commit.
+Wire:
+
+- [Digests.kt](/home/william/wt-revokealign/wire/src/main/kotlin/win/tinyweb/wire/Digests.kt:93) adds `deviceRevocationDigest`, byte-identical to the Rust `device_revocation_digest`.
+- [FamilyAdmin.kt](/home/william/wt-revokealign/wire/src/main/kotlin/win/tinyweb/wire/FamilyAdmin.kt:65) adds `RevokeDeviceResult`, and `revokeDeviceBody` plus `parseRevokeDeviceResult` in [FamilyAdmin.kt](/home/william/wt-revokealign/wire/src/main/kotlin/win/tinyweb/wire/FamilyAdmin.kt:187). The body is field-for-field with the server route above.
+- [NodeClient.kt](/home/william/wt-revokealign/wire/src/main/kotlin/win/tinyweb/wire/NodeClient.kt:1334) adds `revokeDevice`. It signs the digest with the founder device key (`identity.deviceSecret`) and sends the request body-signed, with no TWREQUEST identity, the same pattern as `/enroll/approve`. A non-200 reply throws `NodeHttpException`, so a refusal is never silently dropped.
+- [Monitoring.kt](/home/william/wt-revokealign/wire/src/main/kotlin/win/tinyweb/wire/Monitoring.kt:299) adds `FamilyPermissions.canRevokeDevice` and `canRevokeDeviceMember`. They return true only when the viewer role is `founder`, the target is not the founder, the target is not the viewer, and the device is still `active`. A super user, a parent, a plain member and the device's own member all return false.
+
+App:
+
+- [AppViewModel.kt](/home/william/wt-revokealign/app/src/main/java/win/tinyweb/tinyweb/AppViewModel.kt:4062) adds `canRevokeDeviceFor`, which also refuses when the target hex equals the household founder hex from `GET /household/devices`, even if a role row is stale.
+- [AppViewModel.kt](/home/william/wt-revokealign/app/src/main/java/win/tinyweb/tinyweb/AppViewModel.kt:4441) adds `revokeDevice`. It refuses the founder target with "The founder's devices cannot be revoked." and refuses a non-founder viewer with "Only the founder can revoke a device." A server refusal is shown through `revokeRefusalMessage`, which maps `Founder cannot be revoked` and `Not the household founder` to those same plain messages and otherwise shows the server's own `error` text. On success it reloads people and devices, so the screen shows the box's state.
+- [MainActivity.kt](/home/william/wt-revokealign/app/src/main/java/win/tinyweb/tinyweb/MainActivity.kt:2398) shows a "Revoke device" button on a person's device row only when `canRevokeDeviceFor` is true, with a confirmation dialog before the call. A non-founder sees "Only the founder can revoke a device." and no button. The founder's own page cannot be opened from the People list, and the "Your devices" card in Settings stays read-only, so no self-revoke button exists for anyone.
+
+Tests:
+
+- [FamilyAdminTest.kt](/home/william/wt-revokealign/wire/src/test/kotlin/win/tinyweb/wire/FamilyAdminTest.kt:216) covers the digest against an independent recomputation, founder-device signature verification, the exact request body, both success replies, and the full gating matrix.
+- [RevokeAlignmentUiTest.kt](/home/william/wt-revokealign/app/src/test/java/win/tinyweb/tinyweb/RevokeAlignmentUiTest.kt:1) covers the wire route, the ViewModel gating and refusal surfacing, and the absence of a self-revoke entry point.
+- [FamilyAdminLiveScratchTest.kt](/home/william/wt-revokealign/wire/src/test/kotlin/win/tinyweb/wire/FamilyAdminLiveScratchTest.kt:89) now also covers, against a scratch node only, self-revocation refused 403, the founder as target refused 403, a founder revoke, `already_revoked`, and the device showing `revoked` in the household list. It stays skipped unless `TW_LIVE_BASE_URL` is set.
+
+## Proof
+
+Fresh run in this worktree:
+
+```text
+ANDROID_HOME=/home/william/sdk/android ./gradlew clean :wire:test :app:testDebugUnitTest :app:assembleDebug
+BUILD SUCCESSFUL
+wire: 431 tests, 9 skipped, 0 failures, 0 errors
+app:  219 tests, 0 skipped, 0 failures, 0 errors
+APK:  app/build/outputs/apk/debug/app-debug.apk (89M)
+```
+
+The first focused run failed before the fix, because the new tests referenced the revoke digest, body and gating that did not exist yet. After the fix, the focused and full runs pass.
+
+The worktree needed the gitignored `local.properties` and `app/google-services.json` files copied from `~/tinyweb-android`. Both stay gitignored and are not part of the commit.
 
 ## What is NOT live-proven
 
-No live proof was done. Still owed on real devices: join the game-room lobby on the Pixel, then (a) start a 1:1 call and (b) accept an incoming 1:1 call, and confirm the lobby occupant line drops you, the other lobby members stop hearing you, the 177 leave lands on the box before the 168 invite or accept, and the call connects normally. The failed-leave path (for example with the box unreachable) is also not live-proven: the unit tests pin that the call proceeds and the failure is logged, but nobody has watched it happen on a phone. iOS and bench slices are separate jobs, per the brief.
+- No live node proof. The scratch-node live test was skipped because `TW_LIVE_BASE_URL` is not set, and no scratch node was started for this job.
+- No emulator or real-device proof, and the APK was not installed, as the brief requires.
+- The Rust server tests were not run, because Step 1 for `~/TinyWebC` was read-only. The verdict rests on reading the handler, the digest and the existing server test.
+- iOS was not touched. Its old self-revoke and parent-revoke code remains a separate Mac job.
+
+## Delivery
+
+Changes are committed on branch `wt-revokealign` in this worktree only. No merge and no install were done.

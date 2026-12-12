@@ -213,6 +213,84 @@ class FamilyAdminTest {
         assertFalse(FamilyPermissions.canRemove("user", kid, fledglingRow))
     }
 
+    // -- POST /devices/revoke (settled rule: founder only, founder never a target) --
+
+    @Test
+    fun revokeDigestMatchesRustFormula() {
+        val member = Hex.decode(kid)
+        val device = Hex.decode("22".repeat(32))
+        val ts = 1764800000L
+        // Independent recomputation from identity.rs device_revocation_digest.
+        val expected = Crypto.sha256(
+            "TWDEVREVOKE\u0000".toByteArray(Charsets.UTF_8),
+            member, device,
+            Digests.u64leBytes(ts),
+            Crypto.sha256("lost".toByteArray(Charsets.UTF_8)),
+        )
+        assertTrue(expected.contentEquals(Digests.deviceRevocationDigest(member, device, ts, "lost")))
+        // A different reason or timestamp must give a different digest.
+        assertFalse(expected.contentEquals(Digests.deviceRevocationDigest(member, device, ts, "")))
+        assertFalse(expected.contentEquals(Digests.deviceRevocationDigest(member, device, ts + 1, "lost")))
+    }
+
+    @Test
+    fun revokeSignatureVerifiesWithFounderDeviceKey() {
+        val founderIdentity = Identity.generate("Founder")
+        val digest = Digests.deviceRevocationDigest(Hex.decode(kid), Hex.decode("22".repeat(32)), 1764800000L, "")
+        val signature = Crypto.ed25519Sign(digest, founderIdentity.deviceSecret)
+        assertTrue(Crypto.ed25519Verify(signature, digest, founderIdentity.devicePubkey))
+        assertFalse(Crypto.ed25519Verify(signature, digest, founderIdentity.memberPubkey))
+    }
+
+    @Test
+    fun revokeBodyIsFieldForField() {
+        assertEquals(
+            """{"member_pubkey":"$kid","device_pubkey":"${"22".repeat(32)}","reason":"","founder_member_pubkey":"$founder","founder_device_pubkey":"${"11".repeat(32)}","timestamp":1764800000,"signature":"${"ab".repeat(64)}"}""",
+            FamilyAdmin.revokeDeviceBody(kid.uppercase(), "22".repeat(32), founder, "11".repeat(32), 1764800000L, "ab".repeat(64), ""),
+        )
+        // Reason is escaped, never raw JSON injection.
+        assertTrue(FamilyAdmin.revokeDeviceBody(kid, "22".repeat(32), founder, "11".repeat(32), 1L, "ab".repeat(64), "a\"b").contains("\"reason\":\"a\\\"b\""))
+    }
+
+    @Test
+    fun revokeReplyParses() {
+        val revoked = FamilyAdmin.parseRevokeDeviceResult(
+            """{"status":"revoked","member_pubkey":"$kid","device_pubkey":"${"22".repeat(32)}"}""",
+        )
+        assertEquals("revoked", revoked.status)
+        assertFalse(revoked.isAlreadyRevoked)
+        assertEquals(kid, revoked.memberHex)
+        val again = FamilyAdmin.parseRevokeDeviceResult(
+            """{"status":"already_revoked","member_pubkey":"$kid","device_pubkey":"${"22".repeat(32)}"}""",
+        )
+        assertTrue(again.isAlreadyRevoked)
+    }
+
+    @Test
+    fun canRevokeDeviceIsFounderOnlyAndNeverFounderTarget() {
+        val active = NodeDevice("22".repeat(32), "android", "active")
+        val revoked = NodeDevice("22".repeat(32), "android", "revoked")
+        val kidRow = NodeFamilyRole(kid, "user")
+        val superRow = NodeFamilyRole(superUser, "super_user")
+        val founderRow = NodeFamilyRole(founder, "founder")
+        // Founder may revoke a kid's or a super user's active device.
+        assertTrue(FamilyPermissions.canRevokeDevice("founder", founder, kidRow, active))
+        assertTrue(FamilyPermissions.canRevokeDevice("founder", founder, superRow, active))
+        // Nobody else may revoke, including a super user and the device's own member (no self-revoke).
+        assertFalse(FamilyPermissions.canRevokeDevice("super_user", superUser, kidRow, active))
+        assertFalse(FamilyPermissions.canRevokeDevice("user", kid, kidRow, active))
+        assertFalse(FamilyPermissions.canRevokeDevice(null, null, kidRow, active))
+        // The founder is never a target, including by themself.
+        assertFalse(FamilyPermissions.canRevokeDevice("founder", founder, founderRow, active))
+        // Already-revoked devices are not offered again.
+        assertFalse(FamilyPermissions.canRevokeDevice("founder", founder, kidRow, revoked))
+        // Member-hex form (household list, where the target row's role may be the founder hex).
+        assertTrue(FamilyPermissions.canRevokeDeviceMember("founder", founder, kid, founder, active))
+        assertFalse(FamilyPermissions.canRevokeDeviceMember("founder", founder, founder, founder, active))
+        assertFalse(FamilyPermissions.canRevokeDeviceMember("super_user", superUser, kid, founder, active))
+        assertFalse(FamilyPermissions.canRevokeDeviceMember("founder", founder, kid, founder, revoked))
+    }
+
     @Test
     fun monitoringSwitchIsFounderOnly() {
         assertTrue(FamilyPermissions.canChangeMonitoring("founder"))

@@ -12,8 +12,10 @@ package win.tinyweb.wire
  * Field names are the box's exact names (api.rs handlers
  * `handle_family_roles_get/set`, `handle_family_monitoring_get/put`,
  * `handle_family_remove`, `handle_household_devices`,
- * `handle_list_devices`, `handle_household_config_get/set`);
- * no fallback keys are accepted. Device REVOKE is out of scope.
+ * `handle_list_devices`, `handle_household_config_get/set`,
+ * `handle_revoke_device`);
+ * no fallback keys are accepted. Device revoke follows the settled
+ * rule: the founder is the only revoker and is never a valid target.
  */
 
 /** Household monitoring switch, from `GET /family/monitoring`: `{enabled, set_by, updated_at}`. */
@@ -58,6 +60,16 @@ data class HouseholdDevices(
     val founderMemberPubkey: String? = null,
     val members: List<HouseholdMemberDevices> = emptyList(),
 )
+
+/** Reply of `POST /devices/revoke`: `{status, member_pubkey, device_pubkey}`. */
+data class RevokeDeviceResult(
+    val status: String,
+    val memberHex: String,
+    val deviceHex: String,
+) {
+    val isAlreadyRevoked: Boolean get() = status == "already_revoked"
+    val isRevoked: Boolean get() = status == "revoked" || isAlreadyRevoked
+}
 
 /** Household config from `GET /household/config`: `{enabled_apps, household_name, dataset_kind}`. */
 data class HouseholdConfig(
@@ -162,6 +174,37 @@ object FamilyAdmin {
                 devices = NodeClient.extractJsonObjects(obj, "devices").mapNotNull { parseDevice(it) },
             )
         },
+    )
+
+    /**
+     * Body for `POST /devices/revoke`, field-for-field with
+     * `handle_revoke_device`: the target `member_pubkey`/`device_pubkey`,
+     * `reason`, and the founder authorization `founder_member_pubkey`,
+     * `founder_device_pubkey`, `timestamp`, `signature` (hex). The
+     * signature is over [Digests.deviceRevocationDigest] for the same
+     * member, device, timestamp and reason, by the founder device key.
+     */
+    fun revokeDeviceBody(
+        memberHex: String, deviceHex: String,
+        founderMemberHex: String, founderDeviceHex: String,
+        timestamp: Long, signatureHex: String, reason: String = "",
+    ): String = buildString {
+        append("{")
+        append("\"member_pubkey\":\"${memberHex.trim().lowercase()}\"")
+        append(",\"device_pubkey\":\"${deviceHex.trim().lowercase()}\"")
+        append(",\"reason\":\"${NodeClient.jsonEscapeValue(reason)}\"")
+        append(",\"founder_member_pubkey\":\"${founderMemberHex.trim().lowercase()}\"")
+        append(",\"founder_device_pubkey\":\"${founderDeviceHex.trim().lowercase()}\"")
+        append(",\"timestamp\":$timestamp")
+        append(",\"signature\":\"${signatureHex.trim().lowercase()}\"")
+        append("}")
+    }
+
+    /** `POST /devices/revoke` reply. */
+    fun parseRevokeDeviceResult(json: String): RevokeDeviceResult = RevokeDeviceResult(
+        status = NodeClient.extractJsonString(json, "status") ?: "",
+        memberHex = NodeClient.extractJsonString(json, "member_pubkey") ?: "",
+        deviceHex = NodeClient.extractJsonString(json, "device_pubkey") ?: "",
     )
 
     /** `GET /household/config` reply: `{enabled_apps, household_name, dataset_kind}`. */

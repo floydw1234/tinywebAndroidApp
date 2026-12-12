@@ -1413,6 +1413,34 @@ class NodeClient(
         return FamilyAdmin.parseDeviceList(String(bytes, Charsets.UTF_8))
     }
 
+    /**
+     * POST /devices/revoke — founder only, body-signed like
+     * `/enroll/approve`: the founder DEVICE key signs the TWDEVREVOKE
+     * digest, so no TWREQUEST headers are sent (identity is null).
+     * The box refuses non-founders, self-revocation and any attempt
+     * against the founder with 403; those refusals throw
+     * [NodeHttpException] so the caller can surface them.
+     */
+    fun revokeDevice(
+        identity: Identity, memberHex: String, deviceHex: String, reason: String = "",
+    ): RevokeDeviceResult {
+        val now = System.currentTimeMillis() / 1000
+        val digest = Digests.deviceRevocationDigest(
+            Hex.decode(memberHex.trim().lowercase()), Hex.decode(deviceHex.trim().lowercase()), now, reason,
+        )
+        val signature = Crypto.ed25519Sign(digest, identity.deviceSecret)
+        val body = FamilyAdmin.revokeDeviceBody(
+            memberHex, deviceHex, identity.memberHex(), identity.deviceHex(),
+            now, Hex.encode(signature), reason,
+        )
+        val (code, bytes) = openConnection(
+            "POST", "/devices/revoke", "", null,
+            body.toByteArray(Charsets.UTF_8), "application/json",
+        )
+        if (!(code == 200)) throw httpFailure("device revoke", bytes, code)
+        return FamilyAdmin.parseRevokeDeviceResult(String(bytes, Charsets.UTF_8))
+    }
+
     /** GET /household/config (signed): enabled apps, household name and dataset kind. */
     fun householdConfigFull(identity: Identity): HouseholdConfig {
         val (code, bytes) = openConnection("GET", "/household/config", "", identity, null, null)

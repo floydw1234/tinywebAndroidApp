@@ -4134,6 +4134,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun assignableRoles(): List<String> = FamilyPermissions.assignableRoles(myFamilyRole())
 
+    /** Settled revoke rule: founder only, and the founder (by role or by household founder hex) is never a target. */
+    fun canRevokeDeviceFor(target: NodeFamilyRole, device: win.tinyweb.wire.NodeDevice): Boolean {
+        val founderHex = _state.value.householdFounderHex
+        if (!founderHex.isNullOrBlank() && target.memberHex.equals(founderHex, ignoreCase = true)) return false
+        return FamilyPermissions.canRevokeDevice(myFamilyRole(), identity()?.memberHex(), target, device)
+    }
+
     /** Loads roles + visibility (admin list, else own single row); last-good stays on failure. */
     fun loadPeoplePermissions() {
         val id = identity() ?: return
@@ -4499,6 +4506,61 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             _state.update { it.copy(screen = Screen.SETTINGS) }
             loadPeoplePermissions()
         }
+    }
+
+    /**
+     * Revokes one device of a non-founder member (founder only).
+     * There is no self-revoke path: a non-founder, a super user, or
+     * anyone targeting the founder is refused here in plain words,
+     * and a refusal from the box is surfaced, never silently dropped.
+     */
+    fun revokeDevice(memberHex: String, device: win.tinyweb.wire.NodeDevice) {
+        val target = _state.value.familyRoles.firstOrNull { it.memberHex.equals(memberHex, ignoreCase = true) }
+        if (target == null) {
+            _state.update { it.copy(familyPermissionsError = "That person is no longer in the list.") }
+            return
+        }
+        val founderHex = _state.value.householdFounderHex
+        if (target.role == "founder" || (!founderHex.isNullOrBlank() && target.memberHex.equals(founderHex, ignoreCase = true))) {
+            _state.update { it.copy(familyPermissionsError = "The founder's devices cannot be revoked.") }
+            return
+        }
+        if (!isFamilyFounder()) {
+            _state.update { it.copy(familyPermissionsError = "Only the founder can revoke a device.") }
+            return
+        }
+        if (!canRevokeDeviceFor(target, device)) {
+            _state.update { it.copy(familyPermissionsError = "That device cannot be revoked.") }
+            return
+        }
+        val id = identity() ?: return
+        val familyIndex = _state.value.activeFamily
+        _state.update { it.copy(familyPermissionsError = null, isFamilyAdminBusy = true) }
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) { client().revokeDevice(id, memberHex, device.devicePubkey) }
+            } catch (e: Exception) {
+                if (_state.value.activeFamily != familyIndex) return@launch
+                _state.update { it.copy(familyPermissionsError = revokeRefusalMessage(e), isFamilyAdminBusy = false) }
+                return@launch
+            } finally {
+                _state.update { it.copy(isFamilyAdminBusy = false) }
+            }
+            loadPeoplePermissions()
+        }
+    }
+
+    /** The box's revoke refusal in plain words; the server's own reason wins when it sent one. */
+    private fun revokeRefusalMessage(e: Exception): String {
+        if (e is NodeHttpException) {
+            when (e.serverError) {
+                "Founder cannot be revoked" -> return "The founder's devices cannot be revoked."
+                "Not the household founder", "Founder authorization required" ->
+                    return "Only the founder can revoke a device."
+            }
+            e.serverError?.takeIf { it.isNotBlank() }?.let { return if (it.endsWith(".")) it else "$it." }
+        }
+        return HumanError.forThrowable(e)
     }
 
     /** Flips the monitoring master switch (founder only; the box refuses everyone else with 403). */
