@@ -1,101 +1,157 @@
-# Report: Revoke alignment — Android slice (+ server verification)
+# Report: Android watch submit wiring (audit P1 #14-15, #23)
 
-Brief: [BRIEF-revoke-alignment-android.md](briefs/BRIEF-revoke-alignment-android.md)
-Settled rule (William, Dec 2, 2026): the founder is the ONLY revoker of member devices. No self-revocation, no parent/super-user revocation. The founder is never a valid target, including by themself.
+Brief: [BRIEF-android-watch-submit.md](briefs/BRIEF-android-watch-submit.md)
+Contract sources read field-by-field: the box at `~/TinyWebC/rust/src/api.rs`
+(`/content/submit` per-type checks at 6223-6262, `handle_watch_items`,
+`handle_watch_item_delete` at 7286, `handle_watch_progress` at 7453) and
+`~/TinyWebC/rust/src/watch.rs` (`watch_item_digest`, `watch_progress_digest`,
+`verify_watch_item_envelope`, `verify_watch_progress_envelope`, types
+166/167); iOS at `~/tinywebIosApp` (`Watch.swift:174-214` progress envelope,
+`AppModel.swift:3057-3092` `saveWatchProgress`, `WatchViews.swift:1035`
+15 s periodic save, `:437-439` and `:614` save on close,
+`Client.swift:1862-1865` `submitWatchProgress` over `POST /content/submit`).
+Not merged. Not installed. Live proof: **UNPROVEN** (see the last section).
 
-## Server verdict (Step 1, read-only)
+## What shipped
 
-The server in `~/TinyWebC` on branch `rust-port` ALREADY enforces the settled rule. No server fix was needed, so no `~/wt-revokealign-server` worktree was created and `~/TinyWebC` was not modified.
+| Area | Files |
+|---|---|
+| Progress (167) and item (166) submit calls, DELETE wire call | [NodeClient.kt](wire/src/main/kotlin/win/tinyweb/wire/NodeClient.kt) |
+| Tombstone builder, 15 s save interval and due rule, adder device on listed items | [Watch.kt](wire/src/main/kotlin/win/tinyweb/wire/Watch.kt) |
+| Progress save path, shelf add, shelf delete in the view model | [AppViewModel.kt](app/src/main/java/win/tinyweb/tinyweb/AppViewModel.kt) |
+| Picked-video probe, poster frame, byte copy for shelf add | [WatchAdd.kt](app/src/main/java/win/tinyweb/tinyweb/WatchAdd.kt) |
+| Shelf add form, per-item delete button, honest add progress and refusals | [MainActivity.kt](app/src/main/java/win/tinyweb/tinyweb/MainActivity.kt) |
+| Periodic, pause, and stop progress saves in the TV player | [TvPlayerScreen.kt](app/src/main/java/win/tinyweb/tinyweb/TvPlayerScreen.kt) |
+| Tests | [WatchSubmitWireTest.kt](wire/src/test/kotlin/win/tinyweb/wire/WatchSubmitWireTest.kt), [WatchSubmitWiringTest.kt](app/src/test/java/win/tinyweb/tinyweb/WatchSubmitWiringTest.kt), updated [WatchAddRemovalTest.kt](app/src/test/java/win/tinyweb/tinyweb/WatchAddRemovalTest.kt) |
 
-What the parser and handler do, exactly:
+Design notes, stated plainly:
 
-- Routing: `POST /devices/revoke` maps to `Route::RevokeDevice` in [api.rs](</home/william/TinyWebC/rust/src/api.rs:930>), and the dispatcher calls `handle_revoke_device` for `POST` only (405 otherwise) in [api.rs](</home/william/TinyWebC/rust/src/api.rs:2287>). The path is also in the body-signed `POST, OPTIONS` allowlist in [api.rs](</home/william/TinyWebC/rust/src/api.rs:1057>).
-- Handler: `handle_revoke_device` in [api.rs](</home/william/TinyWebC/rust/src/api.rs:5513>) parses the JSON body, then checks in this order:
-  1. Body must be valid JSON (400 `Invalid JSON body`), with hex 32-byte `member_pubkey` (400 `Missing or invalid member_pubkey`) and `device_pubkey` (400 `Missing or invalid device_pubkey`). `reason` is optional and defaults to `""`.
-  2. Founder-as-target check first, before any authorization or device-existence check: if the target member's stored role is `founder`, it returns 403 `Founder cannot be revoked`.
-  3. Founder authorization is the only authorization. Missing `founder_member_pubkey` or `founder_device_pubkey` returns 403 `Founder authorization required`. Missing `timestamp` returns 403 `Missing timestamp`. A missing or non-64-byte hex `signature` returns 403 `Missing or invalid signature`.
-  4. The signer must be the household founder: `member_role_get(founder_member_pubkey)` must be `Founder`, else 403 `Not the household founder`. A parent or super user therefore gets 403, and a `parent_links` row grants nothing.
-  5. The founder device must be trusted (`device_is_trusted`), else 403 `Founder device not trusted`. The timestamp must be inside the request window, else 403 `Authorization timestamp out of window`.
-  6. The Ed25519 signature must verify over `device_revocation_digest(member, device, timestamp, reason)` with the founder device key, else 403 `Invalid founder device signature`. The digest is `SHA256("TWDEVREVOKE\0" || member || device || u64le(timestamp) || SHA256(utf8(reason)))` in [identity.rs](</home/william/TinyWebC/rust/src/identity.rs:142>).
-  7. Only then does it check that the device exists (404 `Device not found`, 500 `Store error`) and call `device_revoke`. Success is 200 with `revoked` the first time and `already_revoked` after that.
-- There is no self-revocation path on the server. A request signed only with a member TWREQUEST key and no founder authorization is refused 403, including a member revoking their own device.
-- The household device list already helps clients gate this action. `GET /household/devices` returns `founder_member_pubkey` as a top-level field in [api.rs](</home/william/TinyWebC/rust/src/api.rs:5418>).
-- Server test coverage already exists. The test `devices_revoke_founder_only_for_other_members_devices` in [api.rs](</home/william/TinyWebC/rust/src/api.rs:17024>) covers a stranger, a super user who is a recorded parent, a signer with only a parent link, a wrong signature, a stale timestamp, the founder as target, self-revocation, a founder revoking a child and a super user, and an unknown device. I did not run the Rust tests, because Step 1 was read-only for `~/TinyWebC`.
+- There is no solo player to wire: K53 removed it under the togetherness
+  rule, and the iOS progress saves the brief cites also happen in the
+  shared TV player. So "solo watch progress" here means each viewer's own
+  per-member progress row (167), saved from the Android TV player.
+- Shelf add supersedes the K23 web-only rule for the submit call, as the
+  brief orders (Android goes first). Only MP4 with H.264 video and AAC
+  sound goes up as-is. Anything else is refused in plain words before
+  any upload. On-device conversion was **not** restored, because the
+  Media3 Transformer dependency was removed in K23 and the brief asks
+  for the submit wiring, not the converter.
+- The solo-player half of K53 still holds: no `playerItem` or `playerUrl`
+  state came back, and the updated removal test still pins that.
 
-### Exact revoke route and fields (copied from api.rs)
+## Per-route contract proof
 
-Route:
+### Row 14: Type 167 watch progress submit — was PARTIAL (builder, no call), now wired
 
-```text
-POST /devices/revoke
-```
+| Source | Contract |
+|---|---|
+| Box `watch.rs` | `CONTENT_WATCH_PROGRESS = 167`; digest `SHA256("TWPROG\0" ‖ item_id raw ‖ position u64 LE ‖ watched 1 byte ‖ updated_at u64 LE ‖ actor_member raw ‖ actor_device raw)`, signature (field 7) excluded; item id must be 16 bytes; header timestamp must equal `updated_at`; no recipients, group, or key wraps; actor must be enrolled with a trusted device; a save older than the held row, or a different save at the same stamp, is refused as stale |
+| Box `api.rs:6248-6262` | `POST /content/submit` verifies the envelope, then requires the progress actor member to be the signed requester (403 otherwise), then projects `watch_progress` |
+| iOS | `Watch.buildProgressEnvelope` builds the same record and envelope; `AppModel.saveWatchProgress` stamps from a monotonic stamper, computes watched from the 90% rule, mirrors the row locally, and submits; saves fire every 15 s while playing and on close |
+| Android before | `Watch.buildWatchProgressEnvelope` and `Digests.watchProgressDigest` matched the box (already KAT-proven in `K5WireTest`), but no app code ever called them |
+| Android now | `NodeClient.submitWatchProgress` posts the envelope to `POST /content/submit`, exactly as iOS `submitWatchProgress` does. `AppViewModel.saveWatchProgress` is the one save path: watched from `WatchMath.isWatched` (effective runtime, 90%), stamp from the shared per-family monotonic stamper (`nextWatchStamp`), local row mirrored at once, and resume still reads back through `GET /watch/progress` (the MATCH route) via `loadWatch` and `WatchMath.resumePositionSeconds` |
 
-Request body (`handle_revoke_device`):
+Save triggers, matching iOS timing:
 
-| Field | Type | Required | Meaning |
-|---|---|---|---|
-| `member_pubkey` | hex, 32 bytes | yes | Target member |
-| `device_pubkey` | hex, 32 bytes | yes | Target device |
-| `reason` | string | no, defaults to `""` | Covered by the signature digest |
-| `founder_member_pubkey` | hex, 32 bytes | yes | Founder member who is revoking |
-| `founder_device_pubkey` | hex, 32 bytes | yes | Founder device key that signs |
-| `timestamp` | unsigned integer, seconds | yes | Must be inside the server time window |
-| `signature` | hex, 64 bytes | yes | Ed25519 by the founder device key over the TWDEVREVOKE digest |
+| Trigger | Where |
+|---|---|
+| Every 15 s while playing | [TvPlayerScreen.kt](app/src/main/java/win/tinyweb/tinyweb/TvPlayerScreen.kt) ticker: `WatchMath.isProgressSaveDue` against `Watch.PROGRESS_SAVE_INTERVAL_SECONDS = 15`, gated on the player having joined (resume seek landed) and playing |
+| On pause | `AppViewModel.tvPlayPause` saves the current item at the current position whenever playing becomes paused, so every pause funnel (player transport, TV card, two-finger tap) saves |
+| On stop | `turnOffTvInternal` saves at the live position before publishing off, and leaving the player (back, system back, TV off) saves in the player dispose path, gated on joined so an early save at about 0 never overwrites the resume row |
 
-Success reply (200):
+Never fail silently: a failed save is logged (`TinyWebWatch`) and shown
+on the shelf through `watchWarning` in plain words. The next periodic,
+pause, or stop save retries with a newer stamp. Unit-proven: yes (wire
+test posts a real type-167 envelope to a local server and checks the
+method, path, and bytes; the 15 s due rule is unit-tested). Live-proven: no.
 
-```json
-{"status":"revoked","member_pubkey":"<hex>","device_pubkey":"<hex>"}
-```
+### Row 15: Type 166 watch item submit — was PARTIAL (builder, no call), now wired
 
-A second revoke of the same device returns 200 with `"status":"already_revoked"`. Refusals return `{"error":"<message>"}` with 400, 403, 404 or 500 as listed above.
+| Source | Contract |
+|---|---|
+| Box `watch.rs` | `CONTENT_WATCH_LIBRARY_ITEM = 166`; digest `SHA256("TWWATCH\0" ‖ item_id raw ‖ lp(title) ‖ lp(kind) ‖ lp(show_title) ‖ season u32 LE ‖ episode u32 LE ‖ runtime u64 LE ‖ media_blob_id raw ‖ poster_blob_id raw ‖ lp(format) ‖ added_by_member raw ‖ added_by_device raw ‖ created_at u64 LE ‖ updated_at u64 LE ‖ deleted 1 byte ‖ actor_member raw ‖ actor_device raw)`; item id 16 bytes, media blob 32 bytes, poster empty or 32 bytes; a movie has no show title or season/episode, an episode must name its show; only the adder may issue versions of an item; creation refuses a media blob the node does not hold |
+| Box `api.rs:6223-6247` | `POST /content/submit` verifies the envelope, requires the actor to be the requester, and refuses with 400 when the media blob bytes are not held |
+| Android before | `Watch.buildWatchItemEnvelope` matched and was KAT-proven, but no app code called it; iOS has no builder at all |
+| Android now | `NodeClient.submitWatchItem` posts the envelope to `POST /content/submit`. `AppViewModel.addVideo` announces the media as a library blob (type 165, library flag set, no key wraps), uploads its bytes with `putBlob`, does the same for a poster frame when one can be grabbed, and only then submits the item — the order the box requires |
 
-## Android changes (Step 2, this worktree)
+The add form sits in the Living Room shelf: title (blank uses the file
+name), Movie or Episode, and show name plus season and episode for an
+episode, then "Pick a video to add". Copy and upload progress are shown
+as percentages, and every refusal lands in the add message in plain
+words, including the not-yet-MP4 refusal and the episode-without-a-show
+refusal, both before anything is uploaded. Unit-proven: yes (type-166
+envelope posted to a local server; builder and digest already KAT-proven).
+Live-proven: no. Not covered: on-device format conversion (see above).
 
-Before this change, Android had no revoke action at all. The device lists were read-only, and there was no self-revoke, parent revoke or founder revoke in the app. This change adds only the founder path and adds no self-revoke path.
+### Row 23: DELETE /watch/items/:id — was MISSING both clients, now wired
 
-Wire:
+| Source | Contract |
+|---|---|
+| Box `api.rs:7286-7449` | Signed `DELETE /watch/items/:id`, where the id is 16 or 32 bytes of hex (item id, or a media/poster blob id). Parent-only: a non-parent gets 403 "Only a parent may delete a watch item" before the body is read. The body must be the signed tombstone envelope: a type-166 item with `deleted = true`, a newer `updated_at`, the same item id as the path, and an actor who is both the signed requester and the item's adder. A bare DELETE gets 400, a missing item 404, an id mismatch 400. Success stores and broadcasts the tombstone, confirms the item no longer lists, reclaims blob bytes only when nothing else references them, and returns `{"deleted":true,"item_id":...}` |
+| Android now | `NodeClient.deleteWatchItem` sends DELETE to the exact path with the serialized tombstone as the body, mirroring the existing `deleteEvent` precedent, and throws on any non-200 reply. `Watch.buildWatchItemTombstone` re-issues the listed item with `deleted = true`, preserving its title, kind, show fields, runtime, media and poster blob ids, adder member and device, and `created_at`. Listed items now also carry `added_by_device_pubkey` from `GET /watch/items`, which the box already sent and the client used to drop |
 
-- [Digests.kt](/home/william/wt-revokealign/wire/src/main/kotlin/win/tinyweb/wire/Digests.kt:93) adds `deviceRevocationDigest`, byte-identical to the Rust `device_revocation_digest`.
-- [FamilyAdmin.kt](/home/william/wt-revokealign/wire/src/main/kotlin/win/tinyweb/wire/FamilyAdmin.kt:65) adds `RevokeDeviceResult`, and `revokeDeviceBody` plus `parseRevokeDeviceResult` in [FamilyAdmin.kt](/home/william/wt-revokealign/wire/src/main/kotlin/win/tinyweb/wire/FamilyAdmin.kt:187). The body is field-for-field with the server route above.
-- [NodeClient.kt](/home/william/wt-revokealign/wire/src/main/kotlin/win/tinyweb/wire/NodeClient.kt:1334) adds `revokeDevice`. It signs the digest with the founder device key (`identity.deviceSecret`) and sends the request body-signed, with no TWREQUEST identity, the same pattern as `/enroll/approve`. A non-200 reply throws `NodeHttpException`, so a refusal is never silently dropped.
-- [Monitoring.kt](/home/william/wt-revokealign/wire/src/main/kotlin/win/tinyweb/wire/Monitoring.kt:299) adds `FamilyPermissions.canRevokeDevice` and `canRevokeDeviceMember`. They return true only when the viewer role is `founder`, the target is not the founder, the target is not the viewer, and the device is still `active`. A super user, a parent, a plain member and the device's own member all return false.
+In the app, each shelf row has "Delete from shelf".
+`AppViewModel.deleteWatchItem` stamps the tombstone at the later of the
+shared monotonic stamp and the item's `updated_at + 1`, so the box's
+stale-version rule cannot refuse a fresh delete, removes the item and
+its progress row locally on success, then reloads the shelf. Failures
+surface in plain words on the shelf (parent-only, not-the-adder, or
+already gone), never silently, with the full detail in the log.
+Unit-proven: yes (DELETE method, exact path, tombstone bytes, and the
+403 surfacing are all tested against a local server; the tombstone
+verifies under the existing item signature check). Live-proven: no.
 
-App:
+### GET /watch/progress — MATCH, used as the resume proof path
 
-- [AppViewModel.kt](/home/william/wt-revokealign/app/src/main/java/win/tinyweb/tinyweb/AppViewModel.kt:4062) adds `canRevokeDeviceFor`, which also refuses when the target hex equals the household founder hex from `GET /household/devices`, even if a role row is stale.
-- [AppViewModel.kt](/home/william/wt-revokealign/app/src/main/java/win/tinyweb/tinyweb/AppViewModel.kt:4441) adds `revokeDevice`. It refuses the founder target with "The founder's devices cannot be revoked." and refuses a non-founder viewer with "Only the founder can revoke a device." A server refusal is shown through `revokeRefusalMessage`, which maps `Founder cannot be revoked` and `Not the household founder` to those same plain messages and otherwise shows the server's own `error` text. On success it reloads people and devices, so the screen shows the box's state.
-- [MainActivity.kt](/home/william/wt-revokealign/app/src/main/java/win/tinyweb/tinyweb/MainActivity.kt:2398) shows a "Revoke device" button on a person's device row only when `canRevokeDeviceFor` is true, with a confirmation dialog before the call. A non-founder sees "Only the founder can revoke a device." and no button. The founder's own page cannot be opened from the People list, and the "Your devices" card in Settings stays read-only, so no self-revoke button exists for anyone.
+Unchanged. `loadWatch` reads items and own progress together, and
+`tvStartPositionSeconds` resumes from those rows. Progress saved by the
+new type-167 path is read back by this route on the next load, which is
+the resume proof the brief asks for. Unit-proven: parsing was already
+covered in `K5WireTest`. Live-proven: no.
 
-Tests:
+## Tests
 
-- [FamilyAdminTest.kt](/home/william/wt-revokealign/wire/src/test/kotlin/win/tinyweb/wire/FamilyAdminTest.kt:216) covers the digest against an independent recomputation, founder-device signature verification, the exact request body, both success replies, and the full gating matrix.
-- [RevokeAlignmentUiTest.kt](/home/william/wt-revokealign/app/src/test/java/win/tinyweb/tinyweb/RevokeAlignmentUiTest.kt:1) covers the wire route, the ViewModel gating and refusal surfacing, and the absence of a self-revoke entry point.
-- [FamilyAdminLiveScratchTest.kt](/home/william/wt-revokealign/wire/src/test/kotlin/win/tinyweb/wire/FamilyAdminLiveScratchTest.kt:89) now also covers, against a scratch node only, self-revocation refused 403, the founder as target refused 403, a founder revoke, `already_revoked`, and the device showing `revoked` in the household list. It stays skipped unless `TW_LIVE_BASE_URL` is set.
+Both suites and the build were run in the foreground in this worktree
+after the final edit, with test tasks cleaned first so the counts are
+fresh:
 
-## Proof
+| Suite | Command | Result |
+|---|---|---|
+| Wire | `./gradlew :wire:test` | 447 tests, 0 failures, 0 errors, 10 skipped (the env-gated live-scratch tests) |
+| App | `./gradlew :app:testDebugUnitTest` | 227 tests, 0 failures, 0 errors, 0 skipped |
+| Build | `./gradlew :app:assembleDebug` | Success; APK built but **not installed** |
 
-Fresh run in this worktree:
-
-```text
-ANDROID_HOME=/home/william/sdk/android ./gradlew clean :wire:test :app:testDebugUnitTest :app:assembleDebug
-BUILD SUCCESSFUL
-wire: 431 tests, 9 skipped, 0 failures, 0 errors
-app:  219 tests, 0 skipped, 0 failures, 0 errors
-APK:  app/build/outputs/apk/debug/app-debug.apk (89M)
-```
-
-The first focused run failed before the fix, because the new tests referenced the revoke digest, body and gating that did not exist yet. After the fix, the focused and full runs pass.
-
-The worktree needed the gitignored `local.properties` and `app/google-services.json` files copied from `~/tinyweb-android`. Both stay gitignored and are not part of the commit.
+Before this change the suites were 441 wire and 221 app. New maintained
+coverage: 6 wire tests in `WatchSubmitWireTest` (tombstone preservation
+and signature, the 15 s due rule, type-167 and type-166 posts with
+method, path, and envelope bytes captured by a local HTTP server, the
+DELETE path and body, and the parent-only 403 surfacing), 6 app tests
+in `WatchSubmitWiringTest` (view-model entry points, wire-path usage,
+failure surfacing, player save triggers, shelf add and delete UI, and
+no solo player resurrected), and `WatchAddRemovalTest` updated from the
+K23 web-only contract to the brief's add-and-delete contract while
+keeping the no-solo-player pin. The new tests were run before the
+implementation and failed with unresolved references, as expected.
 
 ## What is NOT live-proven
 
-- No live node proof. The scratch-node live test was skipped because `TW_LIVE_BASE_URL` is not set, and no scratch node was started for this job.
-- No emulator or real-device proof, and the APK was not installed, as the brief requires.
-- The Rust server tests were not run, because Step 1 for `~/TinyWebC` was read-only. The verdict rests on reading the handler, the digest and the existing server test.
-- iOS was not touched. Its old self-revoke and parent-revoke code remains a separate Mac job.
+Nothing here has run against a real box, phone, or TV. In particular:
 
-## Delivery
+- No live type-167 save has been submitted and read back through
+  `GET /watch/progress` on a real box, so resume after a real save is
+  proven only by the shared envelope and digest tests, not end to end.
+- No live type-166 add has created an item on a real box: the
+  announce-then-upload-then-submit order, and the box's held-media
+  check, are proven only from the parser code and local-server tests.
+- No live DELETE has removed an item: the parent gate, the
+  adder-signed tombstone, blob byte reclamation, and the 404 and
+  stale-version replies are proven only from `handle_watch_item_delete`
+  and its Rust test, plus the local-server tests.
+- The 15 s periodic, pause, and stop saves have not been observed on a
+  device: there is no emulator or instrumented run in this change, so
+  the player timing is unit- and source-proven only.
+- Whether the box's blob byte cleanup keeps shared media after a delete
+  is box behavior (`watch_item_delete_keeps_shared_blob_bytes` in the
+  box tests); the app neither controls nor re-checks it.
 
-Changes are committed on branch `wt-revokealign` in this worktree only. No merge and no install were done.
+Not merged. Not installed.

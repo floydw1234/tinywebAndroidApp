@@ -2,24 +2,23 @@ package win.tinyweb.tinyweb
 
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
-import org.junit.Assert.fail
 import org.junit.Test
 
 /**
- * K23: putting videos on the Watch shelf is web-page only. The phone
- * app must offer no picker, conversion, or upload path, while the
- * shelf and progress state stay in place.
+ * Watch shelf add/delete (audit rows 15/23, Dec 2026 brief):
+ * the phone may now fill and prune the shelf from the watch UI,
+ * superseding the K23 web-only rule for the submit/delete calls.
  *
- * Nov 19, 2026 (togetherness rule): solo watching is gone — the
- * living-room TV is the only screen — so the solo player state is
- * now required to be ABSENT, superseding the K23 wording above.
+ * Nov 19, 2026 (togetherness rule) still holds: solo watching is
+ * gone — the living-room TV is the only screen — so the solo
+ * player state is required to be ABSENT.
  */
 class WatchAddRemovalTest {
 
     @Test
-    fun uiStateHasNoAddFlowStateButKeepsTheShelf() {
+    fun uiStateHasAddFlowStateAndKeepsTheShelf() {
         val fields = UiState::class.java.declaredFields.map { it.name }
-        assertFalse("watchAdd state must stay gone", "watchAdd" in fields)
+        assertTrue("watchAdd" in fields)
         assertTrue("watchItems" in fields)
         assertTrue("watchProgress" in fields)
         assertTrue("posters" in fields)
@@ -28,25 +27,18 @@ class WatchAddRemovalTest {
     }
 
     @Test
-    fun viewModelHasNoAddOrUploadEntryPoint() {
+    fun viewModelHasAddAndDeleteEntryPoints() {
         val methods = AppViewModel::class.java.declaredMethods.map { it.name }
-        assertFalse("addVideo" in methods)
-        assertFalse("clearWatchAdd" in methods)
+        assertTrue("addVideo" in methods)
+        assertTrue("clearWatchAdd" in methods)
+        assertTrue("deleteWatchItem" in methods)
+        assertTrue("saveWatchProgress" in methods)
     }
 
     @Test
-    fun addFlowTypesAreGone() {
-        for (name in listOf(
-            "win.tinyweb.tinyweb.WatchAdd",
-            "win.tinyweb.tinyweb.WatchAddState",
-            "win.tinyweb.tinyweb.PickedVideo",
-        )) {
-            try {
-                Class.forName(name)
-                fail("$name must not exist in the app")
-            } catch (expected: ClassNotFoundException) {
-                // Gone, as required.
-            }
-        }
+    fun addFlowTypesExistInTheApp() {
+        Class.forName("win.tinyweb.tinyweb.WatchAdd")
+        Class.forName("win.tinyweb.tinyweb.WatchAddState")
+        Class.forName("win.tinyweb.tinyweb.PickedVideo")
     }
 }
