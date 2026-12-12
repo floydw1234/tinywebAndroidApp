@@ -553,12 +553,24 @@ class NodeClient(
             append("}")
         }
 
-        /** POST /push/register body: this device's FCM token for its member (K24). */
-        fun pushRegisterBody(token: String): String =
-            "{\"platform\":\"fcm\",\"token\":\"${jsonEscapeValue(token)}\"}"
+        /** POST /push/register body: FCM token, environment, and this device's pubkey (K24, iOS PushWake.registerBody shape). Empty device hex omits the key. */
+        fun pushRegisterBody(token: String, devicePubkeyHex: String, environment: String): String = buildString {
+            append("{\"platform\":\"fcm\",\"token\":\"${jsonEscapeValue(token)}\"")
+            append(",\"environment\":\"${jsonEscapeValue(environment)}\"")
+            if (devicePubkeyHex.isNotEmpty()) {
+                append(",\"device_pubkey\":\"${jsonEscapeValue(devicePubkeyHex)}\"")
+            }
+            append("}")
+        }
 
-        /** POST /push/unregister body: drop this device's FCM registration (K24). */
-        fun pushUnregisterBody(): String = "{\"platform\":\"fcm\"}"
+        /** POST /push/unregister body: drop this device's FCM registration (K24, iOS PushWake.unregisterBody shape). Empty device hex omits the key. */
+        fun pushUnregisterBody(devicePubkeyHex: String): String = buildString {
+            append("{\"platform\":\"fcm\"")
+            if (devicePubkeyHex.isNotEmpty()) {
+                append(",\"device_pubkey\":\"${jsonEscapeValue(devicePubkeyHex)}\"")
+            }
+            append("}")
+        }
 
         /** Generic string array under [key] (values may contain ':' '/' etc, unlike hex arrays). */
         fun extractJsonStringArrayGeneric(json: String, key: String): List<String> {
@@ -1179,10 +1191,10 @@ class NodeClient(
     // ---- Push (K24): FCM token registration for call wake-ups ----
 
     /** POST /push/register (signed like the other member endpoints). */
-    fun pushRegister(identity: Identity, token: String) {
+    fun pushRegister(identity: Identity, token: String, environment: String) {
         val (code, bytes) = openConnection(
             "POST", "/push/register", "", identity,
-            pushRegisterBody(token).toByteArray(Charsets.UTF_8), "application/json",
+            pushRegisterBody(token, identity.deviceHex(), environment).toByteArray(Charsets.UTF_8), "application/json",
         )
         if (!(code in 200..299)) throw httpFailure("push register", bytes, code)
     }
@@ -1191,7 +1203,7 @@ class NodeClient(
     fun pushUnregister(identity: Identity) {
         val (code, bytes) = openConnection(
             "POST", "/push/unregister", "", identity,
-            pushUnregisterBody().toByteArray(Charsets.UTF_8), "application/json",
+            pushUnregisterBody(identity.deviceHex()).toByteArray(Charsets.UTF_8), "application/json",
         )
         if (!(code in 200..299)) throw httpFailure("push unregister", bytes, code)
     }

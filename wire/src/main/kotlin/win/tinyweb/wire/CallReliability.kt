@@ -202,6 +202,8 @@ data class CallStatsSummary(
     val jitterMs: Double,
     val rttMs: Double,
     val endedReason: String,
+    /** This device's pubkey hex; empty omits the key (box fallback), like iOS. */
+    val devicePubkey: String = "",
 ) {
     fun toJson(): String = buildString {
         append("{")
@@ -213,6 +215,9 @@ data class CallStatsSummary(
         append("\"jitter_ms\":${formatNumber(jitterMs)},")
         append("\"rtt_ms\":${formatNumber(rttMs)},")
         append("\"ended_reason\":\"${NodeClient.jsonEscapeValue(endedReason)}\"")
+        if (devicePubkey.isNotEmpty()) {
+            append(",\"device_pubkey\":\"${NodeClient.jsonEscapeValue(devicePubkey)}\"")
+        }
         append("}")
     }
 
@@ -244,7 +249,7 @@ class CallStatsTracker(
         sampleCount++
     }
 
-    fun summary(endedReason: String, nowSeconds: Long): CallStatsSummary {
+    fun summary(endedReason: String, nowSeconds: Long, devicePubkeyHex: String = ""): CallStatsSummary {
         val s = lastSample
         return CallStatsSummary(
             callId = callIdHex,
@@ -255,6 +260,7 @@ class CallStatsTracker(
             jitterMs = s?.jitterMs ?: 0.0,
             rttMs = s?.rttMs ?: 0.0,
             endedReason = endedReason,
+            devicePubkey = devicePubkeyHex,
         )
     }
 }

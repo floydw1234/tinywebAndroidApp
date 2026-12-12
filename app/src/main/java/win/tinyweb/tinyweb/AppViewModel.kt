@@ -2238,10 +2238,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (callStatsPosted) return
         callStatsPosted = true
         stopCallStatsPolling()
-        val summary = tracker.summary(reason, System.currentTimeMillis() / 1000)
+        val id = identity()
+        val summary = tracker.summary(reason, System.currentTimeMillis() / 1000, id?.deviceHex() ?: "")
         callStatsTracker = null
         android.util.Log.i(CALL_LOG_TAG, summary.logLine())
-        val id = identity() ?: return
+        if (id == null) return
         viewModelScope.launch {
             try {
                 withContext(Dispatchers.IO) { client().postCallStats(id, summary) }

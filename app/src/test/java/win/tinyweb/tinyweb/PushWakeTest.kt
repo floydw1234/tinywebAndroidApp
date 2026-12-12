@@ -160,6 +160,12 @@ class PushWakeTest {
     }
 
     @Test
+    fun pushEnvironmentIsSandboxForDebugAndProductionForRelease() {
+        assertEquals("sandbox", PushRegistrationLogic.pushEnvironment(isDebug = true))
+        assertEquals("production", PushRegistrationLogic.pushEnvironment(isDebug = false))
+    }
+
+    @Test
     fun tokenPrefixIsFirstEightOnly() {
         assertEquals("abcd1234", PushRegistrationLogic.tokenPrefix("abcd1234efgh5678"))
         assertEquals("short", PushRegistrationLogic.tokenPrefix("short"))

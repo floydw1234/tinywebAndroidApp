@@ -66,6 +66,16 @@ class CallReliabilityTest {
         assertTrue(vm.contains("postCallStats"))
         assertTrue(vm.contains("call stats"))
         assertTrue(vm.contains("requestStats"))
+        // Call stats carry this device's pubkey (audit P1 #20), like iOS.
+        assertTrue(vm.contains("id?.deviceHex()"))
+        assertTrue(vm.contains("tracker.summary(reason"))
+    }
+
+    @Test fun pushRegistrarSendsBuildEnvironment() {
+        val registrar = source("java/win/tinyweb/tinyweb/PushRegistrar.kt")
+        assertTrue(registrar.contains("PushRegistrationLogic.pushEnvironment(BuildConfig.DEBUG)"))
+        assertTrue(registrar.contains("pushRegister(family.identity, tok,"))
+        assertTrue(registrar.contains("pushUnregister(family.identity)"))
     }
 
     @Test fun callUiShowsReconnectingAndQuality() {
