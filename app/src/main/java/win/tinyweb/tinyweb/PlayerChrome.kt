@@ -82,11 +82,41 @@ object TrackMenuModel {
 fun seekThumbStartDp(trackWidthDp: Float, fraction: Float): Float =
     (trackWidthDp * fraction.coerceIn(0f, 1f) - 7f).coerceAtLeast(0f)
 
-/** m:ss position label (hours fold into minutes, matching the iOS/TV-card style). */
+/**
+ * Position label mirroring iOS formatTVPosition (WatchViews.swift):
+ * h:mm:ss at or past an hour, m:ss below it.
+ */
 fun formatTvPosition(totalSeconds: Long): String {
     val s = totalSeconds.coerceAtLeast(0L)
+    if (s >= 3600) {
+        return "${s / 3600}:${((s % 3600) / 60).toString().padStart(2, '0')}:${(s % 60).toString().padStart(2, '0')}"
+    }
     return "${s / 60}:${(s % 60).toString().padStart(2, '0')}"
 }
+
+/** TV status word for the card header and player top bar (iOS: Standing by / Playing / Paused). */
+fun tvStatusLabel(standingBy: Boolean, status: String): String =
+    when { standingBy -> "Standing by"; status == "playing" -> "Playing"; else -> "Paused" }
+
+/** iOS TV.standingByText: "Standing by — Goldilocks finished", plain "Standing by" without a title. */
+fun tvStandingByText(itemTitle: String?): String =
+    if (itemTitle.isNullOrEmpty()) "Standing by" else "Standing by — $itemTitle finished"
+
+/** Picker/shelf subtitle (iOS TVLibraryRow): episode show/season/episode, else "Movie". */
+fun watchItemSubtitle(kind: String, showTitle: String, season: Int, episode: Int): String =
+    if (kind == "episode") "$showTitle · S$season E$episode" else "Movie"
+
+/** Player top-bar episode line (iOS: show · S<season> · E<episode>). */
+fun watchEpisodeLine(showTitle: String, season: Int, episode: Int): String =
+    "$showTitle · S$season · E$episode"
+
+/**
+ * One couch-chat line's text, mirroring iOS TV.chatDisplayText:
+ * a remote request reads "<name> asked for the remote"; anything
+ * else is the line's own text (the sender name is shown separately).
+ */
+fun couchChatDisplayText(kind: String, text: String, senderName: String): String =
+    if (kind == "remote_request") "$senderName asked for the remote" else text
 
 /** "-m:ss" remaining label for the seek row's right side. */
 fun formatTvRemaining(positionSeconds: Long, runtimeSeconds: Long): String =

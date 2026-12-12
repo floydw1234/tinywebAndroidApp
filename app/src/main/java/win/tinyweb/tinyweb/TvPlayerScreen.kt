@@ -36,6 +36,11 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Audiotrack
 import androidx.compose.material.icons.filled.Chat
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.PlayCircle
+import androidx.compose.material.icons.filled.Tv
+import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ClosedCaption
 import androidx.compose.material.icons.filled.Done
@@ -111,17 +116,20 @@ fun WatchPickerRow(s: UiState, item: WatchItem, onClick: (() -> Unit)?, contentC
             if (poster != null) {
                 Image(poster.asImageBitmap(), contentDescription = null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
             } else {
-                Text(if (item.kind == "episode") "📺" else "🎬")
+                Icon(if (item.kind == "episode") Icons.Filled.Tv else Icons.Filled.Movie, contentDescription = null, tint = contentColor.copy(alpha = 0.7f))
             }
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Text(item.title, fontWeight = FontWeight.SemiBold, color = contentColor)
+            Text(item.title, fontWeight = FontWeight.SemiBold, color = contentColor, maxLines = 2)
             Text(
-                if (item.kind == "episode") "${item.showTitle} · S${item.season} E${item.episode}" else "Movie",
+                watchItemSubtitle(item.kind, item.showTitle, item.season, item.episode),
                 style = MaterialTheme.typography.bodySmall, color = contentColor.copy(alpha = 0.7f),
             )
             if (watched) {
-                Text("✓ Watched", style = MaterialTheme.typography.bodySmall, color = contentColor.copy(alpha = 0.7f))
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = contentColor.copy(alpha = 0.7f), modifier = Modifier.size(14.dp))
+                    Text("Watched", style = MaterialTheme.typography.bodySmall, color = contentColor.copy(alpha = 0.7f))
+                }
             } else if (showProgress && progress != null) {
                 Box(Modifier.fillMaxWidth().height(4.dp).clip(CircleShape).background(contentColor.copy(alpha = 0.25f))) {
                     Box(
@@ -135,22 +143,29 @@ fun WatchPickerRow(s: UiState, item: WatchItem, onClick: (() -> Unit)?, contentC
                 )
             }
         }
-        Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = contentColor)
+        Icon(Icons.Filled.PlayCircle, contentDescription = null, tint = contentColor)
     }
 }
 
+/** One transport button: a 52dp glass circle, icon only (iOS shows no text label under it). */
 @Composable
-private fun PlayerRoundButton(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, onClick: () -> Unit, enabled: Boolean = true) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        FilledIconButton(
-            onClick = onClick, enabled = enabled, modifier = Modifier.size(52.dp),
-            colors = IconButtonDefaults.filledIconButtonColors(
-                containerColor = Color.White.copy(alpha = 0.18f), contentColor = Color.White,
-                disabledContainerColor = Color.White.copy(alpha = 0.08f), disabledContentColor = Color.White.copy(alpha = 0.4f),
-            ),
-        ) { Icon(icon, contentDescription = label, modifier = Modifier.size(26.dp)) }
-        Text(label, style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = if (enabled) 0.85f else 0.4f))
-    }
+private fun PlayerRoundButton(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, onClick: () -> Unit, enabled: Boolean = true, size: androidx.compose.ui.unit.Dp = 52.dp) {
+    FilledIconButton(
+        onClick = onClick, enabled = enabled, modifier = Modifier.size(size),
+        colors = IconButtonDefaults.filledIconButtonColors(
+            containerColor = Color.White.copy(alpha = 0.18f), contentColor = Color.White,
+            disabledContainerColor = Color.White.copy(alpha = 0.08f), disabledContentColor = Color.White.copy(alpha = 0.4f),
+        ),
+    ) { Icon(icon, contentDescription = label, modifier = Modifier.size(26.dp)) }
+}
+
+/** A 36dp glass-circle chrome button, as in the iOS top bar. */
+@Composable
+private fun ChromeRoundButton(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, onClick: () -> Unit) {
+    FilledIconButton(
+        onClick = onClick, modifier = Modifier.size(36.dp),
+        colors = IconButtonDefaults.filledIconButtonColors(containerColor = Color.White.copy(alpha = 0.18f), contentColor = Color.White),
+    ) { Icon(icon, contentDescription = label, modifier = Modifier.size(20.dp)) }
 }
 
 /** Capsule seek track: buffered segment behind, played segment + thumb, one publish on release. */
@@ -565,23 +580,19 @@ fun TvPlayerScreen(vm: AppViewModel, s: UiState) {
                         Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        IconButton(onClick = { vm.closeTvPlayer() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Color.White) }
+                        ChromeRoundButton(Icons.Filled.Close, "Close") { vm.closeTvPlayer() }
                         Column(Modifier.weight(1f)) {
                             Text(item.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = Color.White, maxLines = 1)
                             if (item.kind == "episode") {
-                                Text("${item.showTitle} · S${item.season} · E${item.episode}", style = MaterialTheme.typography.bodySmall, color = Color.White.copy(alpha = 0.7f), maxLines = 1)
+                                Text(watchEpisodeLine(item.showTitle, item.season, item.episode), style = MaterialTheme.typography.bodySmall, color = Color.White.copy(alpha = 0.7f), maxLines = 1)
                             }
                             Text(
-                                when { standingBy -> "Standing by"; tv.status == "playing" -> "Playing"; else -> "Paused" },
+                                if (standingBy) tvStandingByText(item.title) else tvStatusLabel(standingBy, tv.status),
                                 style = MaterialTheme.typography.bodySmall, color = Color.White.copy(alpha = 0.7f),
                             )
                         }
-                        IconButton(onClick = { note(); chrome = chrome.setChatOpen(!chrome.isChatOpen, System.currentTimeMillis()) }) {
-                            Icon(Icons.Filled.Chat, contentDescription = "Couch chat", tint = Color.White)
-                        }
-                        IconButton(onClick = { chrome = chrome.setLocked(true, System.currentTimeMillis()) }) {
-                            Icon(Icons.Filled.Lock, contentDescription = "Lock gestures", tint = Color.White)
-                        }
+                        ChromeRoundButton(Icons.Filled.Chat, "Couch chat") { note(); chrome = chrome.setChatOpen(!chrome.isChatOpen, System.currentTimeMillis()) }
+                        ChromeRoundButton(Icons.Filled.LockOpen, "Lock gestures") { chrome = chrome.setLocked(true, System.currentTimeMillis()) }
                     }
                     // Pending remote request banner, under the top bar.
                     val pending = if (iHoldRemote) s.couchChat.lastOrNull { it.kind == "remote_request" && !it.memberHex.equals(meHex, ignoreCase = true) } else null
@@ -608,17 +619,19 @@ fun TvPlayerScreen(vm: AppViewModel, s: UiState) {
                     s.tvRefusal?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
                     if (standingBy) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Text("Standing by — ${item.title} finished", fontWeight = FontWeight.SemiBold, color = Color.White, modifier = Modifier.weight(1f))
+                            Text(tvStandingByText(item.title), fontWeight = FontWeight.SemiBold, color = Color.White, modifier = Modifier.weight(1f))
                             if (iHoldRemote) {
-                                FilledIconButton(
-                                    onClick = {
+                                Row(
+                                    Modifier.clip(CircleShape).background(Color.White.copy(alpha = 0.2f)).clickable {
                                         note(); player.seekTo(0); seekSeconds = 0.0
                                         // TV status is "playing": publishing playing at 0 via the seek funnel clears standing-by.
                                         vm.tvSeekTo(0)
-                                    },
-                                    colors = IconButtonDefaults.filledIconButtonColors(containerColor = Color.White.copy(alpha = 0.2f), contentColor = Color.White),
-                                ) { Icon(Icons.Filled.Replay, contentDescription = "Replay") }
-                                Text("Replay", style = MaterialTheme.typography.labelSmall, color = Color.White)
+                                    }.padding(horizontal = 12.dp, vertical = 8.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Icon(Icons.Filled.Replay, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                                    Text("Replay", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = Color.White)
+                                }
                             }
                         }
                     }
@@ -644,13 +657,13 @@ fun TvPlayerScreen(vm: AppViewModel, s: UiState) {
                     // Transport row.
                     if (iHoldRemote) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                            PlayerRoundButton(Icons.Filled.Replay10, "-10s", onClick = { skipBy(-10L, forward = false) })
+                            IconButton(onClick = { skipBy(-10L, forward = false) }) { Icon(Icons.Filled.Replay10, contentDescription = "-10s", tint = Color.White, modifier = Modifier.size(30.dp)) }
                             PlayerRoundButton(
                                 if (tv.status == "playing") Icons.Filled.Pause else Icons.Filled.PlayArrow,
                                 if (tv.status == "playing") "Pause" else "Play",
                                 onClick = { note(); vm.tvPlayPause(player.currentPosition / 1000) },
                             )
-                            PlayerRoundButton(Icons.Filled.Forward30, "+30s", onClick = { skipBy(30L, forward = true) })
+                            IconButton(onClick = { skipBy(30L, forward = true) }) { Icon(Icons.Filled.Forward30, contentDescription = "+30s", tint = Color.White, modifier = Modifier.size(30.dp)) }
                             Spacer(Modifier.weight(1f))
                             // Track menus (per-viewer, local only).
                             val textOptions = remember(trackTick, player) { trackOptions(player, androidx.media3.common.C.TRACK_TYPE_TEXT) }
@@ -704,8 +717,13 @@ fun TvPlayerScreen(vm: AppViewModel, s: UiState) {
                     } else {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             Text("Remote: ${nameOf(tv.remoteMemberHex)}", style = MaterialTheme.typography.bodySmall, color = Color.White.copy(alpha = 0.85f), modifier = Modifier.weight(1f))
-                            IconButton(onClick = { note(); vm.askForRemote() }) { Icon(Icons.Filled.PanTool, contentDescription = "Ask for the remote", tint = Color.White) }
-                            Text("Ask", style = MaterialTheme.typography.labelSmall, color = Color.White)
+                            Row(
+                                Modifier.clip(CircleShape).background(Color.White.copy(alpha = 0.18f)).clickable { note(); vm.askForRemote() }.padding(horizontal = 12.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(Icons.Filled.PanTool, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                                Text("Ask for the remote", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = Color.White)
+                            }
                             Box {
                                 IconButton(onClick = { note(); overflowOpen = true }) { Icon(Icons.Filled.MoreVert, contentDescription = "More", tint = Color.White) }
                                 DropdownMenu(expanded = overflowOpen, onDismissRequest = { overflowOpen = false }) {
@@ -732,7 +750,7 @@ fun TvPlayerScreen(vm: AppViewModel, s: UiState) {
                                 ) {
                                     Text(nameOf(seat.memberHex), style = MaterialTheme.typography.bodySmall, color = Color.White)
                                     if (seat.memberHex.equals(tv.remoteMemberHex, ignoreCase = true)) {
-                                        Text("👑 remote", style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.65f))
+                                        Text("remote", style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.65f))
                                     }
                                     if (iHoldRemote && !seat.memberHex.equals(meHex, ignoreCase = true)) {
                                         val member = s.members.firstOrNull { it.pubkeyHex.equals(seat.memberHex, ignoreCase = true) }
@@ -764,20 +782,22 @@ fun TvPlayerScreen(vm: AppViewModel, s: UiState) {
                         Icon(Icons.Filled.Close, contentDescription = "Close chat", tint = Color.White)
                     }
                 }
-                Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    if (s.couchChat.isEmpty()) Text("No lines yet — say hello.", style = MaterialTheme.typography.bodySmall, color = Color.White.copy(alpha = 0.7f))
+                Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (s.couchChat.isEmpty()) Text("Nothing said yet.", style = MaterialTheme.typography.bodySmall, color = Color.White.copy(alpha = 0.6f))
                     s.couchChat.forEach { line ->
-                        Text(
-                            if (line.kind == "remote_request") "🙋 ${nameOf(line.memberHex)} asks for the remote"
-                            else "${nameOf(line.memberHex)}: ${line.text}",
-                            style = MaterialTheme.typography.bodySmall, color = Color.White.copy(alpha = 0.85f),
-                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.Top) {
+                            Text(nameOf(line.memberHex), style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold, color = Color.White)
+                            Text(
+                                couchChatDisplayText(line.kind, line.text, nameOf(line.memberHex)),
+                                style = MaterialTheme.typography.bodySmall, color = Color.White,
+                            )
+                        }
                     }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     OutlinedTextField(
                         chatText, { if (it.length <= 500) chatText = it },
-                        label = { Text("Say something (${chatText.length}/500)") },
+                        label = { Text("Say something…") },
                         modifier = Modifier.weight(1f), singleLine = true,
                     )
                     FilledIconButton(
@@ -793,8 +813,8 @@ fun TvPlayerScreen(vm: AppViewModel, s: UiState) {
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = { showPicker = false }) { Text("Cancel", color = Color.White) }
                     Text("Change what's on", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = Color.White, modifier = Modifier.weight(1f))
-                    IconButton(onClick = { showPicker = false }) { Icon(Icons.Filled.Close, contentDescription = "Close", tint = Color.White) }
                 }
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     items(s.watchItems, key = { it.itemIdHex }) { pickerItem ->

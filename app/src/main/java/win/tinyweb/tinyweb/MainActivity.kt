@@ -1040,14 +1040,13 @@ private fun ShelfList(vm: AppViewModel, s: UiState) {
             Text("Nothing on the shelf yet — add a video below, or use the family web page.")
         }
         s.watchItems.forEach { item ->
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    WatchPickerRow(s, item, onClick = null, contentColor = MaterialTheme.colorScheme.onSurface)
-                    TextButton(onClick = { vm.deleteWatchItem(item) }, enabled = !s.busy) {
-                        Icon(Icons.Filled.Delete, contentDescription = null)
-                        Text("Delete from shelf")
-                    }
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                WatchPickerRow(s, item, onClick = null, contentColor = MaterialTheme.colorScheme.onSurface)
+                TextButton(onClick = { vm.deleteWatchItem(item) }, enabled = !s.busy) {
+                    Icon(Icons.Filled.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Text("Delete from shelf", modifier = Modifier.padding(start = 6.dp))
                 }
+                HorizontalDivider()
             }
         }
         // Add flow: pick a video; copy/upload progress and refusals are honest.
@@ -1082,104 +1081,102 @@ private fun ShelfList(vm: AppViewModel, s: UiState) {
     }
 }
 
+/**
+ * The one living-room TV, mirroring iOS TVCardView (WatchViews.swift):
+ * a glass card, "Living Room TV" header with the status word, and —
+ * when on — one tappable row (landscape poster, title, position,
+ * remote holder, couch names) that joins the player. When off, the
+ * single "Put something on" button opens the library picker. All
+ * transport, couch chat and remote passing live in the player, as
+ * on iOS; nothing is duplicated on this card.
+ */
 @Composable
 private fun TvCard(vm: AppViewModel, s: UiState) {
     val tv = s.tvState
     val names = remember(s.members) { s.members.associate { it.pubkeyHex.lowercase() to it.username } }
     fun nameOf(hex: String) = names[hex.lowercase()] ?: hex.take(8)
-    var chatText by remember { mutableStateOf("") }
-    var passOpen by remember { mutableStateOf(false) }
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("TV", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-        s.tvRefusal?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-        Card(modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = PlayerBackground, contentColor = PlayerOnBackground)) {
-            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (tv == null || !tv.isOn) {
-                    Text("📺 The TV is off", fontWeight = FontWeight.SemiBold)
-                    Text("Pick something from the shelf below to turn it on — you will hold the remote.")
-                    if (s.watchItems.isEmpty()) Text("Nothing on the shelf yet — add a video from the shelf below.")
-                    s.watchItems.forEach { item ->
-                        WatchPickerRow(s, item, onClick = { vm.turnOnTv(item) }, contentColor = PlayerOnBackground)
-                    }
-                } else {
-                    val item = s.watchItems.firstOrNull { it.itemIdHex.equals(tv.itemIdHex, ignoreCase = true) }
-                    Text("📺 ${item?.title ?: "Something"}", fontWeight = FontWeight.SemiBold)
-                    val nowSec = System.currentTimeMillis() / 1000
-                    val runtime = item?.runtimeSeconds ?: 0L
-                    val standingBy = win.tinyweb.wire.TvMath.isStandingBy(tv, runtime, nowSec)
-                    // Display clamps at the runtime: the timer stops at the end.
-                    val live = win.tinyweb.wire.TvMath.displayPositionSeconds(tv, runtime, nowSec)
-                    if (standingBy) Text("Standing by — ${item?.title ?: "That video"} finished", fontWeight = FontWeight.SemiBold)
-                    Text(
-                        when {
-                            standingBy -> "Finished at ${live / 60}:${(live % 60).toString().padStart(2, '0')}"
-                            tv.status == "playing" -> "Playing at ${live / 60}:${(live % 60).toString().padStart(2, '0')}"
-                            else -> "Paused at ${live / 60}:${(live % 60).toString().padStart(2, '0')}"
-                        },
-                        style = MaterialTheme.typography.bodySmall, color = PlayerOnBackground.copy(alpha = 0.7f),
-                    )
-                    Text("Remote: ${nameOf(tv.remoteMemberHex)}", style = MaterialTheme.typography.bodySmall, color = PlayerOnBackground.copy(alpha = 0.7f))
-                    val couchNames = s.couchSeats.map { nameOf(it.memberHex) }
-                    Text(
-                        if (couchNames.isEmpty()) "Nobody is on the couch yet." else "On the couch: ${couchNames.joinToString(", ")}",
-                        style = MaterialTheme.typography.bodySmall, color = PlayerOnBackground.copy(alpha = 0.7f),
-                    )
-                    val meHex = s.identity?.memberHex() ?: ""
-                    val meDevice = s.identity?.deviceHex() ?: ""
-                    val holder = win.tinyweb.wire.TvMath.isRemoteHolder(tv, meHex, meDevice)
-                    val canCtl = win.tinyweb.wire.TvMath.canControl(tv, meHex, meDevice)
-                    Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                        LabeledIconButton(Icons.Filled.Tv, "Join the TV", onClick = { vm.openTvPlayer() })
-                        if (s.tvSeated) LabeledIconButton(Icons.Filled.EventSeat, "Leave couch", onClick = { vm.leaveCouch() })
-                        else LabeledIconButton(Icons.Filled.EventSeat, "Sit on couch", onClick = { vm.sitOnCouch() })
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                        LabeledIconButton(if (tv.status == "playing") Icons.Filled.Pause else Icons.Filled.PlayArrow, if (tv.status == "playing") "Pause" else "Play", onClick = { vm.tvPlayPause(live) }, enabled = canCtl)
-                        LabeledIconButton(Icons.Filled.Forward30, "+30s", onClick = { vm.tvSeekTo(live + 30) }, enabled = canCtl)
-                        LabeledIconButton(Icons.Filled.PowerSettingsNew, "Turn off", onClick = { vm.turnOffTv() }, enabled = canCtl)
-                    }
-                    if (!holder) {
-                        Text("Only ${nameOf(tv.remoteMemberHex)} holds the remote. A parent can still control the TV — the family box will refuse anyone else, in plain words above.", style = MaterialTheme.typography.bodySmall, color = PlayerOnBackground.copy(alpha = 0.7f))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            IconPillButton(Icons.Filled.PanTool, "Ask for remote", onClick = { vm.askForRemote() })
-                            // Parent attempt: goes through the publish path; a non-parent 403 is surfaced, never silent.
-                            IconPillButton(if (tv.status == "playing") Icons.Filled.Pause else Icons.Filled.PlayArrow, "Parent: ${if (tv.status == "playing") "pause" else "play"}", onClick = { vm.tvPlayPause(live) })
-                        }
-                    }
-                    if (holder || canCtl) {
-                        IconPillButton(Icons.Filled.SwapHoriz, "Pass remote", onClick = { passOpen = !passOpen })
-                        if (passOpen) {
-                            s.members.filter { !it.pubkeyHex.equals(tv.remoteMemberHex, ignoreCase = true) }.forEach { m ->
-                                Row(
-                                    Modifier.fillMaxWidth().clickable { vm.passRemoteTo(m); passOpen = false }.padding(vertical = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    Icon(Icons.Filled.SwapHoriz, contentDescription = null)
-                                    Text("Give remote to ${m.username}", fontWeight = FontWeight.SemiBold)
-                                }
-                            }
-                        }
-                    }
-                    // Couch chat strip for the current session; gone when the TV goes off.
-                    Text("Couch chat", fontWeight = FontWeight.SemiBold)
-                    if (s.couchChat.isEmpty()) Text("No lines yet — say hello.", style = MaterialTheme.typography.bodySmall, color = PlayerOnBackground.copy(alpha = 0.7f))
-                    s.couchChat.forEach { line ->
-                        Text(
-                            if (line.kind == "remote_request") "🙋 ${nameOf(line.memberHex)} asks for the remote"
-                            else "${nameOf(line.memberHex)}: ${line.text}",
-                            style = MaterialTheme.typography.bodySmall, color = PlayerOnBackground.copy(alpha = 0.7f),
-                        )
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(
-                            chatText, { if (it.length <= 500) chatText = it },
-                            label = { Text("Say something (${chatText.length}/500)") },
-                            modifier = Modifier.weight(1f), singleLine = true,
-                        )
-                        FilledIconButton(onClick = { vm.sendCouchChat(chatText); chatText = "" }, enabled = chatText.isNotBlank(), shape = CircleShape) { Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send") }
+    var showPicker by remember { mutableStateOf(false) }
+    val on = tv != null && tv.isOn
+    val item = if (on) s.watchItems.firstOrNull { it.itemIdHex.equals(tv!!.itemIdHex, ignoreCase = true) } else null
+    val nowSec = System.currentTimeMillis() / 1000
+    val runtime = item?.runtimeSeconds ?: 0L
+    val standingBy = on && win.tinyweb.wire.TvMath.isStandingBy(tv!!, runtime, nowSec)
+    Column(
+        Modifier.fillMaxWidth().glass(RoundedCornerShape(20.dp)).padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Icon(Icons.Filled.Tv, contentDescription = null, modifier = Modifier.size(24.dp))
+            Text("Living Room TV", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+            if (on) {
+                Text(
+                    tvStatusLabel(standingBy, tv!!.status),
+                    style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        if (!on) {
+            Text("TV is off", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Button(onClick = { showPicker = true }, modifier = Modifier.fillMaxWidth()) {
+                Icon(Icons.Filled.Tv, contentDescription = null, modifier = Modifier.size(18.dp))
+                Text("Put something on", modifier = Modifier.padding(start = 8.dp))
+            }
+        } else {
+            Row(
+                Modifier.fillMaxWidth().clickable { vm.sitOnCouch(); vm.openTvPlayer() },
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                val poster = item?.let { s.posters[it.posterBlobHex.lowercase()] }
+                Box(
+                    Modifier.size(width = 96.dp, height = 54.dp).clip(RoundedCornerShape(10.dp))
+                        .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.15f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (poster != null) {
+                        Image(poster.asImageBitmap(), contentDescription = null, Modifier.fillMaxSize(), contentScale = androidx.compose.ui.layout.ContentScale.Crop)
+                    } else {
+                        Icon(Icons.Filled.Tv, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text(item?.title ?: "On TV", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold, maxLines = 2)
+                    if (standingBy) {
+                        Text(tvStandingByText(item?.title), style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Text(
+                        formatTvPosition(win.tinyweb.wire.TvMath.displayPositionSeconds(tv!!, runtime, nowSec)),
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text("Remote: ${nameOf(tv!!.remoteMemberHex)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (s.couchSeats.isNotEmpty()) {
+                        Text(
+                            "On the couch: ${s.couchSeats.joinToString(", ") { nameOf(it.memberHex) }}",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2,
+                        )
+                    }
+                }
+                Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
+            }
+            Text("Tap to join the TV", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        s.tvNotice?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = Color(0xFFFF9800)) }
+        s.tvRefusal?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+    }
+    if (showPicker) {
+        // The library picker (iOS TVLibraryPicker, "Put on the TV"):
+        // a plain list of shelf rows with a Cancel action.
+        Column(
+            Modifier.fillMaxWidth().glass(RoundedCornerShape(20.dp)).padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = { showPicker = false }) { Text("Cancel") }
+                Text("Put on the TV", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+            }
+            if (s.watchItems.isEmpty()) Text("Nothing on the shelf yet — add a video from the shelf below.")
+            s.watchItems.forEach { pickerItem ->
+                WatchPickerRow(s, pickerItem, onClick = { showPicker = false; vm.turnOnTv(pickerItem) }, contentColor = MaterialTheme.colorScheme.onSurface)
             }
         }
     }
@@ -1191,6 +1188,9 @@ private fun LivingRoomScreen(vm: AppViewModel, s: UiState) {
     fun appOn(name: String) = apps == null || name in apps
     Column(Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         BackTitleRow("Living Room") { vm.goHouse() }
+        // iOS LivingRoomView order: the TV first, then the photo
+        // wall, the other groups, and the family bulletin.
+        TvCard(vm, s)
         if (appOn("photos")) {
             GlassRoomCard(onClick = { vm.openPhotoWall() }, modifier = Modifier.fillMaxWidth()) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -1211,7 +1211,7 @@ private fun LivingRoomScreen(vm: AppViewModel, s: UiState) {
             // Nov 20, 2026): the lobby lives in the game
             // room only. The bulletin card above is chat.
         } ?: Text("No bulletin yet — it is created once a second member joins.")
-        Text("Groups", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+        Text("Other groups", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
         s.groups.filter { it.groupIdHex != s.bulletin?.groupIdHex }.forEach { g ->
             Card(onClick = { vm.openGroupChat(g) }, modifier = Modifier.fillMaxWidth()) { Column(Modifier.padding(14.dp)) {
                 Text(g.name, fontWeight = FontWeight.SemiBold); Text("${g.membersHex.size} members")
@@ -1219,7 +1219,6 @@ private fun LivingRoomScreen(vm: AppViewModel, s: UiState) {
             } }
         }
         if (s.groups.isEmpty()) Text("No group conversations yet.")
-        TvCard(vm, s)
         ShelfList(vm, s)
     }
 }
