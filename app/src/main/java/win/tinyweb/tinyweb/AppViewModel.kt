@@ -44,6 +44,11 @@ import win.tinyweb.wire.NodeHttpException
 import win.tinyweb.wire.RefreshRetry
 import win.tinyweb.wire.NodeUser
 import win.tinyweb.wire.VisibilityLevel
+import win.tinyweb.wire.RemoteInvite
+import win.tinyweb.wire.RemoteInviteLink
+import win.tinyweb.wire.RemoteInviteLinkCodec
+import win.tinyweb.wire.RemoteInviteRecord
+import win.tinyweb.wire.RemoteSealedPayload
 import win.tinyweb.wire.NodePhotoComment
 import win.tinyweb.wire.NodePhotoPost
 import win.tinyweb.wire.NodeWallPhoto
@@ -300,6 +305,17 @@ data class UiState(
     val photoImages: Map<String, android.graphics.Bitmap> = emptyMap(),
     val wallPhotoFailedIds: Set<String> = emptySet(),
     val photoDetailBlobId: String = "",
+    // Remote invites (link + 3 words): founder card on the Front Door, joiner card on first run.
+    val remoteAddEnabled: Boolean? = null,
+    val remoteInviteStatus: RemoteInviteRecord? = null,
+    val remoteInviteWords: List<String>? = null,
+    val remoteInviteLink: String? = null,
+    val remoteInviteError: String? = null,
+    val isRemoteInviteBusy: Boolean = false,
+    val remoteJoinLink: RemoteInviteLink? = null,
+    val remoteJoinError: String? = null,
+    val remoteJoinPreview: RemoteSealedPayload? = null,
+    val remoteJoinPreviewFailed: Boolean = false,
     // Backup key (Utility Room, BK2): registered state, plain-words error, busy flag.
     val backupKeyStatus: BackupKeyStatus? = null,
     val backupKeyError: String? = null,
@@ -334,6 +350,15 @@ internal fun setOutErrorMessage(error: Throwable, gameName: String): String {
         }
     }
     return "$gameName didn't set out — $reason."
+}
+
+/** Box refusal text verbatim when the box sent one, else plain words (iOS `remoteBoxMessage`). */
+internal fun remoteBoxMessage(error: Exception): String {
+    if (error is NodeHttpException) {
+        val trimmed = error.serverError?.trim().orEmpty()
+        if (trimmed.isNotEmpty()) return trimmed
+    }
+    return HumanError.forThrowable(error)
 }
 
 /**
@@ -4316,6 +4341,241 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         return FamilyPermissions.canRevokeDevice(myFamilyRole(), identity()?.memberHex(), target, device)
     }
 
+    // ---- Remote invites (link + 3 words) ----
+
+    /** Sponsors for the fledgling picker: every roster member. */
+    fun remoteInviteSponsors(): List<NodeFamilyRole> = _state.value.familyRoles
+
+    fun loadRemoteInviteState() {
+        if (!isFamilyFounder()) return
+        val id = identity() ?: return
+        if (!id.enrolled) return
+        val familyIndex = _state.value.activeFamily
+        viewModelScope.launch {
+            _state.update { it.copy(isRemoteInviteBusy = true, remoteInviteError = null) }
+            try {
+                val enabled = withContext(Dispatchers.IO) { client().remoteAdd(id) }.enabled
+                if (_state.value.activeFamily != familyIndex) return@launch
+                _state.update { it.copy(remoteAddEnabled = enabled) }
+            } catch (e: Exception) {
+                if (_state.value.activeFamily != familyIndex) return@launch
+                _state.update { it.copy(remoteInviteError = remoteBoxMessage(e), isRemoteInviteBusy = false) }
+                return@launch
+            } finally {
+                _state.update { it.copy(isRemoteInviteBusy = false) }
+            }
+            refreshRemoteInviteStatus()
+        }
+    }
+
+    fun refreshRemoteInviteStatus() {
+        val id = identity() ?: return
+        if (!id.enrolled) return
+        val familyIndex = _state.value.activeFamily
+        viewModelScope.launch {
+            try {
+                val status = withContext(Dispatchers.IO) { client().remoteInviteStatus(id) }
+                if (_state.value.activeFamily != familyIndex) return@launch
+                val invite = status.invite
+                val sealed = invite?.sealedPayload
+                _state.update {
+                    it.copy(
+                        remoteInviteStatus = invite,
+                        remoteAddEnabled = status.remoteAddEnabled,
+                        remoteInviteLink = if (invite != null && sealed != null) {
+                            RemoteInviteLinkCodec.buildLink(nodeUrlFor(), invite.inviteId, sealed)
+                        } else it.remoteInviteLink,
+                    )
+                }
+            } catch (e: Exception) {
+                if (e is NodeHttpException && e.statusCode == 404) {
+                    if (_state.value.activeFamily == familyIndex) _state.update { it.copy(remoteInviteStatus = null) }
+                    return@launch
+                }
+                if (_state.value.activeFamily != familyIndex) return@launch
+                // A status refresh failure keeps the last known card.
+                if (_state.value.remoteInviteStatus == null) {
+                    _state.update { it.copy(remoteInviteError = remoteBoxMessage(e)) }
+                }
+            }
+        }
+    }
+
+    fun setRemoteAdd(enabled: Boolean) {
+        if (!isFamilyFounder()) {
+            _state.update { it.copy(remoteInviteError = "Only the founder can change this.") }
+            return
+        }
+        val id = identity() ?: return
+        val familyIndex = _state.value.activeFamily
+        viewModelScope.launch {
+            _state.update { it.copy(isRemoteInviteBusy = true, remoteInviteError = null) }
+            try {
+                val stored = withContext(Dispatchers.IO) { client().setRemoteAdd(id, enabled) }
+                if (_state.value.activeFamily != familyIndex) return@launch
+                _state.update { it.copy(remoteAddEnabled = stored.enabled) }
+            } catch (e: Exception) {
+                if (_state.value.activeFamily == familyIndex) _state.update { it.copy(remoteInviteError = remoteBoxMessage(e)) }
+            } finally {
+                _state.update { it.copy(isRemoteInviteBusy = false) }
+            }
+        }
+    }
+
+    fun createRemoteInvite(role: String, kind: String, sponsorHex: String?) {
+        if (!isFamilyFounder()) {
+            _state.update { it.copy(remoteInviteError = "Only the founder may issue a remote invite") }
+            return
+        }
+        if (role == "fledgling" && sponsorHex.isNullOrBlank()) {
+            _state.update { it.copy(remoteInviteError = "Pick a sponsor for the fledgling first.") }
+            return
+        }
+        val id = identity() ?: return
+        val familyIndex = _state.value.activeFamily
+        viewModelScope.launch {
+            _state.update { it.copy(isRemoteInviteBusy = true, remoteInviteError = null) }
+            try {
+                val prepared = withContext(Dispatchers.IO) {
+                    val c = client()
+                    val householdId = try { c.remoteInviteStatus(id).householdId } catch (e: Exception) { null }
+                        ?.takeIf { it.isNotBlank() } ?: id.memberHex()
+                    val p = RemoteInvite.prepareInvite(
+                        id, role, kind, sponsorHex, householdId, nodeUrlFor(),
+                        System.currentTimeMillis() / 1000,
+                    )
+                    c.issueRemoteInvite(id, p.body)
+                    p
+                }
+                if (_state.value.activeFamily != familyIndex) return@launch
+                _state.update {
+                    it.copy(
+                        remoteInviteWords = prepared.words, remoteInviteLink = prepared.link,
+                        remoteInviteStatus = prepared.record,
+                    )
+                }
+            } catch (e: Exception) {
+                if (_state.value.activeFamily != familyIndex) return@launch
+                _state.update { it.copy(remoteInviteError = remoteBoxMessage(e)) }
+                if (e is NodeHttpException && e.statusCode == 409) refreshRemoteInviteStatus()
+            } finally {
+                _state.update { it.copy(isRemoteInviteBusy = false) }
+            }
+        }
+    }
+
+    fun cancelRemoteInvite() {
+        val inviteId = _state.value.remoteInviteStatus?.inviteId ?: return
+        if (!isFamilyFounder()) {
+            _state.update { it.copy(remoteInviteError = "Only the founder may cancel a remote invite") }
+            return
+        }
+        val id = identity() ?: return
+        val familyIndex = _state.value.activeFamily
+        viewModelScope.launch {
+            _state.update { it.copy(isRemoteInviteBusy = true, remoteInviteError = null) }
+            try {
+                withContext(Dispatchers.IO) { client().cancelRemoteInvite(id, inviteId) }
+                if (_state.value.activeFamily != familyIndex) return@launch
+                _state.update { it.copy(remoteInviteStatus = null, remoteInviteLink = null, remoteInviteWords = null) }
+            } catch (e: Exception) {
+                if (_state.value.activeFamily == familyIndex) _state.update { it.copy(remoteInviteError = remoteBoxMessage(e)) }
+            } finally {
+                _state.update { it.copy(isRemoteInviteBusy = false) }
+            }
+        }
+    }
+
+    fun hideRemoteInviteWords() = _state.update { it.copy(remoteInviteWords = null) }
+
+    // -- Joiner remote redeem --
+
+    fun handleRemoteInviteText(raw: String) {
+        try {
+            val link = RemoteInviteLinkCodec.parse(raw)
+            _state.update {
+                it.copy(remoteJoinLink = link, remoteJoinError = null, remoteJoinPreview = null, remoteJoinPreviewFailed = false)
+            }
+        } catch (e: Exception) {
+            _state.update {
+                it.copy(
+                    remoteJoinLink = null,
+                    remoteJoinError = "That link is not a complete invite link. Paste the whole link and try again.",
+                )
+            }
+        }
+    }
+
+    fun handleRemoteInviteUrl(url: String) = handleRemoteInviteText(url)
+
+    fun clearRemoteJoin() = _state.update {
+        it.copy(remoteJoinLink = null, remoteJoinError = null, remoteJoinPreview = null, remoteJoinPreviewFailed = false)
+    }
+
+    /** Local unseal preview. Failure never blocks the redeem (the box counts the attempt). */
+    fun previewRemoteJoin(words: List<String>) {
+        val link = _state.value.remoteJoinLink ?: return
+        try {
+            val key = RemoteInvite.wordKey(link.inviteId, words)
+            val preview = RemoteInvite.unseal(link.sealedPayload, key)
+            _state.update { it.copy(remoteJoinPreview = preview, remoteJoinPreviewFailed = false) }
+        } catch (e: Exception) {
+            _state.update { it.copy(remoteJoinPreview = null, remoteJoinPreviewFailed = true) }
+        }
+    }
+
+    fun submitRemoteRedeem(words: List<String>, displayName: String) {
+        val link = _state.value.remoteJoinLink ?: return
+        val name = displayName.trim()
+        if (name.isEmpty()) {
+            _state.update { it.copy(remoteJoinError = "Enter your name.") }
+            return
+        }
+        val trimmedWords = words.map { it.trim() }
+        if (trimmedWords.size != 3 || trimmedWords.any { it.isEmpty() }) {
+            _state.update { it.copy(remoteJoinError = "Enter all three words.") }
+            return
+        }
+        val nodeBase = link.nodeBase
+        if (nodeBase.isNullOrBlank() || !(nodeBase.startsWith("http://") || nodeBase.startsWith("https://"))) {
+            _state.update {
+                it.copy(remoteJoinError = "That link does not say where the family box is. Paste the whole link and try again.")
+            }
+            return
+        }
+        viewModelScope.launch {
+            _state.update { it.copy(busy = true, remoteJoinError = null) }
+            try {
+                val fam = withContext(Dispatchers.IO) {
+                    val joiner = Identity.generate(name)
+                    val c = NodeClient(nodeBase, BuildConfig.TW_DEV_KEY)
+                    val wordKey = RemoteInvite.wordKey(link.inviteId, trimmedWords)
+                    val result = c.remoteRedeem(joiner, link.inviteId, Hex.encode(wordKey))
+                    if (!result.isEnrolled) throw IllegalStateException("The family box sent an incomplete reply. Try again.")
+                    val pin = c.tlsPinFromResponse(null)
+                    Family(joiner.copy(enrolled = true, nodeBaseUrl = nodeBase), null, tlsCertSha256 = pin)
+                }
+                fam.lastEntered["__init__"] = System.currentTimeMillis() / 1000
+                val fams = _state.value.families + fam
+                _state.update {
+                    it.copy(
+                        families = fams, activeFamily = fams.lastIndex, screen = Screen.HOUSE,
+                        remoteJoinLink = null, remoteJoinError = null, remoteJoinPreview = null,
+                        remoteJoinPreviewFailed = false, pairingCode = null, enrollmentStatus = null,
+                    )
+                }
+                groupSessions = GroupSessions(fam.identity); persist()
+                PushRegistrar.registerCurrentToken(getApplication())
+                try { loadHouseInternal() } catch (e: Exception) { /* house reload is best-effort after enrollment */ }
+            } catch (e: Exception) {
+                android.util.Log.w("TinyWeb", "remote redeem failed: ${HumanError.detail(e)}")
+                _state.update { it.copy(remoteJoinError = remoteBoxMessage(e)) }
+            } finally {
+                _state.update { it.copy(busy = false) }
+            }
+        }
+    }
+
     /** Loads roles + visibility (admin list, else own single row); last-good stays on failure. */
     fun loadPeoplePermissions() {
         val id = identity() ?: return
@@ -4971,7 +5231,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         callMachine?.endCall(); callMachine = null; callSince = 0L; closeCallEngine()
         val missed = fams.getOrNull(index)?.missedCalls?.toMap() ?: emptyMap()
         _state.update { it.copy(call = CallSnapshot(), missedCalls = missed, callError = null) }
-        _state.update { it.copy(activeFamily = index, screen = if (id?.enrolled == true) Screen.HOUSE else Screen.PENDING, members = emptyList(), groups = emptyList(), bulletin = null, chatLines = emptyList(), replyTo = null, locations = emptyList(), placeNames = emptyMap(), locationMessage = null, rsvpsByEvent = emptyMap(), rsvpErrorsByEvent = emptyMap(), rsvpPostingEventIds = emptySet(), chores = emptyList(), choresError = null, choreNotice = null, chorePostingIds = emptySet(), familyRoles = emptyList(), houseLoadBanner = null, wallPosts = emptyList(), wallPhotos = emptyList(), unseenPhotoCount = 0, photoWallError = null, wallPhotoPostError = null, isPostingWallPhoto = false, feedComments = emptyMap(), feedCommentErrors = emptyMap(), photoImages = emptyMap(), wallPhotoFailedIds = emptySet(), photoDetailBlobId = "", announcements = emptyList(), announcementsError = null, intercomNotice = null, pairingCode = fams.getOrNull(index)?.pairingCode, parentInviteId = fams.getOrNull(index)?.parentInviteId, parentInviteCreatedAt = fams.getOrNull(index)?.parentInviteCreatedAt ?: 0L, expectedJoinerName = null, nearbyJoiners = emptyList(), backupKeyStatus = null, backupKeyError = null, isBackupKeyBusy = false, pendingBackupFileData = null, backupRecoveryError = null, isRecoveringWithBackup = false) }
+        _state.update { it.copy(activeFamily = index, screen = if (id?.enrolled == true) Screen.HOUSE else Screen.PENDING, members = emptyList(), groups = emptyList(), bulletin = null, chatLines = emptyList(), replyTo = null, locations = emptyList(), placeNames = emptyMap(), locationMessage = null, rsvpsByEvent = emptyMap(), rsvpErrorsByEvent = emptyMap(), rsvpPostingEventIds = emptySet(), chores = emptyList(), choresError = null, choreNotice = null, chorePostingIds = emptySet(), familyRoles = emptyList(), houseLoadBanner = null, wallPosts = emptyList(), wallPhotos = emptyList(), unseenPhotoCount = 0, photoWallError = null, wallPhotoPostError = null, isPostingWallPhoto = false, feedComments = emptyMap(), feedCommentErrors = emptyMap(), photoImages = emptyMap(), wallPhotoFailedIds = emptySet(), photoDetailBlobId = "", announcements = emptyList(), announcementsError = null, intercomNotice = null, pairingCode = fams.getOrNull(index)?.pairingCode, parentInviteId = fams.getOrNull(index)?.parentInviteId, parentInviteCreatedAt = fams.getOrNull(index)?.parentInviteCreatedAt ?: 0L, expectedJoinerName = null, nearbyJoiners = emptyList(), backupKeyStatus = null, backupKeyError = null, isBackupKeyBusy = false, pendingBackupFileData = null, backupRecoveryError = null, isRecoveringWithBackup = false, remoteAddEnabled = null, remoteInviteStatus = null, remoteInviteWords = null, remoteInviteLink = null, remoteInviteError = null, isRemoteInviteBusy = false, remoteJoinLink = null, remoteJoinError = null, remoteJoinPreview = null, remoteJoinPreviewFailed = false) }
         persist(); syncLocationRuntime(); if (id?.enrolled == true) loadHouse() else if (fams.getOrNull(index)?.pairingCode != null) startPolling()
     }
 

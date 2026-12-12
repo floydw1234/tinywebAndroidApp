@@ -198,12 +198,21 @@ class MainActivity : ComponentActivity() {
             }
         }
         handleWakeIntent(intent)
+        handleRemoteIntent(intent)
     }
 
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
         handleWakeIntent(intent)
+        handleRemoteIntent(intent)
+    }
+
+    /** A remote-invite link opened with the app hands its link text to the joiner card (paste stays the reliable path). */
+    private fun handleRemoteIntent(intent: android.content.Intent?) {
+        val raw = intent?.dataString ?: return
+        if (!raw.contains("/remote/")) return
+        appViewModel.handleRemoteInviteText(raw)
     }
 
     /** K24: a call wake's full-screen intent hands its call id to the call engine paths. */
@@ -711,6 +720,7 @@ private fun FirstRunScreen(vm: AppViewModel, s: UiState) {
         } else {
             ScannedNameStepContent(vm, s)
         }
+        RemoteJoinCard(vm, s)
         if (s.screen == Screen.ADD_FAMILY) IconPillButton(Icons.AutoMirrored.Filled.ArrowBack, "Back", onClick = { vm.goHouse() }, modifier = Modifier.fillMaxWidth())
         if (s.busy) Text("Working…")
     }
@@ -2006,6 +2016,198 @@ private fun SetUpFamilyCard(vm: AppViewModel) {
     }
 }
 
+/** Founder card on the Front Door: remote-add switch, create form, one-time words, and the waiting card. Founders only. */
+@Composable
+private fun RemoteInviteFounderCard(vm: AppViewModel, s: UiState) {
+    var role by remember { mutableStateOf("user") }
+    var kind by remember { mutableStateOf("resident") }
+    var sponsorHex by remember { mutableStateOf("") }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    LaunchedEffect(s.activeFamily) { vm.loadRemoteInviteState() }
+    LaunchedEffect(s.remoteInviteStatus?.inviteId, s.remoteInviteWords) {
+        if (s.remoteInviteStatus != null && s.remoteInviteWords == null) {
+            while (true) { delay(5_000); vm.refreshRemoteInviteStatus() }
+        }
+    }
+    androidx.compose.runtime.DisposableEffect(Unit) { onDispose { vm.hideRemoteInviteWords() } }
+    fun copyLink(link: String) {
+        val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+        cm.setPrimaryClip(android.content.ClipData.newPlainText("TinyWeb invite link", link))
+    }
+    fun shareLink(link: String) {
+        val intent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+            type = "text/plain"; putExtra(android.content.Intent.EXTRA_TEXT, link)
+        }
+        context.startActivity(android.content.Intent.createChooser(intent, "Share invite link"))
+    }
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Invite someone remotely", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            s.remoteInviteError?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+            val status = s.remoteInviteStatus
+            val words = s.remoteInviteWords
+            val link = s.remoteInviteLink
+            if (status != null) {
+                if (words != null && link != null) {
+                    RemoteInviteWordsCard(words, link, onCopy = { copyLink(link) }, onShare = { shareLink(link) }, onHide = { vm.hideRemoteInviteWords() })
+                } else {
+                    Text("Waiting for them to join", fontWeight = FontWeight.SemiBold)
+                    status.role?.let { Text("Role: ${familyRoleDisplayName(it)}", style = MaterialTheme.typography.bodyMedium) }
+                    status.membershipKind?.let {
+                        Text("Kind: ${win.tinyweb.wire.RemoteInviteKind.fromWire(it)?.displayName ?: it}", style = MaterialTheme.typography.bodyMedium)
+                    }
+                    if (status.role == "fledgling") status.sponsor?.let {
+                        Text("Sponsor: ${vm.memberDisplayName(it)}", style = MaterialTheme.typography.bodyMedium)
+                    }
+                    status.expiresAt?.let {
+                        Text(win.tinyweb.wire.RemoteInvite.expiryText(it, System.currentTimeMillis() / 1000), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Text("Wrong-word attempts so far: ${status.failedAttempts} of ${status.failedAttemptsMax}", style = MaterialTheme.typography.bodyMedium)
+                    if (link != null) {
+                        Text(link, style = MaterialTheme.typography.bodySmall)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(onClick = { copyLink(link) }) { Text("Copy Link") }
+                            OutlinedButton(onClick = { shareLink(link) }) { Text("Share") }
+                        }
+                    }
+                    OutlinedButton(onClick = { vm.refreshRemoteInviteStatus() }, enabled = !s.isRemoteInviteBusy, modifier = Modifier.fillMaxWidth()) { Text("Check again") }
+                }
+                Button(
+                    onClick = { vm.cancelRemoteInvite() }, enabled = !s.isRemoteInviteBusy, modifier = Modifier.fillMaxWidth(),
+                    colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                ) { Text("Cancel invite") }
+            } else if (words != null && link != null) {
+                RemoteInviteWordsCard(words, link, onCopy = { copyLink(link) }, onShare = { shareLink(link) }, onHide = { vm.hideRemoteInviteWords() })
+            } else {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Allow remote invites", Modifier.weight(1f))
+                    Switch(
+                        checked = s.remoteAddEnabled == true,
+                        onCheckedChange = { vm.setRemoteAdd(it) },
+                        enabled = !s.isRemoteInviteBusy,
+                    )
+                }
+                Text(
+                    if (s.remoteAddEnabled == true) "Remote invites are on. Someone with the link and the 3 words can join."
+                    else "Remote invites are off. Turn this on to invite someone who is not here.",
+                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (s.remoteAddEnabled == true) {
+                    Text("Who are you inviting?", fontWeight = FontWeight.SemiBold)
+                    listOf("user" to "Member", "super_user" to "Super user", "fledgling" to "Fledgling").forEach { (value, label) ->
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            RadioButton(selected = role == value, onClick = { role = value }, enabled = !s.isRemoteInviteBusy)
+                            Text(label)
+                        }
+                    }
+                    listOf("resident" to "Resident", "helper" to "Helper").forEach { (value, label) ->
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            RadioButton(selected = kind == value, onClick = { kind = value }, enabled = !s.isRemoteInviteBusy)
+                            Text(label)
+                        }
+                    }
+                    if (role == "fledgling") {
+                        Text("Sponsor", fontWeight = FontWeight.SemiBold)
+                        if (sponsorHex.isEmpty()) Text("Pick a sponsor", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        vm.remoteInviteSponsors().forEach { entry ->
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                RadioButton(
+                                    selected = sponsorHex.equals(entry.memberHex, ignoreCase = true),
+                                    onClick = { sponsorHex = entry.memberHex },
+                                    enabled = !s.isRemoteInviteBusy,
+                                )
+                                Text(vm.memberDisplayName(entry.memberHex))
+                            }
+                        }
+                    }
+                    Button(
+                        onClick = { vm.createRemoteInvite(role, kind, sponsorHex.ifEmpty { null }) },
+                        enabled = !s.isRemoteInviteBusy && (role != "fledgling" || sponsorHex.isNotEmpty()),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("Create invite") }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RemoteInviteWordsCard(words: List<String>, link: String, onCopy: () -> Unit, onShare: () -> Unit, onHide: () -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("Tell them these 3 words by voice", fontWeight = FontWeight.SemiBold)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            words.forEach { word ->
+                Card { Text(word, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) }
+            }
+        }
+        Text(
+            "Tell them by voice, never in the link. The words cannot be shown again after you leave this screen — if lost, cancel and reissue.",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error,
+        )
+        Text("Send them this link by text:", fontWeight = FontWeight.SemiBold)
+        Text(link, style = MaterialTheme.typography.bodySmall)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = onCopy) { Text("Copy Link") }
+            OutlinedButton(onClick = onShare) { Text("Share") }
+        }
+        OutlinedButton(onClick = onHide, modifier = Modifier.fillMaxWidth()) { Text("I have told them — hide words") }
+    }
+}
+
+/** Joiner card on the pre-enrollment gate: paste a link, type the 3 words, preview, then join. */
+@Composable
+private fun RemoteJoinCard(vm: AppViewModel, s: UiState) {
+    var pastedLink by remember { mutableStateOf("") }
+    var word1 by remember { mutableStateOf("") }
+    var word2 by remember { mutableStateOf("") }
+    var word3 by remember { mutableStateOf("") }
+    var name by remember { mutableStateOf("") }
+    val words = listOf(word1, word2, word3)
+    val wordsComplete = words.all { it.isNotBlank() }
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Join with a link", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            Text("Paste the invite link you were sent, then type the 3 words you were told by voice.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (s.remoteJoinLink == null) {
+                OutlinedTextField(pastedLink, { pastedLink = it }, label = { Text("Paste the invite link") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                Button(
+                    onClick = { vm.handleRemoteInviteText(pastedLink) },
+                    enabled = pastedLink.isNotBlank(), modifier = Modifier.fillMaxWidth(),
+                ) { Text("Use this link") }
+            } else {
+                Text("Type the 3 words", fontWeight = FontWeight.SemiBold)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(word1, { word1 = it }, label = { Text("word") }, modifier = Modifier.weight(1f), singleLine = true)
+                    OutlinedTextField(word2, { word2 = it }, label = { Text("word") }, modifier = Modifier.weight(1f), singleLine = true)
+                    OutlinedTextField(word3, { word3 = it }, label = { Text("word") }, modifier = Modifier.weight(1f), singleLine = true)
+                }
+                val preview = s.remoteJoinPreview
+                if (preview != null) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text("This invite is for:", fontWeight = FontWeight.SemiBold)
+                        Text("Role: ${familyRoleDisplayName(preview.role)}", style = MaterialTheme.typography.bodyMedium)
+                        Text("Kind: ${win.tinyweb.wire.RemoteInviteKind.fromWire(preview.membershipKind)?.displayName ?: preview.membershipKind}", style = MaterialTheme.typography.bodyMedium)
+                        Text("Household: ${preview.householdId}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                } else if (s.remoteJoinPreviewFailed) {
+                    Text("We could not read this invite with those words. You can still try joining — the family box will check the words.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                }
+                OutlinedButton(onClick = { vm.previewRemoteJoin(words) }, enabled = wordsComplete, modifier = Modifier.fillMaxWidth()) { Text("Check invite") }
+                OutlinedTextField(name, { name = it }, label = { Text("Your name") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                Button(
+                    onClick = { vm.submitRemoteRedeem(words, name) },
+                    enabled = !s.busy && wordsComplete && name.isNotBlank(), modifier = Modifier.fillMaxWidth(),
+                ) { Text("Join") }
+                OutlinedButton(
+                    onClick = { vm.clearRemoteJoin(); pastedLink = ""; word1 = ""; word2 = ""; word3 = "" },
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("Start over") }
+            }
+            s.remoteJoinError?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+        }
+    }
+}
+
 /**
  * The front door: joining lives here, like on the
  * iPhone — your families, setting up another family,
@@ -2020,6 +2222,7 @@ private fun FrontDoorScreen(vm: AppViewModel, s: UiState) {
         YourFamiliesCard(vm, s)
         SetUpFamilyCard(vm)
         if (s.identity?.enrolled == true) InviteSomeoneSection(vm, s)
+        if (s.identity?.enrolled == true && vm.isFamilyFounder()) RemoteInviteFounderCard(vm, s)
     }
 }
 
