@@ -868,7 +868,7 @@ private fun HouseScreen(vm: AppViewModel, s: UiState) {
     var showIntercom by remember { mutableStateOf(false) }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text("House", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+            Text(ClanSpaces.houseTitle(vm.isClan()), style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
             if (vm.iAmHouseholdParent()) {
                 TextButton(onClick = { vm.clearIntercomNotice(); showIntercom = true }) { IconText(Icons.Filled.Campaign, "Intercom") }
             }
@@ -884,6 +884,7 @@ private fun HouseScreen(vm: AppViewModel, s: UiState) {
             AnnouncementBanner(vm, banner)
         }
         if (!vm.iAmHelper()) {
+        if (ClanSpaces.showsBedrooms(vm.isClan())) {
         Text("Bedrooms", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             items(bedroomsForViewer(s.members, s.identity?.memberHex(), vm.iAmHelper()), key = { it.pubkeyHex }) { m ->
@@ -899,13 +900,14 @@ private fun HouseScreen(vm: AppViewModel, s: UiState) {
             }
         }
         }
+        }
         if (appOn("messages")) GlassRoomCard(onClick = { vm.openLivingRoom() }, modifier = Modifier.fillMaxWidth()) {
             // The iPhone's card: sofa icon, "Family
             // bulletin", chevron.
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Icon(Icons.Filled.Weekend, contentDescription = null, modifier = Modifier.size(28.dp))
                 Column(Modifier.weight(1f)) {
-                    Text("Living Room", fontWeight = FontWeight.SemiBold); Text("Family bulletin")
+                    Text("Living Room", fontWeight = FontWeight.SemiBold); Text(if (vm.isClan()) "Clan bulletin" else "Family bulletin")
                     val b = s.bulletin?.let { s.badges[it.groupIdHex.lowercase()] } ?: 0
                     if (b > 0) Text("$b new in bulletin", color = MaterialTheme.colorScheme.primary)
                 }
@@ -918,7 +920,7 @@ private fun HouseScreen(vm: AppViewModel, s: UiState) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Icon(Icons.Filled.Kitchen, contentDescription = null, modifier = Modifier.size(28.dp))
                 Column(Modifier.weight(1f)) {
-                    Text("Kitchen", fontWeight = FontWeight.SemiBold); Text("Calendar on the fridge")
+                    Text(if (vm.isClan()) "Events" else "Kitchen", fontWeight = FontWeight.SemiBold); Text(if (vm.isClan()) "Clan events" else "Calendar on the fridge")
                 }
                 Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
@@ -940,7 +942,8 @@ private fun HouseScreen(vm: AppViewModel, s: UiState) {
         // The bottom row of the house, like the
         // iPhone's: the front door (letting people in
         // lives there) and the utility room (settings).
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        // No front door or utility room in a clan (P5).
+        if (ClanSpaces.showsUtilityRoom(vm.isClan())) Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             GlassRoomCard(onClick = { vm.openFrontDoor() }, modifier = Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Icon(Icons.Filled.DoorFront, contentDescription = null, modifier = Modifier.size(28.dp))
@@ -1195,7 +1198,8 @@ private fun LivingRoomScreen(vm: AppViewModel, s: UiState) {
         BackTitleRow("Living Room") { vm.goHouse() }
         // iOS LivingRoomView order: the TV first, then the photo
         // wall, the other groups, and the family bulletin.
-        TvCard(vm, s)
+        // Watch/TV stays home in this slice (P5 report).
+        if (ClanSpaces.showsWatchTv(vm.isClan())) TvCard(vm, s)
         if (appOn("photos")) {
             GlassRoomCard(onClick = { vm.openPhotoWall() }, modifier = Modifier.fillMaxWidth()) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -1210,7 +1214,7 @@ private fun LivingRoomScreen(vm: AppViewModel, s: UiState) {
         }
         s.bulletin?.let { b ->
             Card(onClick = { vm.openGroupChat(b) }, modifier = Modifier.fillMaxWidth()) { Column(Modifier.padding(14.dp)) {
-                Text("📋 Family bulletin — ${b.name}", fontWeight = FontWeight.SemiBold); Text("Everyone in the family")
+                Text(ClanSpaces.bulletinLabel(vm.isClan(), b.name), fontWeight = FontWeight.SemiBold); Text(if (vm.isClan()) "Everyone in the neighborhood" else "Everyone in the family")
             } }
             // No voice lobby in the living room (William,
             // Nov 20, 2026): the lobby lives in the game
@@ -1224,7 +1228,7 @@ private fun LivingRoomScreen(vm: AppViewModel, s: UiState) {
             } }
         }
         if (s.groups.isEmpty()) Text("No group conversations yet.")
-        ShelfList(vm, s)
+        if (ClanSpaces.showsWatchTv(vm.isClan())) ShelfList(vm, s)
     }
 }
 
@@ -1456,10 +1460,10 @@ private fun KitchenScreen(vm: AppViewModel, s: UiState) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             IconButton(onClick = { vm.goHouse() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
-            Text("Kitchen — Family calendar", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
-            IconButton(onClick = { vm.loadEvents(); vm.loadChores() }, enabled = !s.busy) { Icon(Icons.Filled.Refresh, contentDescription = "Refresh") }
+            Text(ClanSpaces.kitchenTitle(vm.isClan()), style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+            IconButton(onClick = { vm.loadEvents(); if (!vm.isClan()) vm.loadChores() }, enabled = !s.busy) { Icon(Icons.Filled.Refresh, contentDescription = "Refresh") }
         }
-        Card(onClick = { vm.openFamilyMap(null) }, modifier = Modifier.fillMaxWidth()) { Column(Modifier.padding(14.dp)) {
+        if (ClanSpaces.showsFamilyMap(vm.isClan())) Card(onClick = { vm.openFamilyMap(null) }, modifier = Modifier.fillMaxWidth()) { Column(Modifier.padding(14.dp)) {
             Text("🗺 Family map", fontWeight = FontWeight.SemiBold)
             Text(when (s.locations.size) {
                 0 -> "Nobody is sharing their location right now."
@@ -1467,7 +1471,7 @@ private fun KitchenScreen(vm: AppViewModel, s: UiState) {
                 else -> "${s.locations.size} people are sharing their location."
             }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         } }
-        ChoreChartSection(vm, s)
+        if (ClanSpaces.showsChores(vm.isClan())) ChoreChartSection(vm, s)
         LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(s.events, key = { it.eventIdHex }) { e -> Card(onClick = { detailEvent = e }, modifier = Modifier.fillMaxWidth()) { Column(Modifier.padding(12.dp)) {
                 Text(e.title, fontWeight = FontWeight.SemiBold); Text("${fmtEvent(e.startUnix)} → ${fmtEvent(e.endUnix)}")
