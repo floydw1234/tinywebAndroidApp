@@ -31,6 +31,20 @@ enum class FamilyKind(val wire: String) {
         /** Tolerant wire decode: unknown or absent values load as [HOME]. */
         fun fromWire(value: String?): FamilyKind =
             entries.firstOrNull { it.wire == value?.trim()?.lowercase() } ?: HOME
+
+        /** Dataset name of a hosted base (`.../d/<name>`), or null for a home base. */
+        fun hostedDatasetName(nodeBaseUrl: String?): String? {
+            val path = nodeBaseUrl?.trim()?.trimEnd('/') ?: return null
+            val marker = "/d/"
+            val idx = path.indexOf(marker)
+            if (idx < 0) return null
+            val name = path.substring(idx + marker.length).substringBefore('/').substringBefore('?')
+            return name.takeIf { it.isNotEmpty() }
+        }
+
+        /** Kind implied by a node base: a `/d/<name>` base is a hosted family. */
+        fun fromNodeBase(nodeBaseUrl: String?): FamilyKind =
+            if (hostedDatasetName(nodeBaseUrl) != null) HOSTED else HOME
     }
 }
 
@@ -68,20 +82,28 @@ data class Family(
     val dismissedAnnouncementId: String? = null,
     /** Where this family's dataset lives; defaults to its own box (see [FamilyKind]). */
     val kind: FamilyKind = FamilyKind.HOME,
+    /** Node-side household name from `GET /household/config`, cached per family for the switcher. */
+    val householdName: String? = null,
 ) {
     val id: String get() = identity.memberHex()
 
     /** List caption for non-home families; null for home families (iOS kindCaption). */
     val kindCaption: String? get() = kind.kindCaption
+
+    /** Trimmed household name, or null when the box has none (it sends `""` until set). */
+    val displayHouseholdName: String? get() = householdName?.trim()?.takeIf { it.isNotEmpty() }
+
+    /** Switcher title: the household name when known, else this member's display name. */
+    val switcherTitle: String get() = displayHouseholdName ?: identity.displayName
 }
 
 /**
  * One family's positional persisted line (fields joined by `|`, parsed by
  * index with defaults for trailing fields). Extracted from [FamilyStore] so
  * the format can be unit-tested without the Android Keystore; no field may
- * contain `|` or a newline. The dismissed announcement id owns index 25
- * and kind is the last field (index 26): lines without kind load as
- * [FamilyKind.HOME], and saves always write both.
+ * contain `|` or a newline. The dismissed announcement id owns index 25,
+ * kind index 26 and the cached household name index 27: lines without
+ * them load with the defaults, and saves always write all three.
  */
 object FamilyLineCodec {
     private const val SEP = "|"
@@ -109,6 +131,7 @@ object FamilyLineCodec {
             if (f.hasJoinedLobbyOnce) "1" else "0",
             f.dismissedAnnouncementId ?: "",
             f.kind.wire,
+            f.householdName ?: "",
         ).joinToString(SEP)
     }
 
@@ -136,6 +159,7 @@ object FamilyLineCodec {
             hasJoinedLobbyOnce = p.getOrNull(24) == "1",
             dismissedAnnouncementId = p.getOrNull(25)?.takeIf { it.isNotEmpty() },
             kind = FamilyKind.fromWire(p.getOrNull(26)),
+            householdName = p.getOrNull(27)?.takeIf { it.isNotEmpty() },
         )
     }
 }

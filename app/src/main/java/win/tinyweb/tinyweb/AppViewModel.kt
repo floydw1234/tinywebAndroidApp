@@ -527,6 +527,46 @@ fun familyRoleDisplayName(role: String): String = when (role) {
     else -> role
 }
 
+/** Caption shown to a helper in that family's house (P4 helper display). */
+const val HELPER_HOUSE_CAPTION: String = "you help run this house"
+
+/** Plain-words membership kind (`membership_kind` on the box). */
+fun membershipKindDisplayName(kind: String?): String = when (kind?.trim()?.lowercase()) {
+    "helper" -> "Helper"
+    "resident" -> "Resident"
+    null, "" -> "Resident"
+    else -> kind
+}
+
+/** This member's row in [roles], or null when roles have not loaded (case-insensitive). */
+fun myFamilyRoleRow(roles: List<NodeFamilyRole>, myMemberHex: String?): NodeFamilyRole? {
+    if (myMemberHex.isNullOrBlank()) return null
+    return roles.firstOrNull { it.memberHex.equals(myMemberHex, ignoreCase = true) }
+}
+
+/** True when [myMemberHex] helps run this house (P3 helper membership). */
+fun isHelperMember(roles: List<NodeFamilyRole>, myMemberHex: String?): Boolean =
+    myFamilyRoleRow(roles, myMemberHex)?.isHelper == true
+
+/**
+ * Bedrooms a viewer sees: every member except the viewer, and none at
+ * all for a helper — a helper has no room tab in that family.
+ */
+fun bedroomsForViewer(members: List<NodeUser>, myMemberHex: String?, isHelper: Boolean): List<NodeUser> =
+    if (isHelper) emptyList() else bedroomMembers(members, myMemberHex)
+
+/**
+ * Detail lines for one roles row: membership kind, sponsor and the
+ * remote-added mark are never dropped (audit row 19). [nameFor]
+ * resolves a member hex to a display name.
+ */
+fun familyRoleDetailLines(entry: NodeFamilyRole, nameFor: (String) -> String): List<String> = buildList {
+    add("Kind: ${membershipKindDisplayName(entry.membershipKind)}")
+    entry.sponsorHex?.takeIf { it.isNotBlank() }?.let { add("Sponsor: ${nameFor(it)}") }
+    if (entry.remoteAdded) add("Added remotely")
+    if (entry.remoteClearedAt != null) add("Remote mark cleared")
+}
+
 class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val store = FamilyStore(app)
     private val _state = MutableStateFlow(UiState())
@@ -543,7 +583,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val fams = store.loadAll(); val active = store.activeIndex().coerceIn(0, maxOf(0, fams.size - 1))
         val enrolled = fams.getOrNull(active)?.identity?.enrolled == true
         val missed = fams.getOrNull(active)?.missedCalls?.toMap() ?: emptyMap()
-        _state.update { it.copy(families = fams, activeFamily = active, screen = if (enrolled) Screen.HOUSE else if (fams.isEmpty()) Screen.FIRST_RUN else Screen.PENDING, nodeUrl = fams.getOrNull(active)?.identity?.nodeBaseUrl?.ifEmpty { it.nodeUrl } ?: it.nodeUrl, pairingCode = fams.getOrNull(active)?.pairingCode, enrollmentStatus = if (enrolled) null else "pending", parentInviteId = fams.getOrNull(active)?.parentInviteId, parentInviteCreatedAt = fams.getOrNull(active)?.parentInviteCreatedAt ?: 0L, missedCalls = missed) }
+        _state.update { it.copy(families = fams, activeFamily = active, screen = if (enrolled) Screen.HOUSE else if (fams.isEmpty()) Screen.FIRST_RUN else Screen.PENDING, nodeUrl = fams.getOrNull(active)?.identity?.nodeBaseUrl?.ifEmpty { it.nodeUrl } ?: it.nodeUrl, pairingCode = fams.getOrNull(active)?.pairingCode, enrollmentStatus = if (enrolled) null else "pending", parentInviteId = fams.getOrNull(active)?.parentInviteId, parentInviteCreatedAt = fams.getOrNull(active)?.parentInviteCreatedAt ?: 0L, missedCalls = missed, householdName = fams.getOrNull(active)?.displayHouseholdName) }
         if (enrolled) { syncLocationRuntime(); loadHouse(); startCallPolling(); PushRegistrar.registerCurrentToken(getApplication()) } else if (fams.getOrNull(active)?.pairingCode != null) startPolling()
     }
 
@@ -629,7 +669,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val (recoveryPub, recoverySec) = Crypto.generateEd25519Keypair()
         c.setupFounder(id, recoveryPub)
         pin = c.tlsPinFromResponse(null) ?: pin
-        val fam = Family(id.copy(enrolled = true, nodeBaseUrl = nodeUrl), Hex.encode(recoverySec), tlsCertSha256 = pin)
+        val fam = Family(id.copy(enrolled = true, nodeBaseUrl = nodeUrl), Hex.encode(recoverySec), tlsCertSha256 = pin, kind = FamilyKind.fromNodeBase(nodeUrl))
         fam.lastEntered["__init__"] = System.currentTimeMillis() / 1000
         val fams = _state.value.families + fam
         _state.update { it.copy(families = fams, activeFamily = fams.lastIndex, screen = Screen.HOUSE, notice = "Founder setup complete. You are the first member.", pairingCode = null) }
@@ -653,6 +693,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             pairingCode = result.code,
             pairingCertHex = result.certHex,
             tlsCertSha256 = pin,
+            kind = FamilyKind.fromNodeBase(nodeUrl),
         )
         fam.lastEntered["__init__"] = System.currentTimeMillis() / 1000
         val fams = _state.value.families + fam
@@ -1247,12 +1288,19 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 // transport/pin failures still throw and are recorded here.
                 val cfg = c.householdConfig(id)
                 val full = try { c.householdConfigFull(id) } catch (e: Exception) { null }
-                if (current()) _state.update {
-                    it.copy(
-                        enabledApps = cfg, configWarning = cfg == null,
-                        householdName = full?.householdName ?: it.householdName,
-                        datasetKind = full?.datasetKind ?: it.datasetKind,
-                    )
+                // The box sends "" until a name is set; blank reads as no name.
+                val fetchedName = full?.householdName?.trim()?.takeIf { it.isNotEmpty() }
+                if (current()) {
+                    if (fetchedName != null && family()?.displayHouseholdName != fetchedName) {
+                        updateActiveFamily { it.copy(householdName = fetchedName) }
+                    }
+                    _state.update {
+                        it.copy(
+                            enabledApps = cfg, configWarning = cfg == null,
+                            householdName = fetchedName ?: it.householdName,
+                            datasetKind = full?.datasetKind ?: it.datasetKind,
+                        )
+                    }
                 }
             },
             HouseStep("Bulletin", idempotent = false) {
@@ -1320,6 +1368,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         // already hidden, but other callers / stale state must not
         // open the own room either.
         if (isOwnBedroomMember(member.pubkeyHex, identity()?.memberHex())) return
+        // A helper has no bedroom/room tab in this family (P4).
+        if (iAmHelper()) return
         // K33: entering the room no longer clears the unread badge.
         // The badge lives on the room's Message button and clears when
         // the chat itself is opened (openDirectChat marks entered),
@@ -4122,6 +4172,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun iAmHouseholdParent(): Boolean =
         Chores.isParent(identity()?.memberHex(), _state.value.familyRoles)
 
+    /** True when this phone helps run this house (helper membership, P3/P4). */
+    fun iAmHelper(): Boolean =
+        isHelperMember(_state.value.familyRoles, identity()?.memberHex())
+
     /** True when this phone belongs to the kid a chore is assigned to. */
     fun isMyChore(chore: NodeChore): Boolean =
         Chores.isMyChore(chore, identity()?.memberHex())
@@ -4553,7 +4607,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     val result = c.remoteRedeem(joiner, link.inviteId, Hex.encode(wordKey))
                     if (!result.isEnrolled) throw IllegalStateException("The family box sent an incomplete reply. Try again.")
                     val pin = c.tlsPinFromResponse(null)
-                    Family(joiner.copy(enrolled = true, nodeBaseUrl = nodeBase), null, tlsCertSha256 = pin)
+                    Family(joiner.copy(enrolled = true, nodeBaseUrl = nodeBase), null, tlsCertSha256 = pin, kind = FamilyKind.fromNodeBase(nodeBase))
                 }
                 fam.lastEntered["__init__"] = System.currentTimeMillis() / 1000
                 val fams = _state.value.families + fam
@@ -5040,7 +5094,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 val stored = withContext(Dispatchers.IO) { client().setHouseholdConfigFull(id, null, trimmed) }
                 if (_state.value.activeFamily != familyIndex) return@launch
-                _state.update { it.copy(householdName = stored.householdName, enabledApps = stored.enabledApps, datasetKind = stored.datasetKind) }
+                val storedName = stored.householdName?.trim()?.takeIf { it.isNotEmpty() }
+                if (storedName != null) updateActiveFamily { it.copy(householdName = storedName) }
+                _state.update { it.copy(householdName = storedName, enabledApps = stored.enabledApps, datasetKind = stored.datasetKind) }
             } catch (e: Exception) {
                 if (_state.value.activeFamily != familyIndex) return@launch
                 _state.update { it.copy(familyPermissionsError = HumanError.forThrowable(e)) }
@@ -5201,7 +5257,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     NodeClient(nodeUrl, BuildConfig.TW_DEV_KEY).backupApprove(blessing)
                     // Positional Identity(member, memberSeed, device, deviceSeed, name, label, enrolled, nodeUrl).
                     val restored = Identity(keys.memberPubkey, keys.memberSeed, devicePub, deviceSec, name, "android", true, nodeUrl)
-                    Family(restored, null)
+                    Family(restored, null, kind = FamilyKind.fromNodeBase(nodeUrl))
                 }
                 val fams = _state.value.families + fam
                 _state.update {
@@ -5231,7 +5287,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         callMachine?.endCall(); callMachine = null; callSince = 0L; closeCallEngine()
         val missed = fams.getOrNull(index)?.missedCalls?.toMap() ?: emptyMap()
         _state.update { it.copy(call = CallSnapshot(), missedCalls = missed, callError = null) }
-        _state.update { it.copy(activeFamily = index, screen = if (id?.enrolled == true) Screen.HOUSE else Screen.PENDING, members = emptyList(), groups = emptyList(), bulletin = null, chatLines = emptyList(), replyTo = null, locations = emptyList(), placeNames = emptyMap(), locationMessage = null, rsvpsByEvent = emptyMap(), rsvpErrorsByEvent = emptyMap(), rsvpPostingEventIds = emptySet(), chores = emptyList(), choresError = null, choreNotice = null, chorePostingIds = emptySet(), familyRoles = emptyList(), houseLoadBanner = null, wallPosts = emptyList(), wallPhotos = emptyList(), unseenPhotoCount = 0, photoWallError = null, wallPhotoPostError = null, isPostingWallPhoto = false, feedComments = emptyMap(), feedCommentErrors = emptyMap(), photoImages = emptyMap(), wallPhotoFailedIds = emptySet(), photoDetailBlobId = "", announcements = emptyList(), announcementsError = null, intercomNotice = null, pairingCode = fams.getOrNull(index)?.pairingCode, parentInviteId = fams.getOrNull(index)?.parentInviteId, parentInviteCreatedAt = fams.getOrNull(index)?.parentInviteCreatedAt ?: 0L, expectedJoinerName = null, nearbyJoiners = emptyList(), backupKeyStatus = null, backupKeyError = null, isBackupKeyBusy = false, pendingBackupFileData = null, backupRecoveryError = null, isRecoveringWithBackup = false, remoteAddEnabled = null, remoteInviteStatus = null, remoteInviteWords = null, remoteInviteLink = null, remoteInviteError = null, isRemoteInviteBusy = false, remoteJoinLink = null, remoteJoinError = null, remoteJoinPreview = null, remoteJoinPreviewFailed = false) }
+        _state.update { it.copy(activeFamily = index, screen = if (id?.enrolled == true) Screen.HOUSE else Screen.PENDING, members = emptyList(), groups = emptyList(), bulletin = null, chatLines = emptyList(), replyTo = null, locations = emptyList(), placeNames = emptyMap(), locationMessage = null, rsvpsByEvent = emptyMap(), rsvpErrorsByEvent = emptyMap(), rsvpPostingEventIds = emptySet(), chores = emptyList(), choresError = null, choreNotice = null, chorePostingIds = emptySet(), familyRoles = emptyList(), houseLoadBanner = null, wallPosts = emptyList(), wallPhotos = emptyList(), unseenPhotoCount = 0, photoWallError = null, wallPhotoPostError = null, isPostingWallPhoto = false, feedComments = emptyMap(), feedCommentErrors = emptyMap(), photoImages = emptyMap(), wallPhotoFailedIds = emptySet(), photoDetailBlobId = "", announcements = emptyList(), announcementsError = null, intercomNotice = null, pairingCode = fams.getOrNull(index)?.pairingCode, parentInviteId = fams.getOrNull(index)?.parentInviteId, parentInviteCreatedAt = fams.getOrNull(index)?.parentInviteCreatedAt ?: 0L, expectedJoinerName = null, nearbyJoiners = emptyList(), backupKeyStatus = null, backupKeyError = null, isBackupKeyBusy = false, pendingBackupFileData = null, backupRecoveryError = null, isRecoveringWithBackup = false, remoteAddEnabled = null, remoteInviteStatus = null, remoteInviteWords = null, remoteInviteLink = null, remoteInviteError = null, isRemoteInviteBusy = false, remoteJoinLink = null, remoteJoinError = null, remoteJoinPreview = null, remoteJoinPreviewFailed = false, householdName = fams.getOrNull(index)?.displayHouseholdName, enabledApps = null, datasetKind = null, familyMonitoring = null) }
         persist(); syncLocationRuntime(); if (id?.enrolled == true) loadHouse() else if (fams.getOrNull(index)?.pairingCode != null) startPolling()
     }
 
@@ -5243,10 +5299,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val (code, body) = client().setHouseholdConfig(id, apps)
             if (code in 200..299) {
                 val stored = try { win.tinyweb.wire.FamilyAdmin.parseHouseholdConfig(body) } catch (e: Exception) { null }
+                val storedName = stored?.householdName?.trim()?.takeIf { it.isNotEmpty() }
+                if (storedName != null && family()?.displayHouseholdName != storedName) {
+                    updateActiveFamily { it.copy(householdName = storedName) }
+                }
                 _state.update {
                     it.copy(
                         enabledApps = stored?.enabledApps ?: apps, configRefusal = null, notice = "Household sections updated.",
-                        householdName = stored?.householdName ?: it.householdName,
+                        householdName = storedName ?: it.householdName,
                         datasetKind = stored?.datasetKind ?: it.datasetKind,
                     )
                 }
