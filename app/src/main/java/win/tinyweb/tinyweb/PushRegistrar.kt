@@ -46,7 +46,7 @@ object PushRegistrar {
             for (family in families) {
                 try {
                     NodeClient(nodeUrlFor(family), BuildConfig.TW_DEV_KEY, family.tlsCertSha256)
-                        .pushRegister(family.identity, tok)
+                        .pushRegister(family.identity, tok, PushRegistrationLogic.pushEnvironment(BuildConfig.DEBUG))
                     Log.i(PUSH_LOG_TAG, "push: registered token prefix=${PushRegistrationLogic.tokenPrefix(tok)}")
                 } catch (e: Exception) {
                     Log.w(PUSH_LOG_TAG, "push: registration failed tokenPrefix=${PushRegistrationLogic.tokenPrefix(tok)}: ${e.message}")

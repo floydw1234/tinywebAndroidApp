@@ -167,4 +167,7 @@ object PushRegistrationLogic {
 
     /** First 8 characters for logs; never log a full push token. */
     fun tokenPrefix(token: String?): String = token?.take(8) ?: ""
+
+    /** Box `environment` for a registration, derived from the build like iOS: debug is sandbox, release is production. */
+    fun pushEnvironment(isDebug: Boolean): String = if (isDebug) "sandbox" else "production"
 }
