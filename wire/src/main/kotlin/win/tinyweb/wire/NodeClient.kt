@@ -115,7 +115,7 @@ class NodeClient(
         method: String, path: String, query: String,
         identity: Identity?, body: ByteArray?, contentType: String?,
     ): Pair<Int, ByteArray> {
-        val urlStr = baseUrl.trimEnd('/') + path + if (query.isNotEmpty()) "?$query" else ""
+        val urlStr = requestUrl(baseUrl, path, query)
         val conn = URL(urlStr).openConnection() as HttpURLConnection
         conn.requestMethod = method
         conn.connectTimeout = 10_000
@@ -171,6 +171,16 @@ class NodeClient(
 
     // Minimal JSON parsing: enough for the node's flat response shapes.
     companion object {
+        /**
+         * Full request URL for [path] on [baseUrl]. A hosted base
+         * (`https://box/d/<name>`) is carried unchanged, so the box's
+         * dataset router sees `/d/<name>` + [path] and strips the
+         * prefix before dispatch; the signed digest covers the
+         * stripped [path] alone, exactly as the box verifies it.
+         */
+        fun requestUrl(baseUrl: String, path: String, query: String = ""): String =
+            baseUrl.trim().trimEnd('/') + path + if (query.isNotEmpty()) "?$query" else ""
+
         fun extractJsonString(json: String, key: String): String? {
             val needle = "\"$key\""
             // Skip occurrences that are a VALUE, not a key (e.g. "kind":"text"

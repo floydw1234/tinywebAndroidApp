@@ -876,13 +876,17 @@ private fun HouseScreen(vm: AppViewModel, s: UiState) {
         }
         s.houseLoadBanner?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         s.identity?.let { Text("Welcome, ${it.displayName}") }
+        if (vm.iAmHelper()) {
+            Text(HELPER_HOUSE_CAPTION, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
         s.announcementsError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         vm.houseAnnouncementBanner()?.let { banner ->
             AnnouncementBanner(vm, banner)
         }
+        if (!vm.iAmHelper()) {
         Text("Bedrooms", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(bedroomMembers(s.members, s.identity?.memberHex()), key = { it.pubkeyHex }) { m ->
+            items(bedroomsForViewer(s.members, s.identity?.memberHex(), vm.iAmHelper()), key = { it.pubkeyHex }) { m ->
                 val badge = s.badges[m.pubkeyHex.lowercase()] ?: 0
                 GlassRoomCard(onClick = { vm.enterBedroom(m) }) {
                     // The iPhone's bedroom tiles: a door
@@ -893,6 +897,7 @@ private fun HouseScreen(vm: AppViewModel, s: UiState) {
                     if (badge > 0) Text("$badge new", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold, modifier = Modifier.align(Alignment.CenterHorizontally))
                 }
             }
+        }
         }
         if (appOn("messages")) GlassRoomCard(onClick = { vm.openLivingRoom() }, modifier = Modifier.fillMaxWidth()) {
             // The iPhone's card: sofa icon, "Family
@@ -1994,9 +1999,15 @@ private fun YourFamiliesCard(vm: AppViewModel, s: UiState) {
         Text("Your families", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
         s.families.forEachIndexed { i, f ->
             Card(onClick = { vm.switchFamily(i) }, modifier = Modifier.fillMaxWidth()) { Column(Modifier.padding(12.dp)) {
-                Text("${f.identity.displayName}${if (i == s.activeFamily) " — active" else ""}", fontWeight = FontWeight.SemiBold)
+                Text("${f.switcherTitle}${if (i == s.activeFamily) " — active" else ""}", fontWeight = FontWeight.SemiBold)
+                if (f.displayHouseholdName != null) {
+                    Text(f.identity.displayName, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
                 Text(f.identity.nodeBaseUrl, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 f.kindCaption?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                if (i == s.activeFamily && vm.iAmHelper()) {
+                    Text(HELPER_HOUSE_CAPTION, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
                 Text(if (f.identity.enrolled) "Enrolled" else "Pending approval", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             } }
         }
@@ -2480,14 +2491,8 @@ private fun PeoplePermissionsSection(vm: AppViewModel, s: UiState) {
                         Column(Modifier.weight(1f)) {
                             Text(vm.memberDisplayName(entry.memberHex), fontWeight = FontWeight.SemiBold)
                             Text(familyRoleDisplayName(entry.role), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            if (entry.isHelper) {
-                                Text("Helper", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                            if (entry.remoteAdded) {
-                                Text("Added remotely", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                            entry.sponsorHex?.let {
-                                Text("Sponsor: ${vm.memberDisplayName(it)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            familyRoleDetailLines(entry) { vm.memberDisplayName(it) }.forEach { line ->
+                                Text(line, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                             val deviceCount = s.householdDevices.firstOrNull { it.memberHex.equals(entry.memberHex, ignoreCase = true) }?.devices?.size ?: 0
                             if (deviceCount > 0) {
@@ -2550,8 +2555,8 @@ private fun PersonScreen(vm: AppViewModel, s: UiState) {
                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(vm.memberDisplayName(target.memberHex), fontWeight = FontWeight.SemiBold)
                     Text("Currently: ${familyRoleDisplayName(target.role)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    if (target.isHelper) {
-                        Text("Helper", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    familyRoleDetailLines(target) { vm.memberDisplayName(it) }.forEach { line ->
+                        Text(line, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     s.familyVisibilityError?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
                     s.familyPermissionsError?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }

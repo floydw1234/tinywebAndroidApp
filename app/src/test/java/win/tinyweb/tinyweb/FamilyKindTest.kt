@@ -43,11 +43,12 @@ class FamilyKindTest {
     fun legacyLineWithoutKindLoadsAsHome() {
         val encoded = FamilyLineCodec.encode(family(FamilyKind.CLAN))
         val fields = encoded.split("|")
-        assertEquals(27, fields.size)
-        // Drop the kind field (index 26): a legacy row loads unchanged, as home.
-        val legacy = fields.dropLast(1).joinToString("|")
+        assertEquals(28, fields.size)
+        // Drop kind (26) and household name (27): a legacy row loads unchanged, as home.
+        val legacy = fields.dropLast(2).joinToString("|")
         val decoded = FamilyLineCodec.decode(legacy)!!
         assertEquals(FamilyKind.HOME, decoded.kind)
+        assertEquals(null, decoded.householdName)
         assertEquals("User", decoded.identity.displayName)
         assertEquals("https://dev.tinyweb.win/api", decoded.identity.nodeBaseUrl)
     }
@@ -57,7 +58,7 @@ class FamilyKindTest {
         for (kind in FamilyKind.entries) {
             val encoded = FamilyLineCodec.encode(family(kind))
             val fields = encoded.split("|")
-            assertEquals(27, fields.size)
+            assertEquals(28, fields.size)
             assertEquals(kind.wire, fields[26])
             val decoded = FamilyLineCodec.decode(encoded)!!
             assertEquals(kind, decoded.kind)

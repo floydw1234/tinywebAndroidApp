@@ -73,7 +73,7 @@ class OwnRoomTest {
   @Test
   fun houseScreenRendersFilteredBedroomsWithoutOwnLabels() {
     val main = source("MainActivity.kt")
-    assertTrue(main.contains("bedroomMembers(s.members, s.identity?.memberHex())"))
+    assertTrue(main.contains("bedroomsForViewer(s.members, s.identity?.memberHex(), vm.iAmHelper())"))
     assertFalse(main.contains("(You)"))
     assertFalse(main.contains("Your door"))
   }
