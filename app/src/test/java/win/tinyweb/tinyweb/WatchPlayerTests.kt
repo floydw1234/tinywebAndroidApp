@@ -96,9 +96,12 @@ class WatchPlayerTests {
 
     @Test
     fun positionLabels() {
+        // Mirrors iOS formatTVPosition: h:mm:ss at/past an hour.
         assertEquals("0:00", formatTvPosition(0))
         assertEquals("1:05", formatTvPosition(65))
-        assertEquals("60:00", formatTvPosition(3600))
+        assertEquals("59:59", formatTvPosition(3599))
+        assertEquals("1:00:00", formatTvPosition(3600))
+        assertEquals("1:01:01", formatTvPosition(3661))
         assertEquals("-59:00", formatTvRemaining(60, 3600))
         assertEquals("-0:00", formatTvRemaining(9999, 3600))
     }
