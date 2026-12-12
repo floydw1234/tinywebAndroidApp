@@ -1,57 +1,55 @@
-# Report: Android Watch — Join TV / Sit on Couch crash
+# Report: Call while in lobby — auto-leave (Android)
 
-Brief: [BRIEF-android-watch-tv-couch-crash.md](briefs/BRIEF-android-watch-tv-couch-crash.md)
-Branch: `wt-watchcrash`. Not merged. Not installed. Live proof: **UNPROVEN** (see the last section).
-
-## Root cause
-
-There were two faults, and each tap hit one of them. iPhone works because neither fault exists there.
-
-**Join the TV.** The button opens the TV player in [AppViewModel.kt](/home/william/wt-watchcrash/app/src/main/java/win/tinyweb/tinyweb/AppViewModel.kt:1852). The player then draws its seek bar in [TvPlayerScreen.kt](/home/william/wt-watchcrash/app/src/main/java/win/tinyweb/tinyweb/TvPlayerScreen.kt:176). The thumb used `Modifier.padding(start = (maxWidth * fraction) - 7.dp)`, so at position 0 the start padding was -7 dp. Compose padding must be non-negative, and this was confirmed in the Compose 1.7.0 AAR, so the first composition threw `IllegalArgumentException` and killed the app. Because the seek position starts at 0 on every join, this crash was deterministic.
-
-**Sit on couch.** The button runs the seat-claim publish in [AppViewModel.kt](/home/william/wt-watchcrash/app/src/main/java/win/tinyweb/tinyweb/AppViewModel.kt:1805). That publish ran in a bare `viewModelScope.launch` with no error handler, so any failure in the publish could escape the coroutine and kill the app. The failure could come from hex decoding, the shared watch stamper and its persist, signing, or the network call. The same unguarded pattern covered leave couch, couch chat, ask for remote, turn on, play and pause, seek, pass remote, and turn off, so all of them now use the new guarded launcher.
+Brief: [BRIEF-call-lobby-android.md](briefs/BRIEF-call-lobby-android.md)
+Decision (William, Dec 10, 2026): when a call starts while you are in the voice lobby, you leave the lobby automatically. No prompt.
+Branch: `wt-calllobby`. Not merged. APK not installed.
 
 ## What shipped
 
-| Area | Files |
+| File | Change |
 |---|---|
-| Seek thumb offset clamped at 0 dp | [PlayerChrome.kt](/home/william/wt-watchcrash/app/src/main/java/win/tinyweb/tinyweb/PlayerChrome.kt:76), [TvPlayerScreen.kt](/home/william/wt-watchcrash/app/src/main/java/win/tinyweb/tinyweb/TvPlayerScreen.kt:176) |
-| Couch and TV taps show a real error and never crash | [AppViewModel.kt](/home/william/wt-watchcrash/app/src/main/java/win/tinyweb/tinyweb/AppViewModel.kt:1657) |
-| Watch TV, couch, and chat replies parsed via testable functions | [NodeClient.kt](/home/william/wt-watchcrash/wire/src/main/kotlin/win/tinyweb/wire/NodeClient.kt:305) |
-| Regression tests for both tap paths | [WatchTvCouchCrashTest.kt](/home/william/wt-watchcrash/app/src/test/java/win/tinyweb/tinyweb/WatchTvCouchCrashTest.kt:1), [WatchTvCouchContractTest.kt](/home/william/wt-watchcrash/wire/src/test/kotlin/win/tinyweb/wire/WatchTvCouchContractTest.kt:1) |
+| [AppViewModel.kt](app/src/main/java/win/tinyweb/tinyweb/AppViewModel.kt) | New `leaveLobbyForCall` helper, called from `startCall` (outgoing) and `acceptCall` (incoming) before any call engine is created |
+| [LobbySession.kt](app/src/main/java/win/tinyweb/tinyweb/LobbySession.kt) | `leave()` now sends the 177 leave before mesh teardown, and teardown runs even when that send fails |
+| [CallLobbyAutoLeaveTest.kt](app/src/test/java/win/tinyweb/tinyweb/CallLobbyAutoLeaveTest.kt) | 5 new tests pinning the wiring, the ordering, and the failure rule |
 
-The guarded launcher, `launchTvAction`, logs the technical detail and sets `tvRefusal` from `HumanError.forThrowable`. So a failed join or seat now shows plain words on the TV card, and nothing is swallowed silently. HTTP refusals still go through `publishTvEnvelope`, so the holder and stale wording is unchanged.
+No wire-format change was needed, so nothing in `wire/` changed. The 177 leave, the 178 mesh, and the 168 call invite and accept keep the exact shapes already verified against `~/TinyWebC/rust/src/lobby.rs` and `~/TinyWebC/rust/src/calls.rs` (content types 177, 178, and 168, as in `api.rs`).
+
+## How it works
+
+`startCall` resolves the peer phone first, then calls `leaveLobbyForCall("outgoing")`, and only then fetches relay servers and starts the call engine. Because the engine is what sends the 168 invite, the 177 leave is always submitted before the invite.
+
+`acceptCall` calls `leaveLobbyForCall("incoming")` at the top of its work, before the answer engine starts. Because that engine is what sends the 168 accept, the 177 leave is always submitted before the accept.
+
+`leaveLobbyForCall` does nothing when you are not in the lobby. When you are, it runs the normal `LobbySession.leave()`, which cancels the heartbeat, submits the 177 `leave` record for room `game-room`, and closes every lobby mesh peer engine (the local half of the 178 mesh; the lobby has no 178 leave signal, so closing the peers is the teardown). It then clears `inLobby`, mute, and the audio route in the UI state. There is no prompt and no confirmation anywhere on this path.
 
 ## Contract rows checked
 
-Ground truth was the box at `~/TinyWebC/rust/src/api.rs` (`handle_watch_tv`, `handle_watch_couch`, `handle_watch_chat`), `~/TinyWebC/rust/src/tv.rs` (digests and envelope checks), and `~/TinyWebC/src/proto/content.proto` (records 169, 170, 171). No field mismatch was found on the wire. Each Android row is the box row in the new contract tests.
-
-| Route or record | Box fields | Android result |
+| Row | Check | Result |
 |---|---|---|
-| `GET /watch/tv` on | item, status, position, stamped, remote pair, session, updated, actor pair | Match |
-| `GET /watch/tv` off | empty ids, status off, zeros | Match |
-| `GET /watch/couch` | seats of member and updated_at, plus count | Match |
-| `GET /watch/chat` | lines of message, member, kind, text, created_at, plus count | Match |
-| TvState 169 | proto fields 1 to 11, TWTV digest | Match |
-| CouchSeat 170 | proto fields 1 to 6, TWSEAT digest | Match |
-| CouchChat 171 | proto fields 1 to 8, TWCHAT digest | Match |
+| Outgoing call while lobby-joined leaves first | `leaveLobbyForCall("outgoing")` sits before `newCallEngine` and `engine.start` in `startCall` | Unit-proven (`outgoingCallLeavesLobbyBeforeCallEngineStarts`) |
+| Accepting a call while lobby-joined leaves first | `leaveLobbyForCall("incoming")` sits before `newCallEngine` and `engine.start` in `acceptCall` | Unit-proven (`acceptingCallLeavesLobbyBeforeAnswerEngineStarts`) |
+| Clean leave: 177 sent, mesh torn down | `LobbySession.leave()` builds `Lobby.ACTION_LEAVE` (177) before `tearDownPeers()` (178 mesh engines) | Unit-proven (`lobbyLeaveSends177BeforeMeshTeardownAndTeardownSurvivesFailure`); 177 bytes unchanged from [LobbyTest.kt](wire/src/test/kotlin/win/tinyweb/wire/LobbyTest.kt) |
+| No prompt | The helper has no dialog and sets no `callError` | Unit-proven (`autoLeaveIsNoPromptAndNeverBlocksTheCall`) |
+| A failed leave never blocks the call | `LobbySession.leave()` logs `leave record failed` and still tears down; the helper logs `proceeding with call`, clears lobby state in `finally`, and both call paths then continue | Unit-proven (same two tests above) |
+| Not in the lobby: call path unchanged | The helper returns at once when `inLobby` is false | Unit-proven (`autoLeaveIsNoPromptAndNeverBlocksTheCall`) |
+| Declining keeps you in the lobby | `declineCall` has no auto-leave call | Unit-proven (`decliningOrMissingACallDoesNotLeaveTheLobby`) |
+| A start that finds no peer phone keeps you in the lobby | The no-device return in `startCall` sits before the auto-leave | Unit-proven (`decliningOrMissingACallDoesNotLeaveTheLobby`) |
+| Call proceeds exactly as today after the leave | No change to `startOutgoing`, `acceptIncoming`, fingerprints, relay fetch, or engine start beyond the inserted leave | Source-checked; full suites green below |
 
-The reply parsers were moved into the `NodeClient` companion as `parseTvStateRow`, `parseCouchSeats`, and `parseCouchChat`. The instance methods use them, so the tests exercise the production parsing code. The seat test also checks that the on-shape session decodes to exactly 16 bytes, because the seat claim requires that size.
+Scope note: this covers the 1:1 call paths named in the brief (`startCall` and `acceptCall`, which every call button and the incoming-call screen route through). Group calls, decline, end, and ICE restart paths are unchanged, and joining the lobby while in a call is still refused as before.
 
-## Tests
+## Suites
 
-The new app tests were run before the fix, and all 5 failed. That run captured both faults on the old code. After the fix, both suites were run fresh in the foreground in this worktree.
+Fresh run in this worktree with `ANDROID_HOME=/home/william/sdk/android`:
 
-| Suite | Command | Result |
-|---|---|---|
-| Wire | `./gradlew :wire:test` | 448 tests, 0 failures, 0 errors, 10 skipped |
-| App | `./gradlew :app:testDebugUnitTest` | 227 tests, 0 failures, 0 errors, 0 skipped |
-| APK | `./gradlew :app:assembleDebug` | Build successful |
+`./gradlew clean :app:testDebugUnitTest :wire:test :app:assembleDebug` — BUILD SUCCESSFUL.
 
-New maintained coverage: 6 app tests in `WatchTvCouchCrashTest` (thumb offset values, the clamped seek bar, and guarded sit, leave, chat, ask, turn on, play and pause, seek, pass, and turn off taps) and 7 wire tests in `WatchTvCouchContractTest` (the box reply shapes above, plus seat and TV envelope round trips that verify and then fail after tampering). The 10 skipped wire tests are the env-gated live-scratch tests.
+- App unit tests: 221 run, 0 failures, 0 errors, 0 skipped (includes the 5 new tests).
+- Wire tests: 426 run, 0 failures, 0 errors, 9 skipped (pre-existing skips).
+- Debug APK built at `app/build/outputs/apk/debug/app-debug.apk` (89 MB). Not installed.
 
-## Live-proof status: UNPROVEN
+The build used the gitignored `local.properties` and `app/google-services.json` copied from `~/tinyweb-android`. Both stay gitignored and are not in the commit.
 
-No emulator or attached device is available on this machine, so the taps were not exercised on Android hardware. The fault was proven by code path plus the failing tests described above, as the brief allows.
+## What is NOT live-proven
 
-A scratch box was not used for a live wire proof. Starting the box binary here reported that STUN port 3478 was already in use, which is the known shared-node constraint from earlier reports. The shared lab node was not touched. When a device and a scratch node are available, the live check is to turn the TV on from another client, then tap Sit on couch and Join the TV on Android and confirm that the seat appears and the player opens at the live position.
+No live proof was done. Still owed on real devices: join the game-room lobby on the Pixel, then (a) start a 1:1 call and (b) accept an incoming 1:1 call, and confirm the lobby occupant line drops you, the other lobby members stop hearing you, the 177 leave lands on the box before the 168 invite or accept, and the call connects normally. The failed-leave path (for example with the box unreachable) is also not live-proven: the unit tests pin that the call proceeds and the failure is logged, but nobody has watched it happen on a phone. iOS and bench slices are separate jobs, per the brief.

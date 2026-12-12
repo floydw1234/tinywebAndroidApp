@@ -70,7 +70,6 @@ class LobbySession(
         if (!isJoined) return
         isJoined = false
         heartbeatJob?.cancel(); heartbeatJob = null
-        tearDownPeers()
         val identity = identityProvider()
         if (identity != null) {
             try {
@@ -81,6 +80,9 @@ class LobbySession(
                 onError("Could not tell the lobby you left — check your connection.")
             }
         }
+        // Mesh teardown runs even when the 177 leave failed above:
+        // a failed leave must never strand local lobby peers.
+        tearDownPeers()
         processedSignalKeys.clear()
         currentOccupants = emptyList()
         Log.i(CALL_LOG_TAG, "lobby: left game-room lobby")

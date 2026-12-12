@@ -2126,6 +2126,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     _state.update { it.copy(callError = "We could not find ${member.username}'s phone in this family, so the call cannot go through yet. Ask them to open TinyWeb, then try again.") }
                     return@launch
                 }
+                leaveLobbyForCall("outgoing")
                 val relayServers = fetchRelayServers()
                 val engine = newCallEngine { sdp, isOffer ->
                     if (!isOffer) return@newCallEngine
@@ -2156,6 +2157,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(callError = null) }
         viewModelScope.launch {
             try {
+                leaveLobbyForCall("incoming")
                 val relayServers = fetchRelayServers()
                 val engine = newCallEngine { sdp, isOffer ->
                     if (isOffer) return@newCallEngine
@@ -2882,6 +2884,24 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 android.util.Log.e(CALL_LOG_TAG, "lobby join failed: ${HumanError.detail(e)}", e)
                 _state.update { it.copy(lobbyError = HumanError.forThrowable(e)) }
             }
+        }
+    }
+
+    /**
+     * Auto-leave the lobby for a 1:1 call (DECIDED Dec 10, 2026):
+     * when a call starts while lobby-joined, leave first with no
+     * prompt, then proceed exactly as before. A failed 177 leave
+     * is logged and never blocks the call.
+     */
+    private suspend fun leaveLobbyForCall(callLabel: String) {
+        if (!_state.value.inLobby) return
+        try {
+            lobbySession.leave()
+            android.util.Log.i(CALL_LOG_TAG, "lobby: auto-left game-room lobby for $callLabel call")
+        } catch (e: Exception) {
+            android.util.Log.e(CALL_LOG_TAG, "lobby: auto-leave for $callLabel call failed, proceeding with call: ${e.message}", e)
+        } finally {
+            _state.update { it.copy(inLobby = false, lobbyMuted = false, lobbyAudioRoute = CallAudioPolicy.LOBBY_DEFAULT_ROUTE) }
         }
     }
 
