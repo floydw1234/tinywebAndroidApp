@@ -2658,12 +2658,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(groupCallTiles = tiles) }
     }
 
-    private suspend fun postGroupCallNote(groupIdHex: String, kind: String, groupCallId: ByteArray, participantCount: Long = 0, durationSeconds: Long = 0): GroupCallNote? {
+    private suspend fun postGroupCallNote(groupIdHex: String, kind: String, groupCallId: ByteArray, participantCount: Long = 0, durationSeconds: Long = 0, media: String = ""): GroupCallNote? {
         val id = identity() ?: return null
         val now = System.currentTimeMillis() / 1000
         val envelope = GroupCalls.buildNoteEnvelope(
             id,
-            GroupCallNote(Hex.decode(groupIdHex), groupCallId, kind, createdAt = now, participantCount = participantCount, durationSeconds = durationSeconds),
+            GroupCallNote(Hex.decode(groupIdHex), groupCallId, kind, createdAt = now, participantCount = participantCount, durationSeconds = durationSeconds, media = media),
         )
         val record = GroupCallNote.parse(envelope.payloadCiphertext)
         withContext(Dispatchers.IO) { client().submitContent(id, envelope) }
@@ -2730,7 +2730,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 groupCallRelayServers = fetchRelayServers()
                 val callId = GroupCalls.newGroupCallId()
-                postGroupCallNote(group.groupIdHex, GroupCalls.KIND_STARTED, callId)
+                postGroupCallNote(group.groupIdHex, GroupCalls.KIND_STARTED, callId, media = GroupCalls.MEDIA_VOICE)
                 myGroupCallGroupHex = group.groupIdHex.lowercase()
                 groupPairEndedPeers.clear()
                 _state.update { it.copy(inGroupCall = true, groupCallGroupIdHex = group.groupIdHex.lowercase(), callSpeakerOn = true, callCameraOn = false, groupCallMinimized = false) }

@@ -1,49 +1,76 @@
-# Report: Android remote invite (mirror iOS)
+# Report: Android messaging gaps (audit P1 #16-18)
 
-Brief: [BRIEF-android-remote-invite.md](briefs/BRIEF-android-remote-invite.md)
-Reference: iOS `~/tinywebIosApp` (`RemoteInvite.swift`, `RemoteInviteViews.swift`, `Client.swift`, `AppModel.swift`, `RemoteInviteTests.swift`); box `~/TinyWebC/rust/src/api.rs` + `identity.rs`.
+Brief: [BRIEF-android-messaging-gaps.md](briefs/BRIEF-android-messaging-gaps.md)
+Ground truth read field-by-field: the box parser at `~/TinywebRust/rust/src`
+(`api.rs` route table and `handle_get_conversations`, `groupcalls.rs`
+`group_call_note_digest` and `verify_group_call_note_envelope_inner`,
+`store.rs` `message_store_fetch_conversations`) and the proto schemas at
+`~/TinywebRust/src/proto/api.proto` and `content.proto`; iPhone at
+`~/tinywebIosApp` (`Protocol/Messaging.swift`, `Protocol/Client.swift`,
+`Wire/Messages.swift`, `Protocol/GroupSession.swift`,
+`Protocol/GroupCalls.swift`).
+Not merged. Not installed. Live proof: **UNPROVEN** (see the last section).
 
 ## What shipped
 
 | Area | Files |
 |---|---|
-| Wire crypto, words, link, bodies, parsers | [RemoteInvite.kt](wire/src/main/kotlin/win/tinyweb/wire/RemoteInvite.kt), word list [remote-words.txt](wire/src/main/resources/remote-words.txt) (same 2048 words as iOS) |
-| HTTP routes | [NodeClient.kt](wire/src/main/kotlin/win/tinyweb/wire/NodeClient.kt) |
-| App state and actions | [AppViewModel.kt](app/src/main/java/win/tinyweb/tinyweb/AppViewModel.kt) |
-| Front Door founder card and first-run joiner card | [MainActivity.kt](app/src/main/java/win/tinyweb/tinyweb/MainActivity.kt) |
-| Tests | [RemoteInviteTest.kt](wire/src/test/kotlin/win/tinyweb/wire/RemoteInviteTest.kt), [RemoteInviteUiTest.kt](app/src/test/java/win/tinyweb/tinyweb/RemoteInviteUiTest.kt) |
+| `ConversationSummary` / `ConversationList` (api.proto fields 1-4 / 1-2) | [Messages.kt](wire/src/main/kotlin/win/tinyweb/wire/Messages.kt) |
+| GroupMessage fields 3-4 on the payload type | [Messages.kt](wire/src/main/kotlin/win/tinyweb/wire/Messages.kt) |
+| `GET /messages/conversations` call | [NodeClient.kt](wire/src/main/kotlin/win/tinyweb/wire/NodeClient.kt) |
+| Group send carries media ref and reply timestamp | [Chat.kt](wire/src/main/kotlin/win/tinyweb/wire/Chat.kt) |
+| Group read returns the full payload | [Records.kt](wire/src/main/kotlin/win/tinyweb/wire/Records.kt) |
+| Type 173 field 10, roster media, start-note media | [GroupCalls.kt](wire/src/main/kotlin/win/tinyweb/wire/GroupCalls.kt), [AppViewModel.kt](app/src/main/java/win/tinyweb/tinyweb/AppViewModel.kt) |
+| Tests (7 new) | [MessagingGapsTest.kt](wire/src/test/kotlin/win/tinyweb/wire/MessagingGapsTest.kt) |
 
-Founder flow (Front Door, founders only): remote-add switch on the same card, role (Member and Super user and Fledgling) and kind (Resident and Helper) pickers, sponsor picker for a fledgling, Create, then the 3 words in large type with the voice-only warning, Copy Link and Share, and a waiting card with link, expiry, role and kind and sponsor, wrong-word attempts, a 5-second poll, Check again, and Cancel. One outstanding invite is shown instead of the create form, and a 409 is shown plainly and refreshes the status.
+## Per-route contract table vs the box parser
 
-Joiner flow (first run): paste the link, type the 3 words, local unseal preview of role and kind and household, and Join. A failed local preview does not block the redeem, because the box counts the attempt. On success the joiner makes fresh keys and a device certificate, redeems with no approval step, and lands enrolled in the House. A link opened with the app also reaches the card, and paste stays the reliable path. The box refusal text is shown verbatim.
+| # | Route / record | Box (ground truth) | iOS | Android before | Android now |
+|---|---|---|---|---|---|
+| 16 | `GET /messages/conversations?user=<hex>` | `api.rs` route `Conversations`; `handle_get_conversations` requires a signed request, rejects `user` other than the requester with 403, fixes the limit at 100 and never parses `limit`; reply is protobuf `ConversationList` (`api.proto`: repeated `ConversationSummary conversations = 1`, `uint32 total_count = 2`). `store.rs` fills `unread_count = 0` and an empty preview, partners ordered by last timestamp descending. | `Client.getConversations`: signed GET, `user=` query only, protobuf accept, returns `ConversationList.conversations`; `AppModel.loadConversations` drops a row whose partner is the caller. | No call. Thread badges were derived from `GET /messages/recent` reads. | `NodeClient.conversations(identity, userHex)`: signed GET, path `/messages/conversations`, query `user=<hex>` only (no `limit`, matching the box), protobuf reply parsed by the new `ConversationList.parseList`. The request shape and reply parse are test-proven against a local stub server. The existing house badge derivation from recent reads is unchanged. |
+| 16a | `ConversationSummary` fields | `api.proto`: `bytes partner_pubkey = 1`, `uint64 last_message_timestamp = 2`, `uint32 unread_count = 3`, `bytes last_message_preview = 4`. | `Messaging.swift` `ConversationSummary`: fields 1-4, same order and types; an empty preview decodes as absent. | Missing. | `ConversationSummary` in [Messages.kt](wire/src/main/kotlin/win/tinyweb/wire/Messages.kt): fields 1-4, same order and types, proto3 elision on write; parse keeps an empty preview as an empty byte array. An independently encoded two-row fixture parses and re-serializes byte-for-byte. |
+| 17 | `GroupMessage` plaintext (inside sender-session messages) | `content.proto`: `string text = 1`, `bytes group_id = 2`, `bytes media_ref = 3`, `uint64 reply_to_timestamp = 4`. The box decodes the full record (`api.rs` monitoring decode reads `.text` after a full prost decode, so fields 3-4 are carried, never rejected). | `Wire/Messages.swift` `GroupMessage`: fields 1-4 on encode and decode. The current iOS send site passes an empty media ref and a zero reply timestamp, so the values ride only when a caller sets them. | `GroupMessagePayload` wrote and read fields 1-2 only, so a media reference and a reply timestamp were dropped on both paths. | `GroupMessagePayload` writes and reads fields 1-4. `Chat.buildSessionMessage` takes `mediaRef` and `replyToTimestamp` (both default to the old empty and zero, so existing sends are byte-identical). `GroupSessions.decryptPayload` returns the full payload and `decrypt` now delegates to it, so fields 3-4 survive the group read path and the plaintext cache. An independently encoded fixture and a full share, seal, and open round-trip prove both fields end to end. |
+| 18 | Type 173 `GroupCallNote`, field 10 media | `content.proto` `GroupCallNote` has fields 1-9 only; there is no field 10. `groupcalls.rs` digest `TWGCALL` covers fields 1-8 (group, call, length-prefixed kind, actor member, actor device, `created_at` u64 LE, participant count u32 LE, duration u64 LE) and the signature (field 9) is excluded. Prost decoding skips unknown fields, so a note carrying field 10 verifies and folds on the box exactly as before. | `GroupCalls.swift` `GroupCallNoteRecord`: fields 1-9 plus extension `string media = 10`, written only on `started` notes (`video` or `voice`, empty from older writers), excluded from the digest, and folded into the roster with a voice default when absent. | `GroupCallNote` carried fields 1-9 only; field 10 was skipped on parse, never written, and the roster had no media. | `GroupCallNote` carries field 10 on write and read. `GroupCalls.buildNoteEnvelope` keeps media only on `started` notes, rejects a start media other than empty, `voice`, or `video`, and strips it from every other kind, mirroring iOS `buildEnvelope`. `Digests.groupCallDigest` is unchanged (fields 1-8), so a signature still verifies when field 10 changes, which a test proves on purpose. `GroupCallRoster.media` folds the start note, with `video` kept and anything else, including an absent field, folding as `voice`. The app start path posts `started` with `media = "voice"`, because the Android mesh is voice-only. |
 
-Rules kept: founder-only create and cancel in the UI and on the box; words never travel in the link (tested); the link is sealed with the key from the words; 5 wrong words burns the invite on the box and that text is shown; 24-hour expiry; single use; one outstanding invite.
+## Tests
 
-## Proof per route (vs the api.rs parser)
+New: [MessagingGapsTest.kt](wire/src/test/kotlin/win/tinyweb/wire/MessagingGapsTest.kt), 7 tests:
 
-| Route | Box shape checked | Client |
-|---|---|---|
-| `GET /family/remote-add` | `remote_add_json`: `{enabled, set_by, updated_at}`; any enrolled member | signed `remoteAdd` |
-| `PUT /family/remote-add` | body `{enabled}` only; founder exactly, else 403 `Only the founder may change remote add` | signed `setRemoteAdd` |
-| `POST /enroll/remote-invite` | body `invite_id` (32 lower hex), `role`, `membership_kind`, `fledgling_sponsor_member_pubkey` only for fledgling, `expires_at` within 24h, `signature` (64 bytes hex), `household_id` must match, `verifier_hash` (32 bytes hex), `sealed_payload`; founder only, switch on, one outstanding (409), daily cap (429) | signed `issueRemoteInvite` with the locally prepared body |
-| `GET /enroll/remote-invite` | reply `{invite: remote_invite_json or null, remote_add_enabled, remote_used_last_24h, remote_per_day_max, household_id}`; household admin only | signed `remoteInviteStatus` |
-| `POST /enroll/remote-invite/cancel` | body `{invite_id}`; founder only; reply `{status: cancelled, invite_id}` | signed `cancelRemoteInvite` |
-| `POST /enroll/remote-redeem` | body `invite_id, word_key, member_pubkey, device_pubkey, display_name, device_cert`; reply `{status: enrolled, member_pubkey, device_pubkey, role, membership_kind, sponsor, household_id, remote: true, remote_added: true}`; wrong key 401 with the attempt count, burned, used, cancelled, expired and switch-off texts as in `handle_remote_redeem` | unsigned `remoteRedeem` |
+- `conversationListParsesBoxShapeAndRoundTrips` — independent fixture, fields 1-4, elision, byte-exact re-serialize.
+- `conversationsRouteIsSignedGetWithUserQueryAndProtobufReply` — local stub server captures method, path, query, and the signed `X-User-Pubkey` header, and returns the fixture.
+- `groupMessageFields3And4ParseAndRoundTrip` — independent fixture for fields 3-4.
+- `groupMessageLegacyFields1And2DefaultMediaAndReply` — old writers still parse with empty and zero defaults.
+- `groupSessionRoundTripCarriesMediaRefAndReplyTimestamp` — share, seal, and open through `GroupSessions.decryptPayload`.
+- `groupCallNoteField10ParsesAndSurvivesEnvelopeRoundTrip` — independent video fixture, envelope round-trip, digest exclusion proven by a media-only change still verifying.
+- `groupCallNoteMediaOnlyOnStartAndDefaultsToVoiceInRoster` — non-start stripping, video fold, voice default.
 
-Crypto checked byte for byte against `identity.rs`: `word_key = SHA256("TWREMOTEWORDS1\0" || invite || normalized words)`, `verifier_hash = SHA256("TWREMOTEVERIFIER\0" || word_key)`, and the founder digest `SHA256("TWREMOTEINVITE2\0" || invite || role_byte || sponsor || kind_byte || SHA256(household) || expires u64 LE || verifier)` signed with the founder MEMBER key. Role bytes are user 0, super_user 1 and fledgling 2, and kind bytes are resident 0 and helper 1. The link seal is AES-GCM with wire bytes IV(12) then ciphertext then tag(16), in base64url with no padding, and it opens a seal made outside this code (Python `cryptography`).
+Exact counts, run in the foreground in this worktree:
 
-Vectors (same as iOS, checked with Python hashlib): word key `5b66c78d72f400ddd4e95f1deef86a1d12f189a911bda044a1b5e93ca034b732`, verifier `11b8ce271c5cb9b26a5252c10a546289a750cf09667eeb9ed17522f635ba1cc1`, and founder digest `f98373546827d48cf0f00d31dec5c83f8eb0b0285103cb89b60e87f5bbf8ded7`.
+| Suite | Tests | Failures | Errors | Skipped |
+|---|---|---|---|---|
+| `:wire:test` | 448 | 0 | 0 | 10 |
+| `:app:testDebugUnitTest` | 221 | 0 | 0 | 0 |
 
-Exact fields only: the Android parsers accept the box field names above and no fallback keys, in the same style as the family-admin work. This is stricter than the tolerant iOS decode.
-
-Household id: the founder asks the box for the status first and uses its `household_id` when it sends one, else this founder member pubkey. That matches the box, because its household id is the dataset founder pubkey.
-
-## Tests and build
-
-Fresh run: `./gradlew :wire:test :app:testDebugUnitTest --rerun-tasks` — wire 443 tests, 0 failures (9 skipped: the pre-existing live-scratch tests that need a real box), and app 223 tests, 0 failures. New tests: wire 17 (vectors, word list, seal and unseal, link, bodies and parsers, prepared-invite signature, and signed and unsigned requests over a stub HTTP server) and app 7 (route wiring, UI wording, state defaults, verbatim refusals, and the founder gate).
-
-APK: `./gradlew :app:assembleDebug` builds `app/build/outputs/apk/debug/app-debug.apk` (about 90 MB). The APK contains `remote-words.txt`, so the word list ships with the app. Not installed, as the brief says.
+The 10 skipped wire tests are the pre-existing live-scratch tests
+(`LiveScratchTest`, `K2`-`K7LiveScratchTest`, `EnrollApproveLiveScratchTest`,
+`FamilyAdminLiveScratchTest`, `LiveScratchHashTest`), which stay skipped
+without a live scratch node. `:app:assembleDebug` also passes.
+Baseline before this change was wire 441 and app 221, so the wire gain is
+exactly the 7 new tests and nothing regressed.
 
 ## What is NOT live-proven
 
-No live box was used. The founder create, status and cancel, the remote-add switch, and the joiner redeem were not run against a real `TinyWebC` box in this work, and no phone ran the APK. The household-id choice, the TLS pin after redeem, and the word-list load from the APK on a device still need that live check. The box side is already proven on the server (42 of 42, per the brief), so this work was checked against the `api.rs` parser, the `identity.rs` digests, the iOS vectors, and stub HTTP servers only.
+- No live box was contacted. The conversations route was proven only against
+  a local stub server that returns an independently encoded protobuf reply;
+  a real box reply, including its 403 for another user and its fixed limit
+  of 100, is not live-proven.
+- No two-device or iPhone-to-Android exchange was run. That an iPhone video
+  start note folds as video on Android, and that an Android start note folds
+  on an iPhone, follows from the shared field layout and digest exclusion
+  proven in unit tests, but it is not live-proven.
+- Group media itself is not wired to any app surface: no Android screen
+  attaches media to a group message or renders a media reference, and the
+  reply timestamp field is carried on the wire without a screen reading it.
+  The app still shows group replies through the payload v2 text, as before.
+- Nothing was merged and nothing was installed. The debug build was only
+  assembled, never installed on a device.

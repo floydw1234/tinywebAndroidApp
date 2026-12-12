@@ -341,29 +341,101 @@ data class GroupKeyShare(
     }
 }
 
+/** GroupMessage (content.proto fields 1-4): group chat plaintext. */
 data class GroupMessagePayload(
     val text: String,
     val groupId: ByteArray,
+    val mediaRef: ByteArray = ByteArray(0),
+    val replyToTimestamp: Long = 0L,
 ) {
     fun serialize(): ByteArray = ProtoWriter.concat(
         ProtoWriter.stringField(1, text),
         ProtoWriter.bytesField(2, groupId),
+        ProtoWriter.bytesField(3, mediaRef),
+        ProtoWriter.varintField(4, replyToTimestamp),
     )
 
     companion object {
         fun parse(bytes: ByteArray): GroupMessagePayload {
             var text = ""; var g = ByteArray(0)
+            var media = ByteArray(0); var replyTs = 0L
             val r = ProtoReader(bytes)
             while (true) {
                 val (f, wt) = r.nextTag() ?: break
                 when (f) {
                     1 -> text = String(r.readBytes(), Charsets.UTF_8)
                     2 -> g = r.readBytes()
+                    3 -> media = r.readBytes()
+                    4 -> replyTs = r.readVarintValue()
                     else -> r.skip(wt)
                 }
             }
-            return GroupMessagePayload(text, g)
+            return GroupMessagePayload(text, g, media, replyTs)
         }
+    }
+}
+
+/** ConversationSummary (api.proto fields 1-4): one conversation-list row. */
+data class ConversationSummary(
+    val partnerPubkey: ByteArray = ByteArray(0),
+    val lastMessageTimestamp: Long = 0L,
+    val unreadCount: Int = 0,
+    val lastMessagePreview: ByteArray = ByteArray(0),
+) {
+    fun serialize(): ByteArray = ProtoWriter.concat(
+        ProtoWriter.bytesField(1, partnerPubkey),
+        ProtoWriter.varintField(2, lastMessageTimestamp),
+        ProtoWriter.varintField(3, unreadCount.toLong()),
+        ProtoWriter.bytesField(4, lastMessagePreview),
+    )
+
+    companion object {
+        fun parse(bytes: ByteArray): ConversationSummary {
+            var partner = ByteArray(0); var ts = 0L; var unread = 0; var preview = ByteArray(0)
+            val r = ProtoReader(bytes)
+            while (true) {
+                val (f, wt) = r.nextTag() ?: break
+                when (f) {
+                    1 -> partner = r.readBytes()
+                    2 -> ts = r.readVarintValue()
+                    3 -> unread = r.readVarintValue().toInt()
+                    4 -> preview = r.readBytes()
+                    else -> r.skip(wt)
+                }
+            }
+            return ConversationSummary(partner, ts, unread, preview)
+        }
+    }
+}
+
+/** ConversationList (api.proto): repeated ConversationSummary = 1; uint32 total_count = 2. */
+data class ConversationList(
+    val conversations: List<ConversationSummary> = emptyList(),
+    val totalCount: Int = 0,
+) {
+    fun serialize(): ByteArray {
+        var out = ByteArray(0)
+        for (c in conversations) out += ProtoWriter.bytesField(1, c.serialize())
+        out += ProtoWriter.varintField(2, totalCount.toLong())
+        return out
+    }
+
+    companion object {
+        fun parse(bytes: ByteArray): ConversationList {
+            val convs = mutableListOf<ConversationSummary>(); var total = 0
+            val r = ProtoReader(bytes)
+            while (true) {
+                val (f, wt) = r.nextTag() ?: break
+                when (f) {
+                    1 -> convs.add(ConversationSummary.parse(r.readBytes()))
+                    2 -> total = r.readVarintValue().toInt()
+                    else -> r.skip(wt)
+                }
+            }
+            return ConversationList(convs, total)
+        }
+
+        fun parseList(bytes: ByteArray): List<ConversationSummary> = parse(bytes).conversations
     }
 }
 

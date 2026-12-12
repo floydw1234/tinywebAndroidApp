@@ -17,7 +17,12 @@ package win.tinyweb.wire
  * the room shows "Group call going on — Join" while one is live.
  */
 
-/** GroupCallNote (content.proto fields 1-9), signed-not-encrypted record. */
+/**
+ * GroupCallNote (content.proto fields 1-9 plus the iOS extension field 10),
+ * signed-not-encrypted record. Field 10 (`media`, start notes only) is not in
+ * the box proto and is excluded from the TWGCALL digest (fields 1-8), so the
+ * box and older readers skip it and verify the note exactly as before.
+ */
 data class GroupCallNote(
     val groupId: ByteArray = ByteArray(0),
     val groupCallId: ByteArray = ByteArray(0),
@@ -28,6 +33,7 @@ data class GroupCallNote(
     val participantCount: Long = 0L,
     val durationSeconds: Long = 0L,
     val signature: ByteArray = ByteArray(0),
+    val media: String = "",
 ) {
     fun serialize(): ByteArray = ProtoWriter.concat(
         ProtoWriter.bytesField(1, groupId),
@@ -39,6 +45,7 @@ data class GroupCallNote(
         ProtoWriter.varintField(7, participantCount),
         ProtoWriter.varintField(8, durationSeconds),
         ProtoWriter.bytesField(9, signature),
+        ProtoWriter.stringField(10, media),
     )
 
     companion object {
@@ -46,6 +53,7 @@ data class GroupCallNote(
             var group = ByteArray(0); var call = ByteArray(0); var kind = ""
             var am = ByteArray(0); var ad = ByteArray(0)
             var created = 0L; var count = 0L; var duration = 0L; var sig = ByteArray(0)
+            var media = ""
             val r = ProtoReader(bytes)
             while (true) {
                 val (f, wt) = r.nextTag() ?: break
@@ -59,10 +67,11 @@ data class GroupCallNote(
                     7 -> count = r.readVarintValue()
                     8 -> duration = r.readVarintValue()
                     9 -> sig = r.readBytes()
+                    10 -> media = String(r.readBytes(), Charsets.UTF_8)
                     else -> r.skip(wt)
                 }
             }
-            return GroupCallNote(group, call, kind, am, ad, created, count, duration, sig)
+            return GroupCallNote(group, call, kind, am, ad, created, count, duration, sig, media)
         }
     }
 }
@@ -73,6 +82,9 @@ object GroupCalls {
     const val KIND_LEFT: String = "left"
     const val KIND_ENDED: String = "ended"
     val KINDS: Set<String> = setOf(KIND_STARTED, KIND_JOINED, KIND_LEFT, KIND_ENDED)
+
+    const val MEDIA_VOICE: String = "voice"
+    const val MEDIA_VIDEO: String = "video"
 
     /** Mesh v1 cap: beyond this the join button explains plainly instead of joining. */
     const val MAX_PARTICIPANTS: Int = 6
@@ -88,9 +100,17 @@ object GroupCalls {
         require(note.groupId.isNotEmpty()) { "group call note needs a group id" }
         require(note.groupCallId.size == 16) { "group_call_id must be 16 bytes" }
         require(note.kind in KINDS) { "unknown group call note kind: ${note.kind}" }
+        // Field 10 rides only on start notes (iOS buildEnvelope); the digest
+        // covers fields 1-8, so carrying it never changes the signature.
+        if (note.kind == KIND_STARTED) {
+            require(note.media.isEmpty() || note.media == MEDIA_VOICE || note.media == MEDIA_VIDEO) {
+                "unknown group call media: ${note.media}"
+            }
+        }
         val filled = note.copy(
             actorMemberPubkey = actor.memberPubkey,
             actorDevicePubkey = actor.devicePubkey,
+            media = if (note.kind == KIND_STARTED) note.media else "",
         )
         val sig = Crypto.ed25519Sign(Digests.groupCallDigest(filled), actor.deviceSecret)
         val record = filled.copy(signature = sig)
@@ -152,6 +172,9 @@ class GroupCallRoster(val groupIdHex: String) {
         private set
     var starterMemberHex: String = ""
         private set
+    /** Start-note media (field 10): `video` for a video start, else `voice` (iOS fold default). */
+    var media: String = GroupCalls.MEDIA_VOICE
+        private set
     var startedAt: Long = 0L
         private set
     var endedAt: Long = 0L
@@ -187,6 +210,7 @@ class GroupCallRoster(val groupIdHex: String) {
                 // A fresh start (first ever, or after the last call ended).
                 groupCallIdHex = callHex
                 starterMemberHex = actor
+                media = if (note.media == GroupCalls.MEDIA_VIDEO) GroupCalls.MEDIA_VIDEO else GroupCalls.MEDIA_VOICE
                 startedAt = note.createdAt
                 endedAt = 0L
                 ended = false
