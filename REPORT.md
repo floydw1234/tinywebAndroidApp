@@ -1,123 +1,76 @@
-# Report: Android enroll approve v2/v3 + fledgling begin (audit P0 #12-13, #39)
+# Report: Android messaging gaps (audit P1 #16-18)
 
-Brief: [BRIEF-android-enroll-approve.md](briefs/BRIEF-android-enroll-approve.md)
-Contract sources read field-by-field: the box at `~/TinyWebC/rust/src/api.rs`
-(`handle_enroll_begin`, `handle_enroll_approve`, `parse_approval_version`,
-`parse_enroll_member_role`, `parse_membership_kind`, `parse_fledgling_marker`,
-`pending_entry`, test `approve_v3_as_parent`) and `~/TinyWebC/rust/src/identity.rs`
-(`enrollment_approval_digest` v1, `enrollment_approval_digest_v2` v2,
-`enrollment_approval_digest_v3` v3, role/kind byte constants); iOS at
-`~/tinywebIosApp` (`Digests.swift:225-248`, `Client.swift:1111-1145` begin and
-`1272-1307` approve, `Enrollment.swift:883-941`, `FamilyPermissions.swift`
-join-approval role helpers, `JoinPeopleViews.swift:335-420`). iOS has v2 only;
-for v3 the box and its Rust test are the spec, as the brief states.
+Brief: [BRIEF-android-messaging-gaps.md](briefs/BRIEF-android-messaging-gaps.md)
+Ground truth read field-by-field: the box parser at `~/TinywebRust/rust/src`
+(`api.rs` route table and `handle_get_conversations`, `groupcalls.rs`
+`group_call_note_digest` and `verify_group_call_note_envelope_inner`,
+`store.rs` `message_store_fetch_conversations`) and the proto schemas at
+`~/TinywebRust/src/proto/api.proto` and `content.proto`; iPhone at
+`~/tinywebIosApp` (`Protocol/Messaging.swift`, `Protocol/Client.swift`,
+`Wire/Messages.swift`, `Protocol/GroupSession.swift`,
+`Protocol/GroupCalls.swift`).
 Not merged. Not installed. Live proof: **UNPROVEN** (see the last section).
 
 ## What shipped
 
 | Area | Files |
 |---|---|
-| Version/role/kind selection, bytes, validation | [EnrollApprove.kt](wire/src/main/kotlin/win/tinyweb/wire/EnrollApprove.kt) |
-| v2/v3 signing digests | [Digests.kt](wire/src/main/kotlin/win/tinyweb/wire/Digests.kt) |
-| Begin/approve bodies, pending fledgling fields, HTTP calls | [NodeClient.kt](wire/src/main/kotlin/win/tinyweb/wire/NodeClient.kt) |
-| Approver picks carried per nearby row | [AppViewModel.kt](app/src/main/java/win/tinyweb/tinyweb/AppViewModel.kt), [JoinFlow.kt](app/src/main/java/win/tinyweb/tinyweb/JoinFlow.kt) |
-| Role/kind/sponsor pickers on the invite screen | [MainActivity.kt](app/src/main/java/win/tinyweb/tinyweb/MainActivity.kt) |
-| Tests | [EnrollApproveTest.kt](wire/src/test/kotlin/win/tinyweb/wire/EnrollApproveTest.kt), [EnrollApproveLiveScratchTest.kt](wire/src/test/kotlin/win/tinyweb/wire/EnrollApproveLiveScratchTest.kt), [EnrollApproveUiTest.kt](app/src/test/java/win/tinyweb/tinyweb/EnrollApproveUiTest.kt), updated [NodeClientInviteTest.kt](wire/src/test/kotlin/win/tinyweb/wire/NodeClientInviteTest.kt) |
+| `ConversationSummary` / `ConversationList` (api.proto fields 1-4 / 1-2) | [Messages.kt](wire/src/main/kotlin/win/tinyweb/wire/Messages.kt) |
+| GroupMessage fields 3-4 on the payload type | [Messages.kt](wire/src/main/kotlin/win/tinyweb/wire/Messages.kt) |
+| `GET /messages/conversations` call | [NodeClient.kt](wire/src/main/kotlin/win/tinyweb/wire/NodeClient.kt) |
+| Group send carries media ref and reply timestamp | [Chat.kt](wire/src/main/kotlin/win/tinyweb/wire/Chat.kt) |
+| Group read returns the full payload | [Records.kt](wire/src/main/kotlin/win/tinyweb/wire/Records.kt) |
+| Type 173 field 10, roster media, start-note media | [GroupCalls.kt](wire/src/main/kotlin/win/tinyweb/wire/GroupCalls.kt), [AppViewModel.kt](app/src/main/java/win/tinyweb/tinyweb/AppViewModel.kt) |
+| Tests (7 new) | [MessagingGapsTest.kt](wire/src/test/kotlin/win/tinyweb/wire/MessagingGapsTest.kt) |
 
-## POST /enroll/approve — was DIFFERENT (legacy v1 only), now v2/v3
+## Per-route contract table vs the box parser
 
-### Digest contract (approver device key signs)
-
-| Version | Box (identity.rs) | iOS (Digests.swift) | Android before | Android now |
-|---|---|---|---|---|
-| v1 | `SHA256("TWENROLLAPPROVE\0" ‖ member ‖ device ‖ cert_hash ‖ u64le(ts))` | Same as `enrollmentApprovalDigest` | Only version; digest at old `Digests.kt:92-101` | Kept, unchanged and vector-checked; no longer used by the normal approve path |
-| v2 | `SHA256("TWENROLLAPPROVE2\0" ‖ member ‖ device ‖ cert_hash ‖ u64le(ts) ‖ role_byte ‖ sponsor_or_zero)` | Same, `enrollmentApprovalDigestV2` | Missing | `Digests.enrollApproveDigestV2`, byte-for-byte with both |
-| v3 | `SHA256("TWENROLLAPPROVE3\0" ‖ …v2 layout… ‖ kind_byte)` after the sponsor | None (iOS has no v3) | Missing | `Digests.enrollApproveDigestV3`, from the box and `approve_v3_as_parent` |
-
-Bytes: role `user`/`founder` = 0, `super_user` = 1, `fledgling` = 2
-(box `enroll_role_byte`); kind `resident` = 0, `helper` = 1
-(box `enroll_kind_byte`); `sponsor_or_zero` is the sponsor member pubkey for a
-fledgling and 32 zero bytes otherwise. Digest test vectors were computed
-independently with Python `hashlib` from the box layout and are asserted as
-hex in `EnrollApproveTest` (v1 `67370a5a…`, v2 user `8e365c18…`, v2 fledgling
-`8be8b87a…`, v3 helper `b1bf92cc…`, v3 super-user resident `58968f74…`).
-
-### Body contract
-
-| Source | Field list |
-|---|---|
-| Box `handle_enroll_approve` | One of `code`/`code_hash`, `timestamp`, `signature` (64-byte hex), `approver_member_pubkey`, `approver_device_pubkey`, required `presence_nonce` + `presence_signature`; `approval_version` absent/1 = v1, 2 binds role+sponsor, 3 also binds `membership_kind`; `role` (`super_user`/`user`/`fledgling`), `fledgling_sponsor_member_pubkey` required for a fledgling; helper requires version 3; helper+fledgling refused; `super_user` requires a founder approver |
-| iOS `Client.enrollApprove` | Always `approval_version: 2`; `role` only when a non-default role is passed; sponsor only for a fledgling (local refusal without one); caller signs the v2 digest with the effective role (default `user`) |
-| Android before | No `approval_version`, no `role`, no `membership_kind`, no sponsor; v1 digest only, so every approval enrolled a plain resident `user` and a helper request could never be granted |
-| Android now | `NodeClient.enrollApprove` picks the version from the signed pick: helper kind → v3, anything else → v2; it signs that version's digest and sends `approval_version`, `role`, the sponsor for a fledgling, and `membership_kind` at v3 only — the box's `approve_v3_as_parent` body shape. The body builder still defaults to the legacy v1 shape (no version/role/kind fields) for the old raw/test callers |
-
-Local refusals mirror the box so a bad pick never burns the single-use
-presence challenge: unknown role/kind, helper at anything but v3,
-helper+fledgling, and a fledgling with no sponsor all fail before signing.
-Unit-proven: yes — digest vectors, byte maps, version choice, v1/v2/v3 body
-shapes, code-hash identification, sponsor binding, and a sign/verify check
-that a v3 signature does not verify under the v2 digest. Live-proven: no.
-
-### App flow (approver picks/confirms, as on iOS)
-
-| Step | iOS | Android before | Android now |
-|---|---|---|---|
-| Pending fields read | `is_fledgling`, `fledgling_sponsor_member_pubkey` on `EnrollPendingResult` | Dropped by `parsePendingInfo` | Parsed into `PendingInfo.isFledgling` / `fledglingSponsorMemberPubkey` (box `pending_entry` sends them only on fledgling pendings) |
-| Default pick | Effective role defaults to `user`; the row's picker starts there | No pick existed | Row starts at the pending's own marker: a fledgling pending starts as role `fledgling` with its begun sponsor (`EnrollApproval.defaultRoleFor` / `defaultSponsorFor`), others as `user`/`resident`; earlier picks survive nearby refreshes |
-| Picker | Role segmented picker (`user`/`super_user`/`fledgling`, founder-gated for super user) + sponsor menu for a fledgling | Allow button only | Per-row Role radios (same three roles, "Only the founder can add a super user." note), Kind radios (`Resident`/`Helper`, hidden for a fledgling), and Sponsor radios for a fledgling from the family roles, excluding the joiner |
-| Gate before the exchange | Founder check for `super_user`, sponsor required for a fledgling | None | `approvalPickError` gives the same plain-words refusals and disables Allow; `approveNearby` re-checks before any challenge is minted |
-| Submit | v2 digest + version-2 body | v1 digest + unversioned body | `presenceApproveAttempt` passes the row's role/kind/sponsor into `enrollApprove`, so a Helper pick produces a v3 approval — never a v1/v2 the box rejects |
-
-Unit-proven: yes (`EnrollApproveUiTest`: pick helpers, error matrix, and
-source checks that the screen offers the pickers and the view model passes
-the pick through). Live-proven: no.
-
-## POST /enroll/begin — was PARTIAL, now iOS-shaped
-
-| Source | Field list |
-|---|---|
-| Box `handle_enroll_begin` | `member_pubkey`, `device_pubkey`, `display_name`, `device_cert`, optional `invite_id`; the fledgling marker from `parse_fledgling_marker` (`is_fledgling` true requires `fledgling_sponsor_member_pubkey`). Any `invite_code` field is ignored |
-| iOS `Client.enrollBegin` | The four base fields; `invite_id` only when scanned; `is_fledgling: true` + sponsor when the role is fledgling (local refusal without a sponsor), `is_fledgling: false` for any other named role, neither when no role is given; never `invite_code` |
-| Android before | Base fields + `invite_id`, plus the box-ignored `invite_code` on a separate parameter; no fledgling marker at all |
-| Android now | `enrollBeginBody` / `enrollBegin` match iOS field-for-field: `invite_code` is gone (parameter and field), the fledgling marker rides exactly as iOS sends it, and the app's join flow forwards only `inviteId` (its scanned join code still gates the flow locally, it just never reaches the box) |
-
-Unit-proven: yes — fledgling/named-role/plain begin bodies, the sponsorless
-fledgling refusal, and the updated invite tests that assert no `invite_code`
-field ever appears. Live-proven: no (the gated live test begins a fledgling
-with a sponsor and reads the marker back from the pending, but it has not run).
+| # | Route / record | Box (ground truth) | iOS | Android before | Android now |
+|---|---|---|---|---|---|
+| 16 | `GET /messages/conversations?user=<hex>` | `api.rs` route `Conversations`; `handle_get_conversations` requires a signed request, rejects `user` other than the requester with 403, fixes the limit at 100 and never parses `limit`; reply is protobuf `ConversationList` (`api.proto`: repeated `ConversationSummary conversations = 1`, `uint32 total_count = 2`). `store.rs` fills `unread_count = 0` and an empty preview, partners ordered by last timestamp descending. | `Client.getConversations`: signed GET, `user=` query only, protobuf accept, returns `ConversationList.conversations`; `AppModel.loadConversations` drops a row whose partner is the caller. | No call. Thread badges were derived from `GET /messages/recent` reads. | `NodeClient.conversations(identity, userHex)`: signed GET, path `/messages/conversations`, query `user=<hex>` only (no `limit`, matching the box), protobuf reply parsed by the new `ConversationList.parseList`. The request shape and reply parse are test-proven against a local stub server. The existing house badge derivation from recent reads is unchanged. |
+| 16a | `ConversationSummary` fields | `api.proto`: `bytes partner_pubkey = 1`, `uint64 last_message_timestamp = 2`, `uint32 unread_count = 3`, `bytes last_message_preview = 4`. | `Messaging.swift` `ConversationSummary`: fields 1-4, same order and types; an empty preview decodes as absent. | Missing. | `ConversationSummary` in [Messages.kt](wire/src/main/kotlin/win/tinyweb/wire/Messages.kt): fields 1-4, same order and types, proto3 elision on write; parse keeps an empty preview as an empty byte array. An independently encoded two-row fixture parses and re-serializes byte-for-byte. |
+| 17 | `GroupMessage` plaintext (inside sender-session messages) | `content.proto`: `string text = 1`, `bytes group_id = 2`, `bytes media_ref = 3`, `uint64 reply_to_timestamp = 4`. The box decodes the full record (`api.rs` monitoring decode reads `.text` after a full prost decode, so fields 3-4 are carried, never rejected). | `Wire/Messages.swift` `GroupMessage`: fields 1-4 on encode and decode. The current iOS send site passes an empty media ref and a zero reply timestamp, so the values ride only when a caller sets them. | `GroupMessagePayload` wrote and read fields 1-2 only, so a media reference and a reply timestamp were dropped on both paths. | `GroupMessagePayload` writes and reads fields 1-4. `Chat.buildSessionMessage` takes `mediaRef` and `replyToTimestamp` (both default to the old empty and zero, so existing sends are byte-identical). `GroupSessions.decryptPayload` returns the full payload and `decrypt` now delegates to it, so fields 3-4 survive the group read path and the plaintext cache. An independently encoded fixture and a full share, seal, and open round-trip prove both fields end to end. |
+| 18 | Type 173 `GroupCallNote`, field 10 media | `content.proto` `GroupCallNote` has fields 1-9 only; there is no field 10. `groupcalls.rs` digest `TWGCALL` covers fields 1-8 (group, call, length-prefixed kind, actor member, actor device, `created_at` u64 LE, participant count u32 LE, duration u64 LE) and the signature (field 9) is excluded. Prost decoding skips unknown fields, so a note carrying field 10 verifies and folds on the box exactly as before. | `GroupCalls.swift` `GroupCallNoteRecord`: fields 1-9 plus extension `string media = 10`, written only on `started` notes (`video` or `voice`, empty from older writers), excluded from the digest, and folded into the roster with a voice default when absent. | `GroupCallNote` carried fields 1-9 only; field 10 was skipped on parse, never written, and the roster had no media. | `GroupCallNote` carries field 10 on write and read. `GroupCalls.buildNoteEnvelope` keeps media only on `started` notes, rejects a start media other than empty, `voice`, or `video`, and strips it from every other kind, mirroring iOS `buildEnvelope`. `Digests.groupCallDigest` is unchanged (fields 1-8), so a signature still verifies when field 10 changes, which a test proves on purpose. `GroupCallRoster.media` folds the start note, with `video` kept and anything else, including an absent field, folding as `voice`. The app start path posts `started` with `media = "voice"`, because the Android mesh is voice-only. |
 
 ## Tests
 
-Both suites were run in the foreground in this worktree after the final edit:
+New: [MessagingGapsTest.kt](wire/src/test/kotlin/win/tinyweb/wire/MessagingGapsTest.kt), 7 tests:
 
-| Suite | Command | Result |
-|---|---|---|
-| Wire | `./gradlew :wire:test` | 441 tests, 0 failures, 0 errors, 10 skipped (the env-gated live-scratch tests) |
-| App | `./gradlew :app:testDebugUnitTest` | 221 tests, 0 failures, 0 errors, 0 skipped |
+- `conversationListParsesBoxShapeAndRoundTrips` — independent fixture, fields 1-4, elision, byte-exact re-serialize.
+- `conversationsRouteIsSignedGetWithUserQueryAndProtobufReply` — local stub server captures method, path, query, and the signed `X-User-Pubkey` header, and returns the fixture.
+- `groupMessageFields3And4ParseAndRoundTrip` — independent fixture for fields 3-4.
+- `groupMessageLegacyFields1And2DefaultMediaAndReply` — old writers still parse with empty and zero defaults.
+- `groupSessionRoundTripCarriesMediaRefAndReplyTimestamp` — share, seal, and open through `GroupSessions.decryptPayload`.
+- `groupCallNoteField10ParsesAndSurvivesEnvelopeRoundTrip` — independent video fixture, envelope round-trip, digest exclusion proven by a media-only change still verifying.
+- `groupCallNoteMediaOnlyOnStartAndDefaultsToVoiceInRoster` — non-start stripping, video fold, voice default.
 
-New maintained coverage: 14 wire tests in `EnrollApproveTest` (digest vectors,
-bytes, version choice, body shapes, begin markers, pending parsing, sign/verify),
-1 gated live test in `EnrollApproveLiveScratchTest`, 5 app tests in
-`EnrollApproveUiTest`, plus the re-contracted `enrollBeginBodyNeverCarriesInviteCode`
-in `NodeClientInviteTest`. Existing approve callers keep compiling through the
-unchanged default signatures, which now sign v2 for a plain resident instead
-of v1; the raw no-presence-proof path (`enrollApproveRaw`) is untouched and
-stays v1, as it exists only to prove the box refuses it.
+Exact counts, run in the foreground in this worktree:
 
-## Live-proof status: UNPROVEN
+| Suite | Tests | Failures | Errors | Skipped |
+|---|---|---|---|---|
+| `:wire:test` | 448 | 0 | 0 | 10 |
+| `:app:testDebugUnitTest` | 221 | 0 | 0 | 0 |
 
-`EnrollApproveLiveScratchTest` is gated exactly like
-`FamilyAdminLiveScratchTest` (skipped unless `TW_LIVE_BASE_URL` names a
-scratch node on port 8001; it starts and stops nothing). It was **not run**:
-no scratch node was started for this brief, and the shared lab node was not
-touched — its STUN 3478 binding is the known constraint from the family-admin
-report. When a scratch node is available, one command proves the whole slice
-end to end (default v2 resident, v3 helper with no residency, fledgling begin
-marker read back from the pending and approved with its sponsor):
+The 10 skipped wire tests are the pre-existing live-scratch tests
+(`LiveScratchTest`, `K2`-`K7LiveScratchTest`, `EnrollApproveLiveScratchTest`,
+`FamilyAdminLiveScratchTest`, `LiveScratchHashTest`), which stay skipped
+without a live scratch node. `:app:assembleDebug` also passes.
+Baseline before this change was wire 441 and app 221, so the wire gain is
+exactly the 7 new tests and nothing regressed.
 
-```sh
-TW_LIVE_BASE_URL=http://127.0.0.1:8001 ./gradlew :wire:test --tests "win.tinyweb.wire.EnrollApproveLiveScratchTest"
-```
+## What is NOT live-proven
 
-Until that runs against a real box, every claim above is unit-proof and
-contract-reading only, not live proof.
+- No live box was contacted. The conversations route was proven only against
+  a local stub server that returns an independently encoded protobuf reply;
+  a real box reply, including its 403 for another user and its fixed limit
+  of 100, is not live-proven.
+- No two-device or iPhone-to-Android exchange was run. That an iPhone video
+  start note folds as video on Android, and that an Android start note folds
+  on an iPhone, follows from the shared field layout and digest exclusion
+  proven in unit tests, but it is not live-proven.
+- Group media itself is not wired to any app surface: no Android screen
+  attaches media to a group message or renders a media reference, and the
+  reply timestamp field is carried on the wire without a screen reading it.
+  The app still shows group replies through the payload v2 text, as before.
+- Nothing was merged and nothing was installed. The debug build was only
+  assembled, never installed on a device.

@@ -131,7 +131,7 @@ class GroupSessions(private val me: Identity) {
     private val ownRoot = mutableMapOf<String, ByteArray>()
     private val receivers = mutableMapOf<String, ReceiverSession>()
     private val receivedRoot = mutableMapOf<String, Pair<ByteArray, ByteArray>>() // sessionHex -> (groupId, rootKey)
-    private val cache = mutableMapOf<String, String>()
+    private val cache = mutableMapOf<String, GroupMessagePayload>()
 
     fun ownSession(groupIdHex: String): SenderSession? = own[groupIdHex.lowercase()]
     fun hasReceived(sessionIdHex: String) = receivers.containsKey(sessionIdHex.lowercase())
@@ -157,7 +157,10 @@ class GroupSessions(private val me: Identity) {
         return sHex
     }
 
-    fun decrypt(msg: TinyMessage): String? {
+    fun decrypt(msg: TinyMessage): String? = decryptPayload(msg)?.text
+
+    /** Full group plaintext, so media ref (field 3) and reply timestamp (field 4) survive the read path. */
+    fun decryptPayload(msg: TinyMessage): GroupMessagePayload? {
         val key = "${Hex.encode(msg.sessionId)}:${msg.messageIndex}:${Hex.encode(msg.header.senderPubkey)}"
         cache[key]?.let { return it }
         // Own messages: re-derive by replaying own session keys is not
@@ -166,7 +169,7 @@ class GroupSessions(private val me: Identity) {
         return try {
             val plain = recv.open(msg.messageIndex, msg.payloadCiphertext)
             val payload = GroupMessagePayload.parse(plain)
-            cache[key] = payload.text; payload.text
+            cache[key] = payload; payload
         } catch (e: Exception) { null }
     }
 

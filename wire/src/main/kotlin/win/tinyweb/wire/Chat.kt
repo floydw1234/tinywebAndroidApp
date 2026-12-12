@@ -166,8 +166,10 @@ object Chat {
         recipientsMember: List<ByteArray>,
         text: String,
         nowSeconds: Long,
+        mediaRef: ByteArray = ByteArray(0),
+        replyToTimestamp: Long = 0L,
     ): TinyMessage {
-        val payload = GroupMessagePayload(text, session.groupId).serialize()
+        val payload = GroupMessagePayload(text, session.groupId, mediaRef, replyToTimestamp).serialize()
         val (index, ciphertext, payloadNonce) = session.sealNextWithNonce(payload)
         val header = MessageHeader(
             version = 1,

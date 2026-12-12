@@ -1195,6 +1195,14 @@ class NodeClient(
         return TinyMessage.parseList(bytes)
     }
 
+    /** GET /messages/conversations?user= (signed, ConversationList protobuf). The box fixes the limit at 100. */
+    fun conversations(identity: Identity, userHex: String): List<ConversationSummary> {
+        val q = "user=$userHex"
+        val (code, bytes) = openConnection("GET", "/messages/conversations", q, identity, null, null)
+        if (!(code == 200)) throw httpFailure("conversations", bytes, code)
+        return ConversationList.parseList(bytes)
+    }
+
     // ---- Reactions / events / household config (K2) ----
 
     data class ReactionRow(val targetId: String, val context: String, val emoji: String, val removed: Boolean, val actorHex: String, val updatedAt: Long)
