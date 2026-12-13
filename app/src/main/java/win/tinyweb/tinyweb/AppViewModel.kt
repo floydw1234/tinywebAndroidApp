@@ -420,12 +420,12 @@ fun houseAnnouncementBanner(announcements: List<NodeAnnouncement>, dismissedId: 
  * order, or null when the announcement may be posted. The
  * 500-character rule counts the trimmed text's characters.
  */
-fun announcementPostNotice(text: String, isParent: Boolean, hasClient: Boolean): String? {
+fun announcementPostNotice(text: String, isParent: Boolean, hasClient: Boolean, isClan: Boolean = false): String? {
     val trimmed = text.trim()
     return when {
         trimmed.isEmpty() -> "Write something to announce."
         trimmed.length > Announcements.MAX_TEXT_LENGTH -> "That announcement is too long."
-        !isParent -> "Only parents can use the intercom."
+        !isParent -> if (isClan) "Only clan admins can post announcements." else "Only parents can use the intercom."
         !hasClient -> "Not connected to the family box."
         else -> null
     }
@@ -1210,9 +1210,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun openFamilyMap(focusMemberHex: String?) {
+        if (isClan()) return
         _state.update { it.copy(screen = Screen.FAMILY_MAP, mapFocusMemberHex = focusMemberHex) }
         loadLocations()
     }
+
+    /** True when the active family is a clan (neighborhood) space (P5). */
+    fun isClan(): Boolean = _state.value.isClanSpace()
+
+    /** Clan-admin gate: founder/super_user in the CLAN roster (familyRoles are fetched from the clan dataset). */
+    fun iAmClanAdmin(): Boolean = isClan() && iAmHouseholdParent()
 
     // ---- House ----
 
@@ -1291,7 +1298,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 // The box sends "" until a name is set; blank reads as no name.
                 val fetchedName = full?.householdName?.trim()?.takeIf { it.isNotEmpty() }
                 if (current()) {
-                    if (fetchedName != null && family()?.displayHouseholdName != fetchedName) {
+                    // P5: a neighborhood dataset makes this family a clan record.
+                    val clanKind = ClanSpaces.kindForDatasetKind(full?.datasetKind, family()?.kind ?: FamilyKind.HOME)
+                    if (clanKind == FamilyKind.CLAN && family()?.kind != FamilyKind.CLAN) {
+                        updateActiveFamily { it.copy(kind = FamilyKind.CLAN, householdName = fetchedName ?: it.householdName) }
+                    } else if (fetchedName != null && family()?.displayHouseholdName != fetchedName) {
                         updateActiveFamily { it.copy(householdName = fetchedName) }
                     }
                     _state.update {
@@ -1332,9 +1343,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 if (current()) _state.update { it.copy(badges = computed) }
             },
-            HouseStep("Chores", idempotent = true) { loadChoresThrowing(id, familyIndex) },
+            // P5: chores and locations are house-only (box 404s them in a clan); clan roles
+            // are still fetched so the announcement gate checks the CLAN roster.
+            HouseStep("Chores", idempotent = true) {
+                if (isClan()) {
+                    val roles = withContext(Dispatchers.IO) { client().familyRoles(id) }
+                    if (current()) _state.update { it.copy(familyRoles = roles) }
+                } else {
+                    loadChoresThrowing(id, familyIndex)
+                }
+            },
             HouseStep("Announcements", idempotent = true) { loadAnnouncementsInternal(id, familyIndex) },
-            HouseStep("Locations", idempotent = true) { loadLocationsThrowing() },
+            HouseStep("Locations", idempotent = true) { if (!isClan()) loadLocationsThrowing() },
             HouseStep("Missed-call notes", idempotent = true) { refreshMissedNotesThrowing(id) },
             // Games can post a finish for an open game, so it keeps the non-idempotent tag.
             HouseStep("Games", idempotent = false) { refreshGamesInternal() },
@@ -1370,6 +1390,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (isOwnBedroomMember(member.pubkeyHex, identity()?.memberHex())) return
         // A helper has no bedroom/room tab in this family (P4).
         if (iAmHelper()) return
+        // No bedrooms in a clan (P5).
+        if (isClan()) return
         // K33: entering the room no longer clears the unread badge.
         // The badge lives on the room's Message button and clears when
         // the chat itself is opened (openDirectChat marks entered),
@@ -1571,6 +1593,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     // ---- K5: Watch library, player ----
 
     fun loadWatch() {
+        if (isClan()) return
         val id = identity() ?: return; if (!id.enrolled) return
         viewModelScope.launch {
             try {
@@ -1800,7 +1823,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun stopTvPolling() { tvPollJob?.cancel(); tvPollJob = null }
 
-    fun loadTv() { viewModelScope.launch { try { withContext(Dispatchers.IO) { loadTvInternal() } } catch (e: Exception) { android.util.Log.e("TinyWebTV", "tv: load failed: ${HumanError.detail(e)}", e); _state.update { it.copy(tvRefusal = HumanError.forThrowable(e)) } } } }
+    fun loadTv() { if (isClan()) return; viewModelScope.launch { try { withContext(Dispatchers.IO) { loadTvInternal() } } catch (e: Exception) { android.util.Log.e("TinyWebTV", "tv: load failed: ${HumanError.detail(e)}", e); _state.update { it.copy(tvRefusal = HumanError.forThrowable(e)) } } } }
 
     private suspend fun loadTvInternal() {
         val id = identity() ?: return; if (!id.enrolled) return
@@ -3771,8 +3794,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         refreshGamesInternal()
     }
 
-    fun openKitchen() { _state.update { it.copy(screen = Screen.KITCHEN) }; loadEvents(); loadChores(); loadLocations() }
-    fun openSettings() { _state.update { it.copy(screen = Screen.SETTINGS) }; loadHouse(); loadSyncStatus(); loadPeoplePermissions() }
+    fun openKitchen() {
+        _state.update { it.copy(screen = Screen.KITCHEN) }; loadEvents()
+        if (!isClan()) { loadChores(); loadLocations() }
+    }
+    fun openSettings() {
+        if (isClan()) return
+        _state.update { it.copy(screen = Screen.SETTINGS) }; loadHouse(); loadSyncStatus(); loadPeoplePermissions()
+    }
 
     fun loadSyncStatus() {
         val id = identity() ?: return
@@ -4133,7 +4162,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Posts one house-wide announcement (parents only on the box). */
     fun postAnnouncement(text: String, onSuccess: () -> Unit = {}) {
         val id = identity()
-        val notice = announcementPostNotice(text, iAmHouseholdParent(), id != null)
+        val notice = announcementPostNotice(text, iAmHouseholdParent(), id != null, isClan())
         if (notice != null) {
             _state.update { it.copy(intercomNotice = notice) }
             return
@@ -4693,6 +4722,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun openPerson(memberHex: String) {
+        if (isClan()) return
         _state.update { it.copy(monitoringPersonHex = memberHex, screen = Screen.PERSON) }
         loadPeoplePermissions()
     }
@@ -4700,6 +4730,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun goSettings() { _state.update { it.copy(screen = Screen.SETTINGS) } }
 
     fun openMonitoringMember(memberHex: String) {
+        if (isClan()) return
         _state.update {
             it.copy(
                 monitoringMemberHex = memberHex, monitoringMemberName = memberDisplayName(memberHex),
