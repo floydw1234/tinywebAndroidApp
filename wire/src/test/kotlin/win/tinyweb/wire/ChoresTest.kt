@@ -29,6 +29,40 @@ class ChoresTest {
         assertEquals("daily", decoded.repeat)
     }
 
+    @Test fun definitionPayloadEscapesTabAndAllControlChars() {
+        // Every character below 0x20, plus tab explicitly: the box parses
+        // the 181 payload with serde_json, which rejects raw controls.
+        val controls = (0x00..0x1F).map { it.toChar() }.joinToString("")
+        val title = "Wash\tdishes" + controls + " \"quoted\" \\ end"
+        val data = Chores.encodeDefinitionPayload(title, aliceHex, ChoreRepeat.DAILY)
+        val text = String(data, Charsets.UTF_8)
+        // Escaped forms are present.
+        assertTrue(text.contains("\\t"))
+        assertTrue(text.contains("\\n"))
+        assertTrue(text.contains("\\r"))
+        assertTrue(text.contains("\\b"))
+        assertTrue(text.contains("\\f"))
+        assertTrue(text.contains("\\u0000"))
+        assertTrue(text.contains("\\u0001"))
+        assertTrue(text.contains("\\u000b"))
+        assertTrue(text.contains("\\u001f"))
+        assertTrue(text.contains("\\\"quoted\\\""))
+        assertTrue(text.contains("\\\\ end"))
+        // No raw control character survives in the encoded JSON.
+        assertTrue(text.none { it.code < 0x20 })
+        // The encoded form parses back to the exact title.
+        val decoded = Chores.decodeDefinitionPayload(data)
+        assertEquals(title, decoded.title)
+        assertEquals(aliceHex, decoded.kid)
+        assertEquals("daily", decoded.repeat)
+        // Same through the signed 181 envelope.
+        val alice = Identity.generate("Alice")
+        val env = Chores.buildDefinitionEnvelope(alice, title, aliceHex, ChoreRepeat.DAILY, 1_700_000_000L)
+        assertEquals(181, env.header.contentType)
+        assertEquals(title, Chores.definitionPayloadInEnvelope(env).title)
+        assertEquals(title, Chores.definitionPayloadInEnvelope(Envelope.parse(env.serialize())).title)
+    }
+
     @Test fun updatePayloadKeepsChoreIdAsString() {
         val data = Chores.encodeUpdatePayload("42", ChoreUpdateAction.MARK_DONE)
         assertEquals("""{"action":"mark_done","chore":"42"}""", String(data, Charsets.UTF_8))

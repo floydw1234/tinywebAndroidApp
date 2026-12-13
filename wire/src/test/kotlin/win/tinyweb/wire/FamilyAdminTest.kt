@@ -40,6 +40,39 @@ class FamilyAdminTest {
     }
 
     @Test
+    fun rolesPayloadRoundTripsKindSponsorAndRemoteAddedIntact() {
+        // Box shape (api.rs handle_family_roles_get): sponsor key is
+        // absent for non-fledglings, null for a sponsorless fledgling;
+        // remote_cleared_at rides on both members and residents.
+        val json = """{"members":[
+            {"member_pubkey":"$founder","role":"founder","membership_kind":"resident","remote_added":true,"remote_cleared_at":1764800001},
+            {"member_pubkey":"$fledgling","role":"fledgling","membership_kind":"helper","fledgling_sponsor_member_pubkey":null,"remote_added":false,"remote_cleared_at":null},
+            {"member_pubkey":"$kid","role":"user"}
+        ],"residents":[
+            {"member_pubkey":"$founder","role":"founder","membership_kind":"resident","remote_added":true,"remote_cleared_at":1764800001}
+        ]}"""
+        val roles = FamilyAdmin.parseFamilyRoles(json)
+        assertEquals(3, roles.size)
+        assertEquals("resident", roles[0].membershipKind)
+        assertNull(roles[0].sponsorHex)
+        assertTrue(roles[0].remoteAdded)
+        assertEquals(1764800001L, roles[0].remoteClearedAt)
+        assertEquals("helper", roles[1].membershipKind)
+        assertTrue(roles[1].isHelper)
+        assertNull(roles[1].sponsorHex)
+        assertFalse(roles[1].remoteAdded)
+        // Absent fields keep the defaults, never invent values.
+        assertEquals("resident", roles[2].membershipKind)
+        assertNull(roles[2].sponsorHex)
+        assertFalse(roles[2].remoteAdded)
+        assertNull(roles[2].remoteClearedAt)
+        // Residents retain the same three fields.
+        val residents = FamilyAdmin.parseFamilyResidents(json)
+        assertEquals(1, residents.size)
+        assertEquals(roles[0], residents[0])
+    }
+
+    @Test
     fun residentsExcludeHelpers() {
         val json = """{"members":[],"residents":[
             {"member_pubkey":"$kid","role":"user","membership_kind":"resident","remote_added":false,"remote_cleared_at":null}
