@@ -88,9 +88,32 @@ data class NodeFamilyRole(
 }
 
 object Chores {
-    private fun esc(s: String): String = s
-        .replace("\\", "\\\\").replace("\"", "\\\"")
-        .replace("\n", "\\n").replace("\r", "\\r")
+    /**
+     * JSON string escaping per RFC 8259: quote, backslash, the short
+     * forms (\b \f \n \r \t), and every other control character
+     * below 0x20 as \u00XX. The box parses the 181 payload with
+     * serde_json (chores.rs `parse_chore_definition_payload`), which
+     * rejects raw control characters inside a string.
+     */
+    private fun esc(s: String): String = buildString(s.length) {
+        for (c in s) {
+            when (c) {
+                '\\' -> append("\\\\")
+                '"' -> append("\\\"")
+                '\n' -> append("\\n")
+                '\r' -> append("\\r")
+                '\t' -> append("\\t")
+                '\b' -> append("\\b")
+                '\u000C' -> append("\\f")
+                else -> if (c.code < 0x20) {
+                    append("\\u")
+                    append(c.code.toString(16).padStart(4, '0'))
+                } else {
+                    append(c)
+                }
+            }
+        }
+    }
 
     /** Canonical JSON bytes for a definition payload (sorted keys: kid, repeat, title). */
     fun encodeDefinitionPayload(title: String, kidPubkeyHex: String, repeat: ChoreRepeat): ByteArray {
