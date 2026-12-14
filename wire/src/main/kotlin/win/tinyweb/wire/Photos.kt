@@ -297,6 +297,56 @@ object Photos {
             )
         }
 
+    /**
+     * Freshness merge for one photo's comments, mirroring iOS
+     * `mergeFeedCommentsFromRecent`: type-176 envelopes from
+     * `/content/recent` that the dedicated read might not have
+     * indexed yet are added to [existing]. The envelope signature
+     * is verified before its sender device is trusted, the payload
+     * must name [blobIdHex], and the member is resolved from the
+     * household roster by sender device (my own device maps to
+     * [myMemberHex]); an unmappable sender is dropped, never shown
+     * as a raw device hex. Duplicates match on (createdAt, text,
+     * member), as iOS. The result is oldest first.
+     */
+    fun mergeCommentsFromRecent(
+        existing: List<NodePhotoComment>,
+        fetched: List<FetchedEnvelope>,
+        blobIdHex: String,
+        householdMembers: List<HouseholdMemberDevices>,
+        myMemberHex: String?,
+        myDeviceHex: String?,
+    ): List<NodePhotoComment> {
+        val blob = blobIdHex.trim().lowercase()
+        if (blob.isEmpty()) return existing
+        val merged = existing.toMutableList()
+        for (item in fetched) {
+            if (item.contentType != ContentTypes.PHOTO_COMMENT) continue
+            val envelope = item.envelope
+            if (!verifyPhotoCommentEnvelope(envelope)) continue
+            val payload = try { decodePhotoCommentPayload(envelope.payloadCiphertext) } catch (e: Exception) { continue }
+            if (!payload.photo.equals(blob, ignoreCase = true)) continue
+            val senderDevice = Hex.encode(envelope.header.senderPubkey)
+            val member: String = when {
+                myDeviceHex != null && senderDevice.equals(myDeviceHex, ignoreCase = true) ->
+                    myMemberHex?.lowercase() ?: continue
+                else -> FamilyAdmin.memberHexForDevice(senderDevice, householdMembers) ?: continue
+            }
+            val comment = NodePhotoComment(
+                commentId = payload.commentId,
+                memberPubkey = member,
+                text = payload.text,
+                createdAt = payload.createdAt,
+            )
+            val duplicate = merged.any {
+                it.createdAt == comment.createdAt && it.text == comment.text &&
+                    it.memberPubkey.equals(comment.memberPubkey, ignoreCase = true)
+            }
+            if (!duplicate) merged.add(comment)
+        }
+        return merged.sortedBy { it.createdAt }
+    }
+
     /** Feed order: newest first (created_at desc, blob_id desc tie-break), as the box and iOS sort it. */
     fun sortedPosts(posts: List<NodePhotoPost>): List<NodePhotoPost> =
         posts.sortedWith(compareByDescending<NodePhotoPost> { it.createdAt }.thenByDescending { it.blobId.lowercase() })

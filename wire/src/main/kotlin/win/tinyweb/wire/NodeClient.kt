@@ -171,6 +171,9 @@ class NodeClient(
 
     // Minimal JSON parsing: enough for the node's flat response shapes.
     companion object {
+        /** The iOS `GET /events` window length: 30 days in seconds. */
+        const val EVENTS_WINDOW_SECONDS: Long = 30L * 86_400L
+
         /**
          * Full request URL for [path] on [baseUrl]. A hosted base
          * (`https://box/d/<name>`) is carried unchanged, so the box's
@@ -937,9 +940,36 @@ class NodeClient(
     fun submitContent(identity: Identity, envelope: Envelope): String {
         val (code, bytes) = openConnection(
             "POST", "/content/submit", "", identity,
-            envelope.serialize(), "application/octet-stream",
+            envelope.serialize(), "application/x-protobuf",
         )
         if (!(code == 202 || code == 200)) throw httpFailure("content submit", bytes, code)
+        return String(bytes, Charsets.UTF_8)
+    }
+
+    /** GET /health (unsigned). Returns the raw body text, as iOS `Client.health`. */
+    fun health(): String {
+        val (code, bytes) = openConnection("GET", "/health", "", null, null, null)
+        if (!(code == 200)) throw httpFailure("health", bytes, code)
+        return String(bytes, Charsets.UTF_8)
+    }
+
+    /** POST /auth/login (signed, JSON {}): sanity call verifying the signed request, as iOS `Client.login`. */
+    fun login(identity: Identity): String {
+        val (code, bytes) = openConnection(
+            "POST", "/auth/login", "", identity,
+            "{}".toByteArray(Charsets.UTF_8), "application/json",
+        )
+        if (!(code == 200)) throw httpFailure("login", bytes, code)
+        return String(bytes, Charsets.UTF_8)
+    }
+
+    /** POST /events (signed, protobuf event-envelope body): the direct type-162 create route, as iOS `Client.submitEvent`. */
+    fun submitEvent(identity: Identity, envelope: Envelope): String {
+        val (code, bytes) = openConnection(
+            "POST", "/events", "", identity,
+            envelope.serialize(), "application/x-protobuf",
+        )
+        if (!(code == 202 || code == 200)) throw httpFailure("event create", bytes, code)
         return String(bytes, Charsets.UTF_8)
     }
 
@@ -962,7 +992,7 @@ class NodeClient(
     fun submitContentRaw(identity: Identity, envelope: Envelope): Pair<Int, String> {
         val (code, bytes) = openConnection(
             "POST", "/content/submit", "", identity,
-            envelope.serialize(), "application/octet-stream",
+            envelope.serialize(), "application/x-protobuf",
         )
         return code to String(bytes, Charsets.UTF_8)
     }
@@ -1655,8 +1685,22 @@ class NodeClient(
         return Monitoring.parseVisibilityWriteResult(String(bytes, Charsets.UTF_8))
     }
 
-    fun events(identity: Identity): List<EventRow> {
-        val (code, bytes) = openConnection("GET", "/events", "from=0&to=4102444800", identity, null, null)
+    /**
+     * GET /events in the iOS 30-day window [now, now + 30 days) by
+     * default, or an explicit [from]/[to] window. The box hides
+     * tombstones unless `include_deleted=1`; the local deleted
+     * filter is kept so an explicit include-deleted read still
+     * shows live rows only, as before.
+     */
+    fun events(
+        identity: Identity,
+        from: Long = System.currentTimeMillis() / 1000,
+        to: Long = from + EVENTS_WINDOW_SECONDS,
+        includeDeleted: Boolean = false,
+    ): List<EventRow> {
+        var q = "from=$from&to=$to"
+        if (includeDeleted) q += "&include_deleted=1"
+        val (code, bytes) = openConnection("GET", "/events", q, identity, null, null)
         if (!(code == 200)) throw httpFailure("events", bytes, code)
         val text = String(bytes, Charsets.UTF_8)
         return extractJsonObjects(text, "events").map { obj ->

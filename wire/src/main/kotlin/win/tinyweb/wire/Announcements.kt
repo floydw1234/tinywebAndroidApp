@@ -94,7 +94,8 @@ object Announcements {
      * The announcement carried by one fetched type-179 envelope;
      * null for the wrong content type, a bad envelope signature,
      * or a malformed JSON payload. The envelope carries no member
-     * pubkey, so `memberPubkey` stays empty here.
+     * pubkey, so `memberPubkey` stays empty here; callers resolve it
+     * from the household roster with [withResolvedMember].
      */
     fun nodeAnnouncement(envelope: Envelope): NodeAnnouncement? {
         if (envelope.header.contentType != ContentTypes.ANNOUNCEMENT) return null
@@ -124,11 +125,22 @@ object Announcements {
     }
 
     /**
+     * This announcement with its member resolved from the household
+     * roster by device pubkey when the member is still empty (the
+     * iOS recent-179 path). A member already set is kept; an
+     * unmappable device leaves the member empty.
+     */
+    fun withResolvedMember(node: NodeAnnouncement, members: List<HouseholdMemberDevices>): NodeAnnouncement {
+        if (node.memberPubkey.isNotEmpty()) return node
+        val member = FamilyAdmin.memberHexForDevice(node.devicePubkey, members) ?: return node
+        return node.copy(memberPubkey = member)
+    }
+
+    /**
      * Newest first, deduped by (createdAt, text, devicePubkey)
      * preferring the primary (endpoint) row — the endpoint row
-     * carries the real member pubkey. Android has no
-     * household-devices client, so the recent-path member is
-     * never resolved here (deliberate, reviewer-approved).
+     * carries the real member pubkey, and recent rows carry the
+     * member resolved by [withResolvedMember].
      */
     fun merge(primary: List<NodeAnnouncement>, extras: List<NodeAnnouncement>): List<NodeAnnouncement> {
         val seen = mutableSetOf<Triple<Long, String, String>>()
