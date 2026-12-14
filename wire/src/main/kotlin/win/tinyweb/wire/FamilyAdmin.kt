@@ -162,6 +162,25 @@ object FamilyAdmin {
     fun parseDeviceList(json: String): List<NodeDevice> =
         NodeClient.extractJsonObjects(json, "devices").mapNotNull { parseDevice(it) }
 
+    /**
+     * The member behind a sender device, from the household device
+     * list (iOS `PhotoComments.memberHex(forDeviceHex:in:)`). Only
+     * active devices map; anything else returns null and the caller
+     * must drop the record, never attribute it to the raw device hex.
+     */
+    fun memberHexForDevice(deviceHex: String, members: List<HouseholdMemberDevices>): String? {
+        val needle = deviceHex.trim().lowercase()
+        if (needle.isEmpty()) return null
+        for (member in members) {
+            for (device in member.devices) {
+                if (device.isActive && device.devicePubkey.lowercase() == needle) {
+                    return member.memberHex.lowercase()
+                }
+            }
+        }
+        return null
+    }
+
     /** `GET /household/devices` reply: `{founder_member_pubkey, members}`. */
     fun parseHouseholdDevices(json: String): HouseholdDevices = HouseholdDevices(
         founderMemberPubkey = NodeClient.extractJsonString(json, "founder_member_pubkey"),

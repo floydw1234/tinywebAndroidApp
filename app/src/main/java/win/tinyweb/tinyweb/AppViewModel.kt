@@ -378,9 +378,26 @@ fun isOwnBedroomMember(memberHex: String, myMemberHex: String?): Boolean =
 fun groupMemberCandidates(members: List<NodeUser>, group: NodeGroup): List<NodeUser> =
     members.filter { user -> group.membersHex.none { it.equals(user.pubkeyHex, ignoreCase = true) } }
 
-/** True when [group] is the family bulletin (the auto-maintained all-family group). */
+/** True when [group] is the family bulletin (the all-family group selected by [bulletinGroup]). */
 fun isBulletinGroup(group: NodeGroup, bulletin: NodeGroup?): Boolean =
     bulletin != null && group.groupIdHex.equals(bulletin.groupIdHex, ignoreCase = true)
+
+/**
+ * The family bulletin, matching iOS `House.bulletinGroup`: the first
+ * group whose members contain every known member (a subset match —
+ * the group may hold extra members), else the first group, else null
+ * when there are no groups. With no known members, the first group.
+ * Selection only: this never creates a group.
+ */
+fun bulletinGroup(groups: List<NodeGroup>, users: List<NodeUser>): NodeGroup? {
+    if (groups.isEmpty()) return null
+    val memberKeys = users.map { it.pubkeyHex.lowercase() }.toSet()
+    if (memberKeys.isNotEmpty()) {
+        val allFamily = groups.firstOrNull { g -> memberKeys.all { key -> g.membersHex.any { it.equals(key, ignoreCase = true) } } }
+        if (allFamily != null) return allFamily
+    }
+    return groups.first()
+}
 
 /**
  * True when the full-screen group-call surface should show. Real
@@ -392,8 +409,8 @@ fun showsGroupCallOverlay(state: UiState): Boolean =
 
 /**
  * Member management (add/remove/leave) is offered on ordinary groups only.
- * The bulletin is auto-maintained by loadHouse (recreated as the all-family
- * group), so leave/remove is hidden there. Checked iOS: GroupMembersView
+ * The bulletin is the group selected by [bulletinGroup], so leave/remove
+ * is hidden there. Checked iOS: GroupMembersView
  * has no bulletin exception — this Android hiding is deliberate, see brief.
  */
 fun groupAllowsMemberManagement(group: NodeGroup, bulletin: NodeGroup?): Boolean =
@@ -1277,8 +1294,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         var users: List<NodeUser>? = null
         var groups: List<NodeGroup>? = null
         var bulletin: NodeGroup? = null
-        // Every step is a read-only GET except Bulletin, whose missing-bulletin
-        // path creates the group (a write), so Bulletin alone is not idempotent.
+        // Every step is a read-only GET; Bulletin only selects among the
+        // groups already fetched (iOS behavior), so it is idempotent too.
         val steps = listOf(
             HouseStep("Members", idempotent = true) {
                 val fetched = c.users(id)
@@ -1314,18 +1331,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     }
                 }
             },
-            HouseStep("Bulletin", idempotent = false) {
+            HouseStep("Bulletin", idempotent = true) {
                 val effUsers = users ?: _state.value.members
                 val effGroups = groups ?: _state.value.groups
-                if (effUsers.isNotEmpty()) {
-                    var b = effGroups.firstOrNull { g -> g.membersHex.map { it.lowercase() }.sorted() == effUsers.map { it.pubkeyHex.lowercase() }.sorted() && effUsers.size > 1 }
-                    if (b == null && effUsers.size > 1 && current()) {
-                        b = c.createGroup(id, "Living Room", effUsers.map { it.pubkeyHex })
-                    }
-                    bulletin = b
-                    val allGroups = if (b != null && effGroups.none { it.groupIdHex == b.groupIdHex }) effGroups + b else effGroups
-                    if (current()) _state.update { it.copy(groups = allGroups, bulletin = b) }
-                }
+                val b = bulletinGroup(effGroups, effUsers)
+                bulletin = b
+                if (current()) _state.update { it.copy(groups = effGroups, bulletin = b) }
             },
             HouseStep("Badges", idempotent = true) {
                 val effUsers = users ?: _state.value.members
@@ -1516,10 +1527,38 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 val fetched = withContext(Dispatchers.IO) { client().photoComments(id, idHex, 0L) }
                 _state.update { it.copy(feedComments = it.feedComments + (idHex to fetched)) }
+                mergeFeedCommentsFromRecent(id, idHex)
             } catch (e: Exception) {
                 android.util.Log.e("TinyWebPhotos", "photo comments fetch failed: ${HumanError.detail(e)}", e)
                 _state.update { it.copy(feedCommentErrors = it.feedCommentErrors + (idHex to HumanError.forThrowable(e))) }
             }
+        }
+    }
+
+    /**
+     * Type-176 freshness merge, mirroring iOS: comments for this
+     * photo that ride `/content/recent` but that the dedicated read
+     * might not have indexed yet are merged in. A failed merge
+     * fetch keeps the dedicated list, never an error.
+     */
+    private suspend fun mergeFeedCommentsFromRecent(id: Identity, idHex: String) {
+        try {
+            val fetched = withContext(Dispatchers.IO) {
+                client().contentRecent(id, id.deviceHex(), ContentTypes.PHOTO_COMMENT, 200)
+            }
+            var roster = _state.value.householdDevices
+            if (roster.isEmpty()) {
+                try {
+                    val devices = withContext(Dispatchers.IO) { client().householdDevices(id) }
+                    roster = devices.members
+                    _state.update { it.copy(householdDevices = devices.members, householdFounderHex = devices.founderMemberPubkey) }
+                } catch (e: Exception) { /* attribution falls back to my own device only */ }
+            }
+            val existing = _state.value.feedComments[idHex] ?: emptyList()
+            val merged = Photos.mergeCommentsFromRecent(existing, fetched, idHex, roster, id.memberHex(), id.deviceHex())
+            _state.update { it.copy(feedComments = it.feedComments + (idHex to merged)) }
+        } catch (e: Exception) {
+            android.util.Log.e("TinyWebPhotos", "photo comment merge fetch failed: ${HumanError.detail(e)}", e)
         }
     }
 
@@ -4118,7 +4157,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /**
      * Mirrors iOS `loadAnnouncements`: (1) GET /announcements,
      * newest first; (2) /content/recent type 179 envelopes via
-     * [Announcements.nodeAnnouncement] (member stays ""); (3)
+     * [Announcements.nodeAnnouncement], with the member resolved
+     * from the household roster by device pubkey; (3)
      * merge. Any failure keeps the last-good list and surfaces
      * "Could not load announcements. <plain error>" as the house
      * warning in [UiState.announcementsError] (the Android
@@ -4141,9 +4181,19 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 client().contentRecent(id, id.deviceHex(), ContentTypes.ANNOUNCEMENT, 20)
             }
             if (_state.value.activeFamily != familyIndex) return
+            var roster = _state.value.householdDevices
+            if (roster.isEmpty()) {
+                try {
+                    val devices = withContext(Dispatchers.IO) { client().householdDevices(id) }
+                    if (_state.value.activeFamily != familyIndex) return
+                    roster = devices.members
+                    _state.update { it.copy(householdDevices = devices.members, householdFounderHex = devices.founderMemberPubkey) }
+                } catch (e: Exception) { /* recent members stay empty when the roster cannot be read */ }
+            }
             fromRecent = envelopes
                 .filter { it.contentType == ContentTypes.ANNOUNCEMENT }
                 .mapNotNull { Announcements.nodeAnnouncement(it.envelope) }
+                .map { Announcements.withResolvedMember(it, roster) }
         } catch (e: Exception) {
             if (firstError == null) firstError = e
         }
@@ -4341,7 +4391,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             require(endUnix >= startUnix) { "Event end is before its start." }
             val now = System.currentTimeMillis() / 1000
             val env = Records.buildEventEnvelope(id, Records.newEvent(id, title.trim(), startUnix, endUnix, now))
-            client().submitContent(id, env)
+            client().submitEvent(id, env)
             _state.update { it.copy(notice = "Event created.") }
             val evs = client().events(id); _state.update { it.copy(events = evs) }
             loadRsvpsForEvents(id, evs)
