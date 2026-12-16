@@ -3,6 +3,7 @@ package win.tinyweb.wire
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -109,6 +110,13 @@ class FamilyAdminTest {
             """{"member_pubkey":"$kid","role":"user","membership_kind":"helper"}""",
             FamilyAdmin.familyRoleSetBody(kid, "user", null, "helper"),
         )
+        // CL-4: the fledgling-sponsor rule lives in EnrollApproval, not here.
+        assertThrows(IllegalArgumentException::class.java) {
+            FamilyAdmin.familyRoleSetBody(fledgling, "fledgling")
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            FamilyAdmin.familyRoleSetBody(fledgling, "fledgling", sponsor, "helper")
+        }
     }
 
     @Test

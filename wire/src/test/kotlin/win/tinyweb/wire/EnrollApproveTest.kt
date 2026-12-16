@@ -91,6 +91,39 @@ class EnrollApproveTest {
     }
 
     @Test
+    fun pickErrorMirrorsTheBoxForEveryUiPick() {
+        // Cases formerly copy-pasted in JoinFlow.approvalPickError (CL-4):
+        // the wire owner now answers every UI path through pickError.
+        assertEquals(
+            "Only the founder can add a super user.",
+            EnrollApproval.pickError("super_user", "resident", null, approverIsFounder = false),
+        )
+        assertNull(EnrollApproval.pickError("super_user", "resident", null, approverIsFounder = true))
+        assertEquals(
+            "Helper members cannot be fledglings.",
+            EnrollApproval.pickError("fledgling", "helper", sponsorHex, approverIsFounder = true),
+        )
+        assertEquals(
+            "A fledgling needs a sponsor: pick a sponsor first.",
+            EnrollApproval.pickError("fledgling", "resident", null, approverIsFounder = true),
+        )
+        assertNull(EnrollApproval.pickError("fledgling", "resident", sponsorHex, approverIsFounder = false))
+        assertNull(EnrollApproval.pickError("user", "helper", null, approverIsFounder = false))
+        assertNull(EnrollApproval.pickError("user", "resident", null, approverIsFounder = false))
+        assertNull(EnrollApproval.pickError(null, null, null, approverIsFounder = false))
+        // Founder check wins first, exactly as the deleted UI copy ordered it.
+        assertEquals(
+            "Only the founder can add a super user.",
+            EnrollApproval.pickError("super_user", "helper", null, approverIsFounder = false),
+        )
+    }
+
+    @Test
+    fun offeredKindsMatchThePicker() {
+        assertEquals(listOf("resident", "helper"), EnrollApproval.offeredKinds)
+    }
+
+    @Test
     fun selectableRolesMatchIos() {
         assertEquals(listOf("user", "super_user", "fledgling"), EnrollApproval.selectableRoles(true))
         assertEquals(listOf("user", "fledgling"), EnrollApproval.selectableRoles(false))
