@@ -156,6 +156,7 @@ import win.tinyweb.tinyweb.ui.theme.PlayerOnBackground
 import win.tinyweb.tinyweb.ui.theme.TinyWebTheme
 import win.tinyweb.wire.Records
 import win.tinyweb.wire.ChatMedia
+import win.tinyweb.wire.Hex
 import win.tinyweb.wire.ChatMediaState
 import win.tinyweb.wire.CallPhase
 import win.tinyweb.wire.ChoreRepeat
@@ -1203,6 +1204,27 @@ private fun LivingRoomScreen(vm: AppViewModel, s: UiState) {
         // wall, the other groups, and the family bulletin.
         // Watch/TV stays home in this slice (P5 report).
         if (ClanSpaces.showsWatchTv(vm.isClan())) TvCard(vm, s)
+        if (appOn("messages") && s.conversations.isNotEmpty()) {
+            Text("Direct", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            s.conversations.sortedByDescending { it.lastMessageTimestamp }.forEach { conv ->
+                val partnerHex = Hex.encode(conv.partnerPubkey)
+                val name = s.members.firstOrNull { it.pubkeyHex.equals(partnerHex, ignoreCase = true) }?.username
+                    ?: partnerHex.take(8) + "…"
+                Card(onClick = { vm.openDirectChatByHex(partnerHex) }, modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(name, fontWeight = FontWeight.SemiBold)
+                        val preview = conversationLastMessagePreviewText(conv.lastMessagePreview)
+                        Text(
+                            preview ?: "Encrypted message · ${fmtTime(conv.lastMessageTimestamp)}",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        if (conv.unreadCount > 0) {
+                            Text("${conv.unreadCount} new", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+        }
         if (appOn("photos")) {
             GlassRoomCard(onClick = { vm.openPhotoWall() }, modifier = Modifier.fillMaxWidth()) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -3149,10 +3171,8 @@ private fun ChatScreen(vm: AppViewModel, s: UiState) {
                 }
             }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (s.chatGroup == null) {
-                    IconButton(onClick = { chatMediaPicker.launch("*/*") }, enabled = !s.isSendingChatMedia) {
-                        Icon(Icons.Filled.Add, contentDescription = "Attach photo or video")
-                    }
+                IconButton(onClick = { chatMediaPicker.launch("*/*") }, enabled = !s.isSendingChatMedia) {
+                    Icon(Icons.Filled.Add, contentDescription = "Attach photo or video")
                 }
                 OutlinedTextField(
                     draft, { draft = it },
@@ -3163,8 +3183,14 @@ private fun ChatScreen(vm: AppViewModel, s: UiState) {
                     onClick = {
                         val pick = chatAttachment
                         if (pick != null) {
-                            vm.sendDirectMedia(pick.data, pick.mimeType, pick.filename, draft, pick.videoDurationSeconds) {
-                                draft = ""; chatAttachment = null
+                            if (s.chatGroup != null) {
+                                vm.sendGroupMedia(pick.data, pick.mimeType, pick.filename, draft, pick.videoDurationSeconds) {
+                                    draft = ""; chatAttachment = null
+                                }
+                            } else {
+                                vm.sendDirectMedia(pick.data, pick.mimeType, pick.filename, draft, pick.videoDurationSeconds) {
+                                    draft = ""; chatAttachment = null
+                                }
                             }
                         } else {
                             vm.sendMessage(draft); draft = ""

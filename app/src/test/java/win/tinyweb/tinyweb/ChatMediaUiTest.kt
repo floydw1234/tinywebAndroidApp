@@ -62,7 +62,8 @@ class ChatMediaUiTest {
         assertTrue(bubble.contains("vm.resolveChatMedia"))
 
         val chat = section(main, "ChatScreen")
-        assertTrue("attach is direct-only", chat.contains("if (s.chatGroup == null)"))
+        assertTrue(chat.contains("sendGroupMedia"))
+        assertTrue(chat.contains("sendDirectMedia"))
         assertTrue(chat.contains("chatMediaPicker.launch"))
         assertTrue(chat.contains("Attach photo or video"))
         assertTrue(chat.contains("Remove attachment"))
