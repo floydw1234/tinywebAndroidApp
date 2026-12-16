@@ -1160,6 +1160,48 @@ class NodeClient(
         return bytes
     }
 
+    /**
+     * Status-aware GET /blobs/<id> for chat media: a 404 means
+     * "announced, bytes not yet held" (the bench pending state), so
+     * it is reported as (404, null), never thrown. On 200 the bytes
+     * are verified against the id (SHA-256) before callers decrypt
+     * them. Goes through openConnection, so the NodeTlsPin check
+     * applies exactly as in putBlob/rangedBlobGet.
+     */
+    fun fetchChatBlob(identity: Identity, blobIdHex: String): Pair<Int, ByteArray?> {
+        val id = blobIdHex.trim().lowercase()
+        val (code, bytes) = openConnection("GET", "/blobs/$id", "", identity, null, null)
+        if (code == 404) return 404 to null
+        if (code != 200) throw httpFailure("chat blob download", bytes, code)
+        if (Hex.encode(Crypto.sha256(bytes)) != id) {
+            throw IllegalStateException("blob $id failed its content-hash check")
+        }
+        return 200 to bytes
+    }
+
+    /**
+     * Chat-media blob announcements (type 165 via GET /content/recent,
+     * newest version per blob id), the same listing the photo wall uses.
+     */
+    fun blobAnnouncements(identity: Identity): List<BlobAnnouncement> {
+        val fetched = contentRecent(identity, identity.memberHex(), ContentTypes.BLOB_ANNOUNCEMENT, 100)
+        val newestByBlobId = mutableMapOf<String, BlobAnnouncement>()
+        for (item in fetched) {
+            if (item.contentType != ContentTypes.BLOB_ANNOUNCEMENT) continue
+            val record = try {
+                ChatMedia.announcementInEnvelope(item.envelope)
+            } catch (e: Exception) {
+                continue
+            }
+            if (record.blobId.size != 32) continue
+            val key = Hex.encode(record.blobId)
+            val existing = newestByBlobId[key]
+            if (existing != null && existing.updatedAt >= record.updatedAt) continue
+            newestByBlobId[key] = record
+        }
+        return newestByBlobId.values.toList()
+    }
+
     data class RangedResult(val code: Int, val bytes: ByteArray, val contentRange: String?, val contentType: String?)
 
     /** Unauthenticated ranged GET with a stream token (exactly what a player does to seek). */

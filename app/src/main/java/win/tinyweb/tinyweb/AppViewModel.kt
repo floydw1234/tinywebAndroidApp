@@ -10,6 +10,9 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import win.tinyweb.wire.Chat
+import win.tinyweb.wire.ChatMedia
+import win.tinyweb.wire.ChatMediaError
+import win.tinyweb.wire.ChatMediaState
 import win.tinyweb.wire.Crypto
 import win.tinyweb.wire.Digests
 import win.tinyweb.wire.Announcements
@@ -101,6 +104,15 @@ data class ChatLine(
     val timestamp: Long, val undecryptable: Boolean = false,
     val reactions: List<ReactionBadge> = emptyList(),
     val replyToId: String? = null, val replyPreview: String? = null,
+    /** Blob id (hex) of attached chat media, when the sealed payload was a DirectMessage carrying media_ref. Direct threads only. */
+    val mediaRefHex: String? = null,
+)
+
+/** One message's resolved chat media, keyed by blob id hex (mirrors iOS ChatMediaResolution). */
+data class ChatMediaResolutionUi(
+    val state: ChatMediaState,
+    val kind: String? = null,
+    val errorMessage: String? = null,
 )
 
 enum class Screen { FIRST_RUN, PENDING, HOUSE, LIVING_ROOM, KITCHEN, BEDROOM, CHAT, SETTINGS, FRONT_DOOR, ADD_FAMILY, SCAN_ENTRY, FAMILY_MAP, TV_PLAYER, GAME_ROOM, GAME_MATCH, TROPHY_SHELF, PERSON, MONITORING_MEMBER, MONITORING_THREAD, PHOTO_WALL, PHOTO_DETAIL }
@@ -305,6 +317,11 @@ data class UiState(
     val photoImages: Map<String, android.graphics.Bitmap> = emptyMap(),
     val wallPhotoFailedIds: Set<String> = emptySet(),
     val photoDetailBlobId: String = "",
+    // Chat media (direct threads): per-blob resolution, decrypted images, local video files, send flag.
+    val chatMediaByBlob: Map<String, ChatMediaResolutionUi> = emptyMap(),
+    val chatMediaImages: Map<String, android.graphics.Bitmap> = emptyMap(),
+    val chatMediaVideoUris: Map<String, String> = emptyMap(),
+    val isSendingChatMedia: Boolean = false,
     // Remote invites (link + 3 words): founder card on the Front Door, joiner card on first run.
     val remoteAddEnabled: Boolean? = null,
     val remoteInviteStatus: RemoteInviteRecord? = null,
@@ -4027,16 +4044,28 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val byId = mutableMapOf<String, ChatLine>()
         val lines = sorted.map { msg ->
             val mine = msg.header.senderPubkey.contentEquals(id.memberPubkey)
-            val rawText: String? = if (group != null) {
-                if (mine) family()?.ownTexts?.get(ThreadIds.itemId(msg)) ?: groupSessions?.decrypt(msg)
-                else groupSessions?.decrypt(msg)
-            } else Chat.decryptDirectMessage(msg, id)
-            val parsed = rawText?.let { PayloadV2.parse(it) }
-            val line = ChatLine(
-                id = ThreadIds.itemId(msg), text = parsed?.text, mine = mine,
-                senderName = if (mine) "You" else names[Hex.encode(msg.header.senderPubkey).lowercase()] ?: Hex.encode(msg.header.senderPubkey).take(8),
-                timestamp = msg.header.timestamp, undecryptable = rawText == null, replyToId = parsed?.replyTo,
-            )
+            val line = if (group != null) {
+                val rawText: String? =
+                    if (mine) family()?.ownTexts?.get(ThreadIds.itemId(msg)) ?: groupSessions?.decrypt(msg)
+                    else groupSessions?.decrypt(msg)
+                val parsed = rawText?.let { PayloadV2.parse(it) }
+                ChatLine(
+                    id = ThreadIds.itemId(msg), text = parsed?.text, mine = mine,
+                    senderName = if (mine) "You" else names[Hex.encode(msg.header.senderPubkey).lowercase()] ?: Hex.encode(msg.header.senderPubkey).take(8),
+                    timestamp = msg.header.timestamp, undecryptable = rawText == null, replyToId = parsed?.replyTo,
+                )
+            } else {
+                // Media payloads are DirectMessage protobuf (caption
+                // + media_ref); legacy payloads are PayloadV2 text.
+                val decoded = Chat.decodeDirect(msg, id)
+                ChatLine(
+                    id = ThreadIds.itemId(msg), text = decoded.text, mine = mine,
+                    senderName = if (mine) "You" else names[Hex.encode(msg.header.senderPubkey).lowercase()] ?: Hex.encode(msg.header.senderPubkey).take(8),
+                    timestamp = msg.header.timestamp, undecryptable = decoded.text == null && decoded.mediaRef == null,
+                    replyToId = decoded.replyTo,
+                    mediaRefHex = decoded.mediaRef?.let { Hex.encode(it) },
+                )
+            }
             byId[line.id] = line; line
         }.map { line -> line.copy(replyPreview = line.replyToId?.let { byId[it]?.let { q -> "${q.senderName}: ${q.text?.take(60) ?: "…"}" } }) }
         // Reactions for this context.
@@ -4081,6 +4110,176 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
             _state.update { it.copy(replyTo = null) }
             loadChatInternal()
+        }
+    }
+
+    // ---- Chat media (direct threads only; bench order: prepare ->
+    // encrypt -> announce (165) -> PUT -> message with media_ref) ----
+
+    /** Decrypted chat-media bytes in memory only, keyed by blob id hex. */
+    private val chatMediaCache = mutableMapOf<String, ByteArray>()
+
+    fun chatMediaResolution(blobIdHex: String): ChatMediaResolutionUi =
+        _state.value.chatMediaByBlob[blobIdHex.lowercase()] ?: ChatMediaResolutionUi(ChatMediaState.PENDING)
+
+    /** A pick that could not even be loaded: visible, and nothing was sent (iOS wording). */
+    fun noteChatAttachmentLoadFailed() {
+        _state.update { it.copy(error = "That photo or video couldn't be loaded. It was not sent.") }
+    }
+
+    /**
+     * Sends one picked photo/video in the open direct thread. A refused
+     * pick (type/size/duration) surfaces a visible reason and sends
+     * nothing — never a silent drop. [onSent] runs only after the
+     * message landed, so the composer keeps its caption on failure.
+     */
+    fun sendDirectMedia(
+        mediaData: ByteArray, mimeType: String, filename: String,
+        caption: String, videoDurationSeconds: Double? = null,
+        onSent: () -> Unit = {},
+    ) {
+        val id = identity() ?: return
+        val partner = _state.value.chatPartner ?: return
+        if (_state.value.isSendingChatMedia) return
+        _state.update { it.copy(isSendingChatMedia = true, error = null) }
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    val kind = ChatMedia.validate(mimeType, mediaData.size)
+                    val prepared: ByteArray = if (kind == "photo") {
+                        try {
+                            PhotoWallImagePrep.prepareJPEG(mediaData)
+                        } catch (e: PhotoWallImagePrep.PrepException) {
+                            throw ChatMediaError.UndecodablePhoto()
+                        }
+                    } else {
+                        if (videoDurationSeconds != null && videoDurationSeconds.isFinite() &&
+                            videoDurationSeconds > ChatMedia.MAX_VIDEO_SECONDS.toDouble()
+                        ) {
+                            throw ChatMediaError.VideoTooLong(
+                                kotlin.math.round(videoDurationSeconds).toInt(), ChatMedia.MAX_VIDEO_SECONDS,
+                            )
+                        }
+                        mediaData
+                    }
+                    ChatMedia.assertCiphertextWithinCap(
+                        kind, prepared.size + ChatMedia.BLOB_NONCE_BYTES + ChatMedia.SECRETBOX_MAC_BYTES,
+                    )
+                    val encrypted = ChatMedia.encryptBlob(prepared)
+                    ChatMedia.assertCiphertextWithinCap(kind, encrypted.blobBytes.size)
+                    val partnerPubkey = Hex.decode(partner.pubkeyHex)
+                    val wrapRecipients = mutableListOf(partnerPubkey)
+                    if (!partnerPubkey.contentEquals(id.memberPubkey)) wrapRecipients.add(id.memberPubkey)
+                    val wraps = ChatMedia.wrapBlobKey(encrypted.blobKey, wrapRecipients)
+                    val now = System.currentTimeMillis() / 1000
+                    val envelope = ChatMedia.buildAnnouncementEnvelope(
+                        encrypted.blobId, encrypted.blobBytes.size, kind, filename, wraps, id, now,
+                    )
+                    val c = client()
+                    c.submitContent(id, envelope)
+                    c.putBlob(id, Hex.encode(encrypted.blobId), encrypted.blobBytes)
+                    val message = Chat.buildDirectMessageWithMedia(
+                        id, partnerPubkey, caption.trim(), encrypted.blobId, System.currentTimeMillis() / 1000,
+                    )
+                    c.submitMessage(id, message)
+                }
+                loadChatInternal()
+                onSent()
+            } catch (e: ChatMediaError) {
+                android.util.Log.e("TinyWebChatMedia", "chat media send refused: ${e.plainMessage}", e)
+                _state.update { it.copy(error = e.plainMessage) }
+            } catch (e: Exception) {
+                android.util.Log.e("TinyWebChatMedia", "chat media send failed: ${HumanError.detail(e)}", e)
+                _state.update { it.copy(error = HumanError.forThrowable(e)) }
+            } finally {
+                _state.update { it.copy(isSendingChatMedia = false) }
+            }
+        }
+    }
+
+    /** Fetches + decrypts one message's blob into one of the four bench states. Cached successes are not refetched. */
+    fun resolveChatMedia(blobIdHex: String) {
+        val blobId = blobIdHex.lowercase()
+        if (chatMediaCache.containsKey(blobId)) {
+            _state.update {
+                it.copy(chatMediaByBlob = it.chatMediaByBlob + (blobId to ChatMediaResolutionUi(ChatMediaState.READY, it.chatMediaByBlob[blobId]?.kind)))
+            }
+            return
+        }
+        val id = identity() ?: return
+        viewModelScope.launch {
+            try {
+                // (announcement, plaintext, pending404): a 404 fetch is the pending state, never thrown.
+                val (announcement, plaintext, pending404) = withContext(Dispatchers.IO) {
+                    val c = client()
+                    val announcements = c.blobAnnouncements(id)
+                    val ann = announcements.firstOrNull { Hex.encode(it.blobId) == blobId }
+                    if (ann != null && ann.deleted) {
+                        return@withContext Triple(ann, null, false)
+                    }
+                    val (status, bytes) = c.fetchChatBlob(id, blobId)
+                    if (status == 404) {
+                        return@withContext Triple(ann, null, true)
+                    }
+                    if (ann == null) throw ChatMediaError.NoKeyWrap()
+                    if (bytes == null) throw ChatMediaError.DecryptFailed()
+                    val blobKey = ChatMedia.unwrapBlobKey(ann.keyWraps, id.memberPubkey, id.memberSecret)
+                    Triple(ann, ChatMedia.decryptBlob(bytes, blobKey), false)
+                }
+                val kind = announcement?.kind
+                if (pending404) {
+                    _state.update {
+                        it.copy(chatMediaByBlob = it.chatMediaByBlob + (blobId to ChatMediaResolutionUi(
+                            ChatMedia.resolveMediaState(announcement, 404, false), kind,
+                        )))
+                    }
+                    return@launch
+                }
+                if (announcement != null && announcement.deleted) {
+                    _state.update {
+                        it.copy(chatMediaByBlob = it.chatMediaByBlob + (blobId to ChatMediaResolutionUi(ChatMediaState.REMOVED, announcement.kind)))
+                    }
+                    return@launch
+                }
+                if (plaintext == null) throw ChatMediaError.DecryptFailed()
+                chatMediaCache[blobId] = plaintext
+                if (kind == "video") {
+                    val file = withContext(Dispatchers.IO) {
+                        val ext = if ((announcement?.filename ?: "").lowercase().endsWith(".webm")) "webm" else "mp4"
+                        val f = java.io.File(getApplication<Application>().cacheDir, "chatmedia-$blobId.$ext")
+                        if (!f.exists()) f.writeBytes(plaintext)
+                        f
+                    }
+                    _state.update {
+                        it.copy(
+                            chatMediaByBlob = it.chatMediaByBlob + (blobId to ChatMediaResolutionUi(ChatMediaState.READY, kind)),
+                            chatMediaVideoUris = it.chatMediaVideoUris + (blobId to android.net.Uri.fromFile(file).toString()),
+                        )
+                    }
+                } else {
+                    val bmp = android.graphics.BitmapFactory.decodeByteArray(plaintext, 0, plaintext.size)
+                    if (bmp != null) {
+                        _state.update {
+                            it.copy(
+                                chatMediaByBlob = it.chatMediaByBlob + (blobId to ChatMediaResolutionUi(ChatMediaState.READY, kind)),
+                                chatMediaImages = it.chatMediaImages + (blobId to bmp),
+                            )
+                        }
+                    } else {
+                        _state.update {
+                            it.copy(chatMediaByBlob = it.chatMediaByBlob + (blobId to ChatMediaResolutionUi(ChatMediaState.READY, kind)))
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                android.util.Log.w("TinyWebChatMedia", "chat media resolve failed blob=${blobId.take(8)}: ${HumanError.detail(e)}")
+                val message = (e as? ChatMediaError)?.plainMessage ?: e.message
+                _state.update {
+                    it.copy(chatMediaByBlob = it.chatMediaByBlob + (blobId to ChatMediaResolutionUi(
+                        ChatMedia.resolveMediaState(null, 200, true), null, message,
+                    )))
+                }
+            }
         }
     }
 
