@@ -68,7 +68,7 @@ import win.tinyweb.wire.BackupKeyStatus
 import win.tinyweb.wire.TinyWebBackupFile
 import win.tinyweb.wire.PayloadV2
 import win.tinyweb.wire.Records
-import win.tinyweb.wire.ShareRecipientSet
+import win.tinyweb.wire.SenderSession
 import win.tinyweb.wire.NodeUrlGate
 import win.tinyweb.wire.NodeUrlMissingException
 import win.tinyweb.wire.EntryCode
@@ -4519,6 +4519,29 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(chatLines = lines.map { l -> l.copy(reactions = badgesByTarget[l.id] ?: emptyList()) }) }
     }
 
+    /**
+     * Own sender session for a group send: fetch B4 distribution first (iOS
+     * `ensureSession` order), refuse an empty audience, then create the
+     * session and distribute shares.
+     */
+    private fun ensureOwnGroupSessionForSend(
+        gs: GroupSessions,
+        c: NodeClient,
+        id: Identity,
+        groupIdHex: String,
+    ): SenderSession {
+        gs.ownSession(groupIdHex)?.let { return it }
+        val recipients = Chat.fetchGroupShareRecipientsForNewSession(c, id, groupIdHex)
+        val groupIdBytes = Hex.decode(groupIdHex)
+        val now = System.currentTimeMillis() / 1000
+        val (created, root) = gs.createOwn(groupIdBytes)
+        val shareWarnings = Chat.distributeSessionShares(
+            id, recipients, groupIdBytes, created.sessionId, root, now,
+        ) { env -> c.submitContent(id, env) }
+        for (warning in shareWarnings) android.util.Log.w("TinyWeb", warning)
+        return created
+    }
+
     fun sendMessage(text: String) {
         val id = identity() ?: return; val trimmed = text.trim(); if (trimmed.isEmpty()) return
         val s = _state.value; val replyId = s.replyTo?.id; val payload = PayloadV2.encode(trimmed, replyId)
@@ -4526,34 +4549,34 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val c = client(); val now = System.currentTimeMillis() / 1000
             val group = s.chatGroup
             if (group != null) {
-                val gs = groupSessions ?: GroupSessions(id).also { groupSessions = it }
-                var session = gs.ownSession(group.groupIdHex)
-                if (session == null) {
-                    val (created, root) = gs.createOwn(Hex.decode(group.groupIdHex))
-                    session = created
-                    val recipients = try { c.groupShareRecipients(id, group.groupIdHex) } catch (e: Exception) { ShareRecipientSet(emptyList(), emptyList()) }
-                    // Device shares, then one share per box reader (member=device=reader).
-                    // A failed share is a warning; distributeSessionShares throws only
-                    // when every attempted share failed, so the send fails loudly then.
-                    val shareWarnings = Chat.distributeSessionShares(id, recipients, Hex.decode(group.groupIdHex), created.sessionId, root, now) { env -> c.submitContent(id, env) }
-                    for (warning in shareWarnings) android.util.Log.w("TinyWeb", warning)
-                    // Also share to own device so own session is on record.
+                try {
+                    val gs = groupSessions ?: GroupSessions(id).also { groupSessions = it }
+                    val session = ensureOwnGroupSessionForSend(gs, c, id, group.groupIdHex)
+                    val replyTs = s.replyTo?.timestamp ?: 0L
+                    val groupIdBytes = Hex.decode(group.groupIdHex)
+                    val msg = Chat.buildSessionMessage(
+                        id, session, group.membersHex.map { Hex.decode(it) }, trimmed, now,
+                        replyToTimestamp = replyTs,
+                    )
+                    gs.rememberPayload(msg, GroupMessagePayload(trimmed, groupIdBytes, replyToTimestamp = replyTs))
+                    family()?.ownTexts?.put(ThreadIds.itemId(msg), trimmed)
+                    c.submitMessage(id, msg); persist()
+                    _state.update { it.copy(replyTo = null) }
+                    loadChatInternal()
+                } catch (e: FamilyStoreOpenException) {
+                    // Store-open failures block the app; they are never a
+                    // per-message error over an assumed empty store.
+                    enterStoreFatal(e)
+                } catch (e: Exception) {
+                    android.util.Log.e("TinyWeb", "group message send failed: ${HumanError.detail(e)}", e)
+                    _state.update { it.copy(error = HumanError.forThrowable(e)) }
                 }
-                val replyTs = s.replyTo?.timestamp ?: 0L
-                val groupIdBytes = Hex.decode(group.groupIdHex)
-                val msg = Chat.buildSessionMessage(
-                    id, session, group.membersHex.map { Hex.decode(it) }, trimmed, now,
-                    replyToTimestamp = replyTs,
-                )
-                gs.rememberPayload(msg, GroupMessagePayload(trimmed, groupIdBytes, replyToTimestamp = replyTs))
-                family()?.ownTexts?.put(ThreadIds.itemId(msg), trimmed)
-                c.submitMessage(id, msg); persist()
             } else {
                 val partner = s.chatPartner ?: return@run
                 c.submitMessage(id, Chat.buildDirectMessage(id, Hex.decode(partner.pubkeyHex), payload, now))
+                _state.update { it.copy(replyTo = null) }
+                loadChatInternal()
             }
-            _state.update { it.copy(replyTo = null) }
-            loadChatInternal()
         }
     }
 
@@ -4686,14 +4709,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     c.submitContent(id, envelope)
                     c.putBlob(id, Hex.encode(encrypted.blobId), encrypted.blobBytes)
                     val gs = groupSessions ?: GroupSessions(id).also { groupSessions = it }
-                    var session = gs.ownSession(group.groupIdHex)
-                    if (session == null) {
-                        val (created, root) = gs.createOwn(Hex.decode(group.groupIdHex))
-                        session = created
-                        val recipients = try { c.groupShareRecipients(id, group.groupIdHex) } catch (e: Exception) { ShareRecipientSet(emptyList(), emptyList()) }
-                        val shareWarnings = Chat.distributeSessionShares(id, recipients, Hex.decode(group.groupIdHex), created.sessionId, root, now) { env -> c.submitContent(id, env) }
-                        for (warning in shareWarnings) android.util.Log.w("TinyWeb", warning)
-                    }
+                    val session = ensureOwnGroupSessionForSend(gs, c, id, group.groupIdHex)
                     val replyTs = _state.value.replyTo?.timestamp ?: 0L
                     val groupIdBytes = Hex.decode(group.groupIdHex)
                     val trimmed = caption.trim()

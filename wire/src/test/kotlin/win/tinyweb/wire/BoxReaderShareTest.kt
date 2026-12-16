@@ -114,10 +114,30 @@ class BoxReaderShareTest {
         } catch (e: IllegalStateException) {
             assertTrue(e.message!!.startsWith("Could not hand out the group key to any device:"))
         }
-        // No attempted shares: no error, no warnings.
+        // No attempted shares: distributeSessionShares is a no-op (callers must gate earlier).
         val none = Chat.distributeSessionShares(
             alice, ShareRecipientSet(emptyList(), emptyList()), groupId, sender.sessionId, root, 1700000000L,
         ) { fail("nothing should be submitted") }
         assertTrue(none.isEmpty())
+    }
+
+    @Test fun requireNonEmptyCryptoAudienceRejectsEmptyDistribution() {
+        try {
+            ShareRecipientSet(emptyList(), emptyList()).requireNonEmptyCryptoAudience()
+            fail("expected empty audience to abort")
+        } catch (e: IllegalStateException) {
+            assertTrue(e.message!!.contains("no one who can receive the group encryption key"))
+        }
+    }
+
+    @Test fun requireNonEmptyCryptoAudienceAcceptsDevicesOrReaders() {
+        ShareRecipientSet(
+            devices = listOf("aa".repeat(32) to "bb".repeat(32)),
+            boxReaderPubkeys = emptyList(),
+        ).requireNonEmptyCryptoAudience()
+        ShareRecipientSet(
+            devices = emptyList(),
+            boxReaderPubkeys = listOf("cc".repeat(32)),
+        ).requireNonEmptyCryptoAudience()
     }
 }
