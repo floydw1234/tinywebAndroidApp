@@ -2,6 +2,7 @@ package win.tinyweb.tinyweb
 
 import android.content.Context
 import android.location.Geocoder
+import android.util.Log
 import win.tinyweb.wire.Approximate
 import win.tinyweb.wire.Locations
 import win.tinyweb.wire.MonotonicStamper
@@ -58,7 +59,13 @@ class LocationPublisher(context: Context) {
     /** Returns the families that published (with their new stamp/state). */
     fun onFix(latitude: Double, longitude: Double, accuracyMeters: Double, modes: Set<String>): List<Family> {
         val now = System.currentTimeMillis() / 1000
-        val families = store.loadAll()
+        val families = try {
+            store.loadAll()
+        } catch (e: FamilyStoreOpenException) {
+            // Unreadable store: publish nothing, write nothing.
+            Log.e("TinyWebLocation", "family store could not be opened; location publish refused: ${e.cause?.message ?: e.message}", e)
+            return emptyList()
+        }
         if (families.isEmpty()) return emptyList()
         val updated = mutableListOf<Family>()
         val next = families.map { fam ->
@@ -75,7 +82,14 @@ class LocationPublisher(context: Context) {
     fun publishTombstone(family: Family): Family? {
         val now = System.currentTimeMillis() / 1000
         val updated = publish(family, 0.0, 0.0, 0.0, sharingOff = true, now) ?: return null
-        val families = store.loadAll().map { if (it.id == family.id) updated else it }
+        val families = try {
+            store.loadAll().map { if (it.id == family.id) updated else it }
+        } catch (e: FamilyStoreOpenException) {
+            // Unreadable store: the tombstone went out, but no state is
+            // persisted over a record we could not open.
+            Log.e("TinyWebLocation", "family store could not be opened; tombstone state not saved: ${e.cause?.message ?: e.message}", e)
+            return null
+        }
         store.saveAll(families, store.activeIndex())
         return updated
     }

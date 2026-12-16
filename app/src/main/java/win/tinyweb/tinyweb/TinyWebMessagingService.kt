@@ -70,6 +70,9 @@ class TinyWebMessagingService : FirebaseMessagingService() {
     private fun handleCallWake() {
         val families = try {
             FamilyStore(applicationContext).loadAll().filter { it.identity.enrolled }
+        } catch (e: FamilyStoreOpenException) {
+            Log.e(PUSH_LOG_TAG, "push: family store could not be opened; call-wake refused: ${e.cause?.message ?: e.message}", e)
+            return
         } catch (e: Exception) {
             Log.w(PUSH_LOG_TAG, "push: call-wake could not load this phone's families: ${e.message}")
             return

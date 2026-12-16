@@ -24,9 +24,13 @@ object PushRegistrar {
     private fun nodeUrlFor(family: Family): String? =
         NodeUrlGate.resolvedBaseUrl(family.identity.nodeBaseUrl)
 
-    private fun enrolledFamilies(context: Context): List<Family> =
+    /** Null when the on-disk store could not be opened (fatal): refuse, never act as if there are no families. */
+    private fun enrolledFamilies(context: Context): List<Family>? =
         try {
             FamilyStore(context.applicationContext).loadAll().filter { it.identity.enrolled }
+        } catch (e: FamilyStoreOpenException) {
+            Log.e(PUSH_LOG_TAG, "push: family store could not be opened; registration refused: ${e.cause?.message ?: e.message}", e)
+            null
         } catch (e: Exception) {
             Log.w(PUSH_LOG_TAG, "push: could not load families for registration: ${e.message}")
             emptyList()
@@ -34,7 +38,7 @@ object PushRegistrar {
 
     /** Register [token] with every enrolled family; a no-op when not enrolled. */
     fun registerToken(context: Context, token: String?) {
-        val families = enrolledFamilies(context)
+        val families = enrolledFamilies(context) ?: return
         if (!PushRegistrationLogic.shouldRegister(enrolled = families.isNotEmpty(), token = token)) {
             Log.i(
                 PUSH_LOG_TAG,
