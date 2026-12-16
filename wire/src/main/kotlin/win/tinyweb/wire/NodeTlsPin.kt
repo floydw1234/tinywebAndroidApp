@@ -73,8 +73,21 @@ object NodeTlsPin {
     fun pinAfterReply(existing: String?, reply: String?): String? = normalizePin(existing)
 
     /**
+     * The pin to store after a verified rotation: the observed leaf when the
+     * handshake passed system trust and presents a different valid pin than
+     * [storedPin]. Null when nothing verified changed — including every
+     * unverified mismatch, which refuses instead (never fail open).
+     */
+    fun verifiedRotationPin(storedPin: String?, observedPin: String?, systemTrustPassed: Boolean): String? {
+        if (!systemTrustPassed) return null
+        val observed = normalizePin(observedPin) ?: return null
+        return observed.takeIf { it != normalizePin(storedPin) }
+    }
+
+    /**
      * Pick the pin to store after a HTTPS response. When the route passed system
-     * trust, a stale stored pin must not block learning or persistence.
+     * trust, a stale stored pin must not block learning or persistence: a
+     * verified rotation replaces it with the observed leaf.
      */
     fun pinAfterTlsResponse(
         storedPin: String?,
@@ -87,7 +100,7 @@ object NodeTlsPin {
         val json = normalizePin(jsonPin)
         val afterReply = pinAfterReply(stored, json)
         if (systemTrustPassed) {
-            if (stored != null && observed != null && stored != observed) return afterReply
+            verifiedRotationPin(stored, observed, systemTrustPassed)?.let { return it }
             return afterReply ?: learnedSetupPin(observed, json)
         }
         if (stored != null && observed != null && stored != observed) {

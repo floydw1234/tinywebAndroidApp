@@ -809,7 +809,28 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         // on an in-memory identity (shim-familystore-fatal-visible).
         if (_state.value.storeFatalMessage != null) throw FamilyStoreOpenException()
         val url = nodeUrlFor(fam) ?: throw NodeUrlMissingException()
-        return NodeClient(url, BuildConfig.TW_DEV_KEY, fam?.tlsCertSha256)
+        val c = NodeClient(url, BuildConfig.TW_DEV_KEY, fam?.tlsCertSha256)
+        // Verified rotation write-back (shim-pin-lifecycle): this is the one
+        // traffic construction site, so it is the one place a system-verified
+        // rotation reaches the pin record's owner, keyed by family id.
+        // Learning a first pin stays at setup; traffic only rotates.
+        val famId = fam?.id
+        if (famId != null && fam.tlsCertSha256 != null) {
+            c.onVerifiedPinRotation = { newPin -> persistVerifiedPin(famId, newPin) }
+        }
+        return c
+    }
+
+    /** A system-verified pin rotation for [familyId]: update that one record through [persist]. */
+    private fun persistVerifiedPin(familyId: String, newPin: String) {
+        val s = _state.value
+        val idx = s.families.indexOfFirst { it.id == familyId }
+        if (idx < 0) return
+        if (s.families[idx].tlsCertSha256 == newPin) return
+        val fams = s.families.toMutableList()
+        fams[idx] = fams[idx].copy(tlsCertSha256 = newPin)
+        _state.update { it.copy(families = fams) }
+        persist()
     }
 
     private fun persist() {
