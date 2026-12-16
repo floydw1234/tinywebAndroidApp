@@ -1891,4 +1891,69 @@ class NodeClient(
         if (!(code == 200)) throw httpFailure("recent messages", bytes, code)
         return TinyMessage.parseList(bytes)
     }
+
+    // ---- Neighborhood roster + guest visits (hood dataset) ----
+
+    /** GET /neighborhood/clan (signed). */
+    fun neighborhoodClan(identity: Identity): NeighborhoodClanResponse {
+        val (code, bytes) = openConnection("GET", "/neighborhood/clan", "", identity, null, null)
+        if (code != 200) throw httpFailure("neighborhood clan", bytes, code)
+        return Neighborhood.parseClanResponse(String(bytes, Charsets.UTF_8))
+    }
+
+    /** GET /neighborhood/members (signed). */
+    fun neighborhoodMembers(identity: Identity): NeighborhoodMembersResponse {
+        val (code, bytes) = openConnection("GET", "/neighborhood/members", "", identity, null, null)
+        if (code != 200) throw httpFailure("neighborhood members", bytes, code)
+        return Neighborhood.parseMembersResponse(String(bytes, Charsets.UTF_8))
+    }
+
+    /** POST /neighborhood/visit/knock (signed). Returns the visit row (pending or live). */
+    fun neighborhoodVisitKnock(identity: Identity, body: String): NeighborhoodGuestVisit {
+        val (code, bytes) = openConnection(
+            "POST", "/neighborhood/visit/knock", "", identity,
+            body.toByteArray(Charsets.UTF_8), "application/json",
+        )
+        if (code != 200) throw httpFailure("visit knock", bytes, code)
+        return Neighborhood.parseGuestVisit(String(bytes, Charsets.UTF_8))
+            ?: throw IllegalStateException("The neighborhood box sent an incomplete visit reply.")
+    }
+
+    /** GET /neighborhood/visits?host_household_founder_pubkey= or ?visitor_member_pubkey= (signed). */
+    fun neighborhoodVisitsByHost(identity: Identity, hostHouseholdFounderHex: String): List<NeighborhoodGuestVisit> {
+        val q = "host_household_founder_pubkey=${URLEncoder.encode(hostHouseholdFounderHex.trim().lowercase(), "UTF-8")}"
+        val (code, bytes) = openConnection("GET", "/neighborhood/visits", q, identity, null, null)
+        if (code != 200) throw httpFailure("neighborhood visits", bytes, code)
+        return Neighborhood.parseVisitsResponse(String(bytes, Charsets.UTF_8))
+    }
+
+    fun neighborhoodVisitsByVisitor(identity: Identity, visitorMemberHex: String): List<NeighborhoodGuestVisit> {
+        val q = "visitor_member_pubkey=${URLEncoder.encode(visitorMemberHex.trim().lowercase(), "UTF-8")}"
+        val (code, bytes) = openConnection("GET", "/neighborhood/visits", q, identity, null, null)
+        if (code != 200) throw httpFailure("neighborhood visits", bytes, code)
+        return Neighborhood.parseVisitsResponse(String(bytes, Charsets.UTF_8))
+    }
+
+    /** POST /neighborhood/visit/admit (signed; host approver). */
+    fun neighborhoodVisitAdmit(identity: Identity, body: String): NeighborhoodGuestVisit {
+        val (code, bytes) = openConnection(
+            "POST", "/neighborhood/visit/admit", "", identity,
+            body.toByteArray(Charsets.UTF_8), "application/json",
+        )
+        if (code != 200) throw httpFailure("visit admit", bytes, code)
+        return Neighborhood.parseGuestVisit(String(bytes, Charsets.UTF_8))
+            ?: throw IllegalStateException("The neighborhood box sent an incomplete visit reply.")
+    }
+
+    /** POST /neighborhood/visit/deny (signed; host approver). */
+    fun neighborhoodVisitDeny(identity: Identity, visitId: String): NeighborhoodGuestVisit {
+        val body = Neighborhood.visitIdBody(visitId)
+        val (code, bytes) = openConnection(
+            "POST", "/neighborhood/visit/deny", "", identity,
+            body.toByteArray(Charsets.UTF_8), "application/json",
+        )
+        if (code != 200) throw httpFailure("visit deny", bytes, code)
+        return Neighborhood.parseGuestVisit(String(bytes, Charsets.UTF_8))
+            ?: throw IllegalStateException("The neighborhood box sent an incomplete visit reply.")
+    }
 }

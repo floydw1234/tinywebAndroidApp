@@ -98,6 +98,8 @@ import win.tinyweb.wire.GameChat
 import win.tinyweb.wire.GameFold
 import win.tinyweb.wire.GameRecord
 import win.tinyweb.wire.Games
+import win.tinyweb.wire.Neighborhood
+import win.tinyweb.wire.NeighborhoodGuestVisit
 
 data class ReactionBadge(val emoji: String, val count: Int, val mine: Boolean, val actors: List<String>)
 
@@ -117,7 +119,11 @@ data class ChatMediaResolutionUi(
     val errorMessage: String? = null,
 )
 
-enum class Screen { FIRST_RUN, PENDING, HOUSE, LIVING_ROOM, KITCHEN, BEDROOM, CHAT, SETTINGS, FRONT_DOOR, ADD_FAMILY, SCAN_ENTRY, FAMILY_MAP, TV_PLAYER, GAME_ROOM, GAME_MATCH, TROPHY_SHELF, PERSON, MONITORING_MEMBER, MONITORING_THREAD, PHOTO_WALL, PHOTO_DETAIL }
+enum class Screen {
+    FIRST_RUN, PENDING, HOUSE, LIVING_ROOM, KITCHEN, BEDROOM, CHAT, SETTINGS, FRONT_DOOR, ADD_FAMILY,
+    SCAN_ENTRY, FAMILY_MAP, TV_PLAYER, GAME_ROOM, GAME_MATCH, TROPHY_SHELF, PERSON, MONITORING_MEMBER,
+    MONITORING_THREAD, PHOTO_WALL, PHOTO_DETAIL, STREET, STREET_HOUSE,
+}
 
 /** A missed call left at the top of that person's bedroom (persisted per family on this device). */
 data class MissedCallNote(val memberHex: String, val atSeconds: Long, val isVideo: Boolean)
@@ -346,6 +352,16 @@ data class UiState(
     // Recovery with a backup (not-enrolled side): plain-words error + busy flag.
     val backupRecoveryError: String? = null,
     val isRecoveringWithBackup: Boolean = false,
+    // Street (P6): neighborhood roster, guest visits, knock flow.
+    val neighborhoodMembers: List<win.tinyweb.wire.NeighborhoodMemberRow> = emptyList(),
+    val cachedClanConfig: win.tinyweb.wire.ClanConfig? = null,
+    val neighborhoodMembersError: String? = null,
+    val streetFounderHex: String = "",
+    val streetVisit: win.tinyweb.wire.NeighborhoodGuestVisit? = null,
+    val streetVisitError: String? = null,
+    val streetVisitBusy: Boolean = false,
+    val hostPendingVisits: List<win.tinyweb.wire.NeighborhoodGuestVisit> = emptyList(),
+    val streetVisitNotice: String? = null,
 ) {
     val identity: Identity? get() = families.getOrNull(activeFamily)?.identity
 }
@@ -1298,6 +1314,158 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Clan-admin gate: founder/super_user in the CLAN roster (familyRoles are fetched from the clan dataset). */
     fun iAmClanAdmin(): Boolean = isClan() && iAmHouseholdParent()
+
+    fun neighborhoodName(): String? = _state.value.cachedClanConfig?.neighborhoodName
+
+    fun streetHouses(): List<StreetHouse> {
+        if (!isClan()) return emptyList()
+        val mine = if (isFamilyFounder()) identity()?.memberHex() else null
+        return StreetViewModel.houses(_state.value.neighborhoodMembers, _state.value.cachedClanConfig, mine)
+    }
+
+    fun streetHouse(forFounderPubkey: String): StreetHouse? =
+        StreetViewModel.house(forFounderPubkey, streetHouses())
+
+    fun loadNeighborhoodMembers() {
+        if (!isClan()) {
+            _state.update {
+                it.copy(neighborhoodMembers = emptyList(), cachedClanConfig = null, neighborhoodMembersError = null)
+            }
+            return
+        }
+        val id = identity() ?: return
+        viewModelScope.launch {
+            _state.update { it.copy(neighborhoodMembersError = null) }
+            try {
+                val membersReply = withContext(Dispatchers.IO) { client().neighborhoodMembers(id) }
+                val clanReply = withContext(Dispatchers.IO) { client().neighborhoodClan(id) }
+                val members = if (membersReply.members.isEmpty()) {
+                    clanReply.members.ifEmpty { membersReply.members }
+                } else {
+                    membersReply.members
+                }
+                _state.update {
+                    it.copy(
+                        neighborhoodMembers = members,
+                        cachedClanConfig = clanReply.clanConfig ?: it.cachedClanConfig,
+                        neighborhoodMembersError = null,
+                    )
+                }
+                refreshHostPendingVisits()
+            } catch (e: Exception) {
+                _state.update {
+                    it.copy(neighborhoodMembersError = HumanError.forThrowable(e))
+                }
+            }
+        }
+    }
+
+    private fun refreshHostPendingVisits() {
+        if (!isClan() || !iAmClanAdmin()) {
+            _state.update { it.copy(hostPendingVisits = emptyList()) }
+            return
+        }
+        val id = identity() ?: return
+        val hostFounder = _state.value.householdFounderHex ?: id.memberHex()
+        viewModelScope.launch {
+            try {
+                val visits = withContext(Dispatchers.IO) {
+                    client().neighborhoodVisitsByHost(id, hostFounder)
+                }
+                _state.update {
+                    it.copy(hostPendingVisits = visits.filter { v -> v.status == "pending" })
+                }
+            } catch (_: Exception) {
+                _state.update { it.copy(hostPendingVisits = emptyList()) }
+            }
+        }
+    }
+
+    fun openStreet() {
+        _state.update { it.copy(screen = Screen.STREET) }
+        loadNeighborhoodMembers()
+    }
+
+    fun openStreetHouse(founderHex: String) {
+        _state.update {
+            it.copy(screen = Screen.STREET_HOUSE, streetFounderHex = founderHex, streetVisit = null, streetVisitError = null)
+        }
+        loadNeighborhoodMembers()
+        val house = streetHouse(founderHex)
+        if (house != null && house.isVisitable) {
+            knockOnHouse(founderHex)
+        }
+    }
+
+    fun knockOnHouse(hostHouseholdFounderHex: String) {
+        val id = identity() ?: return
+        val visitorFounder = _state.value.householdFounderHex ?: id.memberHex()
+        if (hostHouseholdFounderHex.equals(visitorFounder, ignoreCase = true)) return
+        _state.update { it.copy(streetVisitBusy = true, streetVisitError = null) }
+        viewModelScope.launch {
+            try {
+                val knockedAt = System.currentTimeMillis() / 1000
+                val sig = withContext(Dispatchers.Default) {
+                    Neighborhood.signKnock(id, id.memberHex(), visitorFounder, hostHouseholdFounderHex, knockedAt)
+                }
+                val body = Neighborhood.knockBody(id.memberHex(), visitorFounder, hostHouseholdFounderHex, knockedAt, sig)
+                val visit = withContext(Dispatchers.IO) { client().neighborhoodVisitKnock(id, body) }
+                _state.update { it.copy(streetVisit = visit, streetVisitBusy = false, streetVisitNotice = null) }
+            } catch (e: Exception) {
+                _state.update {
+                    it.copy(
+                        streetVisitBusy = false,
+                        streetVisitError = HumanError.forThrowable(e),
+                    )
+                }
+            }
+        }
+    }
+
+    fun admitHostVisit(visit: NeighborhoodGuestVisit) {
+        val id = identity() ?: return
+        _state.update { it.copy(streetVisitBusy = true, streetVisitNotice = null) }
+        viewModelScope.launch {
+            try {
+                val admittedAt = System.currentTimeMillis() / 1000
+                val sig = withContext(Dispatchers.Default) { Neighborhood.signAdmit(id, visit, admittedAt, null) }
+                val body = Neighborhood.admitBody(visit.visitId, admittedAt, sig, null)
+                withContext(Dispatchers.IO) { client().neighborhoodVisitAdmit(id, body) }
+                _state.update { it.copy(streetVisitBusy = false, streetVisitNotice = "Guest admitted for the day.") }
+                loadNeighborhoodMembers()
+            } catch (e: Exception) {
+                _state.update {
+                    it.copy(
+                        streetVisitBusy = false,
+                        streetVisitNotice = HumanError.forThrowable(e),
+                    )
+                }
+            }
+        }
+    }
+
+    fun denyHostVisit(visit: NeighborhoodGuestVisit) {
+        val id = identity() ?: return
+        _state.update { it.copy(streetVisitBusy = true, streetVisitNotice = null) }
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) { client().neighborhoodVisitDeny(id, visit.visitId) }
+                _state.update { it.copy(streetVisitBusy = false, streetVisitNotice = "Knock declined.") }
+                loadNeighborhoodMembers()
+            } catch (e: Exception) {
+                _state.update {
+                    it.copy(
+                        streetVisitBusy = false,
+                        streetVisitNotice = HumanError.forThrowable(e),
+                    )
+                }
+            }
+        }
+    }
+
+    fun openStreetBulletinBoard() {
+        openLivingRoom()
+    }
 
     // ---- House ----
 
@@ -3990,6 +4158,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             BackAction.OpenPerson -> backToPerson()
             BackAction.OpenMonitoringMember -> backToMonitoringMember()
             BackAction.OpenPhotoWall -> backToPhotoWall()
+            BackAction.OpenStreet -> openStreet()
         }
     }
 

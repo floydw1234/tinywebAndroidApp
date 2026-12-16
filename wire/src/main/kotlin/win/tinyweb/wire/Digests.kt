@@ -419,6 +419,34 @@ object Digests {
         )
     }
 
+    /** TWVISITKNOCK: SHA256("TWVISITKNOCK\0" || visitor || visitor_household_founder || host_household_founder || knocked_at u64le). Signed by visitor or sponsor member key. */
+    fun neighborhoodVisitKnockDigest(
+        visitor: ByteArray, visitorHouseholdFounder: ByteArray, hostHouseholdFounder: ByteArray, knockedAt: Long,
+    ): ByteArray {
+        require(visitor.size == 32 && visitorHouseholdFounder.size == 32 && hostHouseholdFounder.size == 32)
+        return Crypto.sha256(
+            "TWVISITKNOCK\u0000".toByteArray(Charsets.UTF_8),
+            visitor, visitorHouseholdFounder, hostHouseholdFounder, u64le(knockedAt),
+        )
+    }
+
+    /**
+     * TWVISITADMIT: SHA256("TWVISITADMIT\0" || SHA256(visit_id) || visitor || host_household_founder ||
+     * admitted_at u64le || expires_at u64le (0 when none)).
+     * Signed by the host approver's member key.
+     */
+    fun neighborhoodVisitAdmitDigest(
+        visitId: String, visitor: ByteArray, hostHouseholdFounder: ByteArray,
+        admittedAt: Long, expiresAt: Long?,
+    ): ByteArray {
+        require(visitor.size == 32 && hostHouseholdFounder.size == 32)
+        return Crypto.sha256(
+            "TWVISITADMIT\u0000".toByteArray(Charsets.UTF_8),
+            Crypto.sha256(visitId.toByteArray(Charsets.UTF_8)),
+            visitor, hostHouseholdFounder, u64le(admittedAt), u64le(expiresAt ?: 0L),
+        )
+    }
+
     /** TWEVENT: SHA256("TWEVENT\0" || eventId || lp(title) || lp(notes) || lp(location) || start i64le || end i64le || lp(tz) || allDay byte || lp(rrule) || createdBy || actorMember || actorDevice || created u64le || updated u64le || deleted byte). */
     fun calendarEventDigest(e: CalendarEvent): ByteArray = Crypto.sha256(
         "TWEVENT\u0000".toByteArray(Charsets.UTF_8),
