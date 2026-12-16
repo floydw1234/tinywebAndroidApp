@@ -13,15 +13,22 @@ object MissedCallNotesCodec {
         val out = mutableMapOf<String, MissedCallNote>()
         raw.split(",").forEach { kv ->
             val eq = kv.indexOf('=')
-            if (eq <= 0) return@forEach
+            if (eq <= 0) throw malformed(kv)
             val key = kv.substring(0, eq)
             val parts = kv.substring(eq + 1).split(":", limit = 3)
-            if (parts.size != 3) return@forEach
+            if (parts.size != 3) throw malformed(kv)
             val memberHex = parts[0]
-            val at = parts[1].toLongOrNull() ?: return@forEach
+            val at = parts[1].toLongOrNull() ?: throw malformed(kv)
             val video = parts[2] == "1"
             out[key.lowercase()] = MissedCallNote(memberHex, at, video)
         }
         return out
     }
+
+    /** A present-but-malformed entry fails the store open; never dropped. */
+    private fun malformed(entry: String): FamilyStoreOpenException =
+        FamilyStoreOpenException(
+            FamilyStoreOpenException.BLOCKING_MESSAGE,
+            IllegalArgumentException("malformed missed-call entry: ${entry.take(40)}"),
+        )
 }

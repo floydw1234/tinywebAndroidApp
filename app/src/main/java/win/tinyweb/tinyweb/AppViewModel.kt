@@ -215,6 +215,10 @@ data class UiState(
     val intercomNotice: String? = null,
     val enabledApps: List<String>? = null, val configWarning: Boolean = false,
     val configRefusal: String? = null,
+    // Non-null when the on-disk FamilyStore could not be opened/parsed:
+    // MainActivity blocks on this and nothing is read from or written to
+    // an assumed-empty/in-memory store (shim-familystore-fatal-visible).
+    val storeFatalMessage: String? = null,
     // Per-step house-load failures in iOS banner wording; null when the last load fully succeeded.
     val houseLoadBanner: String? = null,
     // K3: first-run entry + Bluetooth presence.
@@ -445,7 +449,7 @@ fun bulletinGroup(groups: List<NodeGroup>, users: List<NodeUser>): NodeGroup? {
  * separate session that never opens a call surface.
  */
 fun showsGroupCallOverlay(state: UiState): Boolean =
-    state.inGroupCall && !state.groupCallMinimized
+    state.storeFatalMessage == null && state.inGroupCall && !state.groupCallMinimized
 
 /**
  * Member management (add/remove/leave) is offered on ordinary groups only.
@@ -677,6 +681,43 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val knownPending = LinkedHashMap<String, win.tinyweb.wire.PendingInfo>() // pending key (pairing code or code_hash) -> info
 
     init {
+        try {
+            restoreFromStore()
+        } catch (e: FamilyStoreOpenException) {
+            enterStoreFatal(e)
+        }
+    }
+
+    /**
+     * Re-open the on-disk store after a fatal open failure (Retry on the
+     * blocking error screen). Success clears the fatal gate and restores
+     * the session exactly like init; failure stays blocked.
+     */
+    fun retryStoreOpen() {
+        try {
+            restoreFromStore()
+        } catch (e: FamilyStoreOpenException) {
+            enterStoreFatal(e)
+        }
+    }
+
+    /** Blocks the app on a store-open failure: no screen, poller, or wire proceeds on an assumed store. */
+    private fun enterStoreFatal(e: FamilyStoreOpenException) {
+        android.util.Log.e("TinyWeb", "family store could not be opened; blocking: ${e.cause?.message ?: e.message}", e)
+        // The one gate stops every foreground producer through its own
+        // owner: both pollers and the while-using location listener.
+        stopPolling()
+        stopCallPolling()
+        unregisterWhileListener()
+        _state.update {
+            it.copy(
+                storeFatalMessage = FamilyStoreOpenException.BLOCKING_MESSAGE,
+                families = emptyList(), activeFamily = 0, error = null, houseLoadBanner = null,
+            )
+        }
+    }
+
+    private fun restoreFromStore() {
         val fams = store.loadAll(); val active = store.activeIndex().coerceIn(0, maxOf(0, fams.size - 1))
         val enrolled = fams.getOrNull(active)?.identity?.enrolled == true
         val missed = fams.getOrNull(active)?.missedCalls?.toMap() ?: emptyMap()
@@ -686,7 +727,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             "",
         ).orEmpty()
         val missingNodeUrl = enrolled && restoredNodeUrl.isEmpty()
-        _state.update { it.copy(families = fams, activeFamily = active, screen = if (enrolled) Screen.HOUSE else if (fams.isEmpty()) Screen.FIRST_RUN else Screen.PENDING, nodeUrl = restoredNodeUrl, pairingCode = activeFam?.pairingCode, enrollmentStatus = if (enrolled) null else "pending", parentInviteId = activeFam?.parentInviteId, parentInviteCreatedAt = activeFam?.parentInviteCreatedAt ?: 0L, missedCalls = missed, householdName = activeFam?.displayHouseholdName, error = if (missingNodeUrl) NodeUrlGate.MISSING_MESSAGE else it.error, houseLoadBanner = if (missingNodeUrl) NodeUrlGate.MISSING_MESSAGE else it.houseLoadBanner) }
+        _state.update { it.copy(storeFatalMessage = null, families = fams, activeFamily = active, screen = if (enrolled) Screen.HOUSE else if (fams.isEmpty()) Screen.FIRST_RUN else Screen.PENDING, nodeUrl = restoredNodeUrl, pairingCode = activeFam?.pairingCode, enrollmentStatus = if (enrolled) null else "pending", parentInviteId = activeFam?.parentInviteId, parentInviteCreatedAt = activeFam?.parentInviteCreatedAt ?: 0L, missedCalls = missed, householdName = activeFam?.displayHouseholdName, error = if (missingNodeUrl) NodeUrlGate.MISSING_MESSAGE else it.error, houseLoadBanner = if (missingNodeUrl) NodeUrlGate.MISSING_MESSAGE else it.houseLoadBanner) }
         if (enrolled && !missingNodeUrl) { syncLocationRuntime(); loadHouse(); startCallPolling(); PushRegistrar.registerCurrentToken(getApplication()) } else if (fams.getOrNull(active)?.pairingCode != null && !missingNodeUrl) startPolling()
     }
 
@@ -698,15 +739,21 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun client(fam: Family? = family()): NodeClient {
+        // While the on-disk store is unreadable no wire call may proceed
+        // on an in-memory identity (shim-familystore-fatal-visible).
+        if (_state.value.storeFatalMessage != null) throw FamilyStoreOpenException()
         val url = nodeUrlFor(fam) ?: throw NodeUrlMissingException()
         return NodeClient(url, BuildConfig.TW_DEV_KEY, fam?.tlsCertSha256)
     }
 
     private fun persist() {
+        // Never write over a store that could not be opened: saving the
+        // in-memory families would silently replace the unreadable record.
+        if (_state.value.storeFatalMessage != null) return
         val s = _state.value
         // The location service/publisher may have advanced a family's stamp
         // on disk; never clobber a newer stamp with the in-memory copy.
-        val stored = try { store.loadAll() } catch (e: Exception) { emptyList() }
+        val stored = try { store.loadAll() } catch (e: FamilyStoreOpenException) { enterStoreFatal(e); return }
         val merged = s.families.map { f ->
             val st = stored.firstOrNull { it.id == f.id } ?: return@map f
             if (st.locationStamp > f.locationStamp) f.copy(locationStamp = st.locationStamp, locLastLat = st.locLastLat, locLastLon = st.locLastLon, locLastPublishedAt = st.locLastPublishedAt) else f
@@ -735,6 +782,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(busy = true, error = null) }
         viewModelScope.launch {
             try { withContext(Dispatchers.IO) { block() } }
+            catch (e: FamilyStoreOpenException) {
+                // Store-open failures block the app; they are never a
+                // per-action error over an assumed empty store.
+                enterStoreFatal(e)
+            }
             catch (e: Exception) {
                 android.util.Log.e("TinyWeb", "action failed: ${HumanError.detail(e)}", e)
                 if (onError != null) onError(e) else _state.update { it.copy(error = HumanError.forThrowable(e)) }
@@ -842,7 +894,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         pollJob = viewModelScope.launch {
             while (true) {
                 kotlinx.coroutines.delay(2000)
-                try { withContext(Dispatchers.IO) { pollEnrollmentInternal() } } catch (e: Exception) { android.util.Log.e(BLE_LOG_TAG, "join flow: pending poll tick failed, will retry on the next tick: ${e.message}", e) /* next tick retries; Check now surfaces errors */ }
+                try { withContext(Dispatchers.IO) { pollEnrollmentInternal() } } catch (e: FamilyStoreOpenException) { enterStoreFatal(e); break } catch (e: Exception) { android.util.Log.e(BLE_LOG_TAG, "join flow: pending poll tick failed, will retry on the next tick: ${e.message}", e) /* next tick retries; Check now surfaces errors */ }
                 if (_state.value.identity?.enrolled == true) break
             }
         }
@@ -2909,14 +2961,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         machine.tick(now)
                         groupPairs.values.forEach { pair -> try { pair.machine.tick(now) } catch (e: Exception) { } }
                     }
-                    try { refreshGroupCallNotesSuspending() } catch (e: Exception) { }
+                    try { refreshGroupCallNotesSuspending() } catch (e: FamilyStoreOpenException) { throw e } catch (e: Exception) { }
                     val myGroup = myGroupCallGroupHex
                     if (_state.value.inGroupCall && myGroup != null) {
                         val roster = groupRosters[myGroup.lowercase()]
                         if (roster != null && (roster.ended || !roster.isLive)) teardownGroupCallLocal()
                         else if (roster != null) reconcileGroupMesh()
                     }
-                } catch (e: Exception) { /* next tick retries; calls are best-effort while open */ }
+                } catch (e: FamilyStoreOpenException) { enterStoreFatal(e); break } catch (e: Exception) { /* next tick retries; calls are best-effort while open */ }
                 kotlinx.coroutines.delay(2000)
             }
         }
