@@ -1212,7 +1212,7 @@ private fun LivingRoomScreen(vm: AppViewModel, s: UiState) {
                 Card(onClick = { vm.openDirectChatByHex(partnerHex) }, modifier = Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(name, fontWeight = FontWeight.SemiBold)
-                        val preview = conv.lastMessagePreview.takeIf { it.isNotEmpty() }?.toString(Charsets.UTF_8)
+                        val preview = conversationLastMessagePreviewText(conv.lastMessagePreview)
                         Text(
                             preview ?: "Encrypted message · ${fmtTime(conv.lastMessageTimestamp)}",
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,

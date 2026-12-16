@@ -484,6 +484,46 @@ fun monitoringBadgeCount(counts: Map<String, Int>, memberHex: String): Int =
 fun monitoringPreviewFor(groupId: String, previews: Map<String, String>): String? =
     previews.entries.firstOrNull { it.key.equals(groupId, ignoreCase = true) }?.value
 
+/** Resolves a DM partner from the enrolled member list (case-insensitive pubkey hex). */
+fun memberForDirectChat(members: List<NodeUser>, partnerHex: String): NodeUser? =
+    members.firstOrNull { it.pubkeyHex.equals(partnerHex, ignoreCase = true) }
+
+/**
+ * Plaintext last-message preview for the conversations list.
+ * Null when empty, not strict UTF-8, or not plausible display text (e.g. encrypted preview bytes).
+ */
+fun conversationLastMessagePreviewText(preview: ByteArray): String? {
+    if (preview.isEmpty()) return null
+    val text = try {
+        Charsets.UTF_8.newDecoder()
+            .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+            .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+            .decode(java.nio.ByteBuffer.wrap(preview))
+            .toString()
+    } catch (_: Exception) {
+        return null
+    }
+    if (!isPlausibleConversationPreviewText(text)) return null
+    return text
+}
+
+private fun isPlausibleConversationPreviewText(text: String): Boolean {
+    if (text.isEmpty()) return false
+    for (ch in text) {
+        when (ch) {
+            '\n', '\r', '\t' -> continue
+        }
+        if (Character.isISOControl(ch)) return false
+        if (!Character.isDefined(ch)) return false
+        when (Character.getType(ch)) {
+            Character.PRIVATE_USE.toInt(),
+            Character.SURROGATE.toInt(),
+            -> return false
+        }
+    }
+    return true
+}
+
 /** Decrypted snippet for a flag, from the messages feed; null at metadata level or when not in the feed. */
 fun monitoringFlagSnippet(flag: MonitoringFlag, feed: List<MonitoringRecord>, texts: Map<Long, String>): String? =
     MonitoringLogic.targetRecord(flag, feed)?.let { texts[it.id] }
@@ -3969,7 +4009,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Opens a direct thread from a conversations() row (partner member hex). */
     fun openDirectChatByHex(partnerHex: String) {
-        val partner = _state.value.members.firstOrNull { it.pubkeyHex.equals(partnerHex, ignoreCase = true) } ?: return
+        val partner = memberForDirectChat(_state.value.members, partnerHex)
+        if (partner == null) {
+            _state.update {
+                it.copy(notice = "Couldn't open that chat — refresh the family list and try again.")
+            }
+            return
+        }
         openDirectChat(partner)
     }
 
