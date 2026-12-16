@@ -203,7 +203,7 @@ class LobbySession(
                     // failures at its owner and other candidates continue;
                     // marking the signal processed below is correct because
                     // re-delivery of this one candidate would fail the same
-                    // way. Terminal ICE failure surfaces via onMediaFailure.
+                    // way. Terminal ICE failure surfaces via onMediaFailed.
                     try { engine.addRemoteCandidate(signal.data) } catch (e: Exception) { Log.e(CALL_LOG_TAG, "lobby: adding remote ICE candidate failed peer=$peerHex: ${e.message}", e) }
                 } else if (peer != null) {
                     synchronized(peer.pendingCandidates) { peer.pendingCandidates.add(signal.data) }
@@ -233,8 +233,23 @@ class LobbySession(
                 scope.launch { sendSignal(peerHex, Lobby.KIND_ICE, payloadJson) }
             }
             override fun onMediaConnected() {}
-            override fun onMediaDisconnected() {}
-            override fun onMediaFailed() {}
+            // Non-terminal: DISCONNECTED is transient — the peer may recover
+            // to CONNECTED, or escalate to FAILED, which lands in
+            // onMediaFailed below as the terminal lobby event. Lobby has no
+            // reconnect-grace owner, so this is logged, never silent.
+            override fun onMediaDisconnected() {
+                Log.w(CALL_LOG_TAG, "lobby: media disconnected (non-terminal, ICE DISCONNECTED may recover) peer=$peerHex")
+            }
+            // Terminal at the lobby owner: PeerConnectionState.FAILED (and
+            // CLOSED) arrives here, not via onMediaFailure. Surface through
+            // the existing lobby error and tear down via disconnect() — the
+            // existing teardown owner — so poll() recreates the peer instead
+            // of connect() early-returning on the dead engine forever.
+            override fun onMediaFailed() {
+                Log.e(CALL_LOG_TAG, "lobby: media failed (ICE FAILED) peer=$peerHex")
+                onError("Lobby voice hit a problem — you may not hear everyone.")
+                disconnect(peerHex)
+            }
             override fun onMediaFailure(message: String) {
                 Log.w(CALL_LOG_TAG, "lobby: media failure: $message")
                 onError("Lobby voice hit a problem — you may not hear everyone.")
@@ -272,7 +287,7 @@ class LobbySession(
         val queued = synchronized(peer.pendingCandidates) { peer.pendingCandidates.toList().also { peer.pendingCandidates.clear() } }
         // Non-terminal per candidate (see KIND_ICE handling): the engine
         // logs candidate failures at its owner; terminal failure surfaces
-        // via onMediaFailure/onError, never from one queued candidate.
+        // via onMediaFailure/onMediaFailed/onError, never from one queued candidate.
         queued.forEach { json -> try { engine.addRemoteCandidate(json) } catch (e: Exception) { Log.e(CALL_LOG_TAG, "lobby: adding queued remote ICE candidate failed peer=${peer.deviceHex}: ${e.message}", e) } }
     }
 

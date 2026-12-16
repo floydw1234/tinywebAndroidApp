@@ -94,6 +94,29 @@ class WebRtcFailureSurfaceTest {
         assertTrue(lobby.contains("lobby: adding queued remote ICE candidate failed"))
     }
 
+    @Test fun lobbyMediaFailedIsTerminalAndDisconnectedIsNonTerminal() {
+        val lobby = lobby()
+        // PeerConnectionState.FAILED/CLOSED maps to onMediaFailed, not
+        // onMediaFailure (CallEngine.peerObserver). In the lobby it must
+        // be terminal at this owner: log with peer, surface via the
+        // existing lobby error, and disconnect so poll() can recreate
+        // the peer instead of connect() early-returning on it forever.
+        assertFalse(lobby.contains("override fun onMediaFailed() {}"))
+        val failed = section(lobby, "override fun onMediaFailed()", "override fun onMediaFailure")
+        assertTrue(failed.contains("lobby: media failed (ICE FAILED) peer="))
+        assertTrue(failed.contains("onError(\"Lobby voice hit a problem"))
+        assertTrue(failed.contains("disconnect(peerHex)"))
+        // DISCONNECTED is transient and stays non-terminal in the lobby:
+        // named in a comment + log line, with no error surface or teardown.
+        assertFalse(lobby.contains("override fun onMediaDisconnected() {}"))
+        assertTrue(lobby.contains("Non-terminal: DISCONNECTED is transient"))
+        val disconnected = section(lobby, "override fun onMediaDisconnected()", "// Terminal at the lobby owner")
+        assertTrue(disconnected.contains("lobby: media disconnected (non-terminal"))
+        assertTrue(disconnected.contains("peer="))
+        assertFalse(disconnected.contains("onError"))
+        assertFalse(disconnected.contains("disconnect("))
+    }
+
     @Test fun callSectionEmptyCatchesAreNamedNonTerminalOrOwners() {
         val vm = viewModel()
         // Every former empty catch on the 1:1/group/lobby call paths now
