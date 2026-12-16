@@ -27,6 +27,22 @@ data class ShareRecipientSet(
     /** Every (member, device) share target: device shares first, then one per box reader. */
     val shareTargets: List<Pair<String, String>>
         get() = devices + boxReaderPubkeys.map { it to it }
+
+    /** Device shares plus box-reader shares the node expects for a new sender session. */
+    val attemptedShareCount: Int
+        get() = devices.size + boxReaderPubkeys.size
+
+    /**
+     * A new group session must hand the root key to someone. Zero targets means
+     * the box returned an empty B4 distribution — sending would encrypt for nobody.
+     */
+    fun requireNonEmptyCryptoAudience() {
+        if (attemptedShareCount == 0) {
+            throw IllegalStateException(
+                "The family box returned no one who can receive the group encryption key. The message was not sent.",
+            )
+        }
+    }
 }
 
 data class BeginResult(

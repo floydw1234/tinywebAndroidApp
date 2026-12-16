@@ -141,6 +141,21 @@ object Chat {
         if (hex.length > 24) "${hex.take(12)}…${hex.takeLast(12)}" else hex
 
     /**
+     * Fetches the node's B4 share distribution for starting a new own session.
+     * Propagates fetch failures; refuses an empty audience (mirror iOS
+     * `ensureSession` — no silent empty recipient set).
+     */
+    fun fetchGroupShareRecipientsForNewSession(
+        client: NodeClient,
+        identity: Identity,
+        groupIdHex: String,
+    ): ShareRecipientSet {
+        val recipients = client.groupShareRecipients(identity, groupIdHex)
+        recipients.requireNonEmptyCryptoAudience()
+        return recipients
+    }
+
+    /**
      * Hand [rootKey] to every share target in [recipients], through the
      * same [buildShareEnvelope] path for device and box-reader shares
      * (webui startGroupSession): devices first, then one share per box
