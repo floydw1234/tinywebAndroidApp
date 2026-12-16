@@ -159,17 +159,24 @@ class GroupSessions(private val me: Identity) {
 
     fun decrypt(msg: TinyMessage): String? = decryptPayload(msg)?.text
 
+    /** In-memory cache for a payload we just sealed (own sends before reload). */
+    fun rememberPayload(msg: TinyMessage, payload: GroupMessagePayload) {
+        cache[cacheKey(msg)] = payload
+    }
+
+    private fun cacheKey(msg: TinyMessage) =
+        "${Hex.encode(msg.sessionId)}:${msg.messageIndex}:${Hex.encode(msg.header.senderPubkey)}"
+
     /** Full group plaintext, so media ref (field 3) and reply timestamp (field 4) survive the read path. */
     fun decryptPayload(msg: TinyMessage): GroupMessagePayload? {
-        val key = "${Hex.encode(msg.sessionId)}:${msg.messageIndex}:${Hex.encode(msg.header.senderPubkey)}"
-        cache[key]?.let { return it }
+        cacheKey(msg).let { cache[it]?.let { p -> return p } }
         // Own messages: re-derive by replaying own session keys is not
         // possible after restart; cache only lives in-memory.
         val recv = receivers[Hex.encode(msg.sessionId)] ?: return null
         return try {
             val plain = recv.open(msg.messageIndex, msg.payloadCiphertext)
             val payload = GroupMessagePayload.parse(plain)
-            cache[key] = payload; payload
+            cache[cacheKey(msg)] = payload; payload
         } catch (e: Exception) { null }
     }
 

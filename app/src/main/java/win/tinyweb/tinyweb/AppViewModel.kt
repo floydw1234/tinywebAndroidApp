@@ -20,6 +20,8 @@ import win.tinyweb.wire.ChoreRepeat
 import win.tinyweb.wire.ChoreUpdateAction
 import win.tinyweb.wire.Chores
 import win.tinyweb.wire.ContentTypes
+import win.tinyweb.wire.ConversationSummary
+import win.tinyweb.wire.GroupMessagePayload
 import win.tinyweb.wire.HouseAnnouncements
 import win.tinyweb.wire.NodeAnnouncement
 import win.tinyweb.wire.EventRsvps
@@ -173,6 +175,8 @@ data class UiState(
     val busy: Boolean = false, val error: String? = null, val notice: String? = null,
     val pairingCode: String? = null, val enrollmentStatus: String? = null,
     val members: List<NodeUser> = emptyList(), val groups: List<NodeGroup> = emptyList(),
+    /** Direct threads from GET /messages/conversations (iOS loadConversations). */
+    val conversations: List<ConversationSummary> = emptyList(),
     val bulletin: NodeGroup? = null, val badges: Map<String, Int> = emptyMap(),
     val chatTitle: String = "", val chatContext: String = "", val chatGroup: NodeGroup? = null,
     val chatPartner: NodeUser? = null, val bedroomMember: NodeUser? = null,
@@ -1324,6 +1328,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 groups = fetched
                 if (current()) _state.update { it.copy(groups = fetched) }
             },
+            HouseStep("Conversations", idempotent = true) {
+                val fetched = c.conversations(id, id.memberHex())
+                if (current()) _state.update { it.copy(conversations = fetched) }
+            },
             HouseStep("Household config", idempotent = true) {
                 // householdConfig returns null on a non-200 reply (its contract);
                 // transport/pin failures still throw and are recorded here.
@@ -1358,12 +1366,19 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             HouseStep("Badges", idempotent = true) {
                 val effUsers = users ?: _state.value.members
                 val b = bulletin ?: _state.value.bulletin
+                val convs = _state.value.conversations
                 val recent = c.recentMessages(id, id.memberHex(), 100)
                 val computed = mutableMapOf<String, Int>()
                 for (u in effUsers) {
                     if (u.pubkeyHex.equals(id.memberHex(), true)) continue
-                    val since = fam.lastEntered[u.pubkeyHex.lowercase()] ?: fam.lastEntered["__init__"] ?: 0L
-                    computed[u.pubkeyHex.lowercase()] = recent.count { it.sessionId.isEmpty() && it.header.timestamp > since && (it.header.senderPubkey.contentEquals(Hex.decode(u.pubkeyHex))) }
+                    val partnerKey = u.pubkeyHex.lowercase()
+                    val fromRoute = convs.firstOrNull { Hex.encode(it.partnerPubkey).equals(u.pubkeyHex, true) }
+                    if (fromRoute != null) {
+                        computed[partnerKey] = fromRoute.unreadCount
+                    } else {
+                        val since = fam.lastEntered[partnerKey] ?: fam.lastEntered["__init__"] ?: 0L
+                        computed[partnerKey] = recent.count { it.sessionId.isEmpty() && it.header.timestamp > since && (it.header.senderPubkey.contentEquals(Hex.decode(u.pubkeyHex))) }
+                    }
                 }
                 if (b != null) {
                     val since = fam.lastEntered[b.groupIdHex.lowercase()] ?: fam.lastEntered["__init__"] ?: 0L
@@ -3952,6 +3967,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         loadChat()
     }
 
+    /** Opens a direct thread from a conversations() row (partner member hex). */
+    fun openDirectChatByHex(partnerHex: String) {
+        val partner = _state.value.members.firstOrNull { it.pubkeyHex.equals(partnerHex, ignoreCase = true) } ?: return
+        openDirectChat(partner)
+    }
+
     fun openGroupChat(group: NodeGroup) {
         markEntered(group.groupIdHex)
         _state.update { it.copy(chatGroup = group, chatPartner = null, chatTitle = group.name, chatContext = ThreadIds.groupContext(group.groupIdHex), screen = Screen.CHAT, replyTo = null) }
@@ -4040,19 +4061,29 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             raw = c.conversation(id, id.memberHex(), partner.pubkeyHex).filter { it.sessionId.isEmpty() }
         }
         val sorted = raw.sortedWith(compareBy({ it.header.timestamp }, { it.messageIndex }))
+        val tsToItemId = sorted.associate { it.header.timestamp to ThreadIds.itemId(it) }
         val names = _state.value.members.associate { it.pubkeyHex.lowercase() to it.username }
         val byId = mutableMapOf<String, ChatLine>()
         val lines = sorted.map { msg ->
             val mine = msg.header.senderPubkey.contentEquals(id.memberPubkey)
             val line = if (group != null) {
-                val rawText: String? =
-                    if (mine) family()?.ownTexts?.get(ThreadIds.itemId(msg)) ?: groupSessions?.decrypt(msg)
-                    else groupSessions?.decrypt(msg)
-                val parsed = rawText?.let { PayloadV2.parse(it) }
+                val groupIdBytes = Hex.decode(group.groupIdHex)
+                val payload: GroupMessagePayload? = groupSessions?.decryptPayload(msg)
+                    ?: if (mine) family()?.ownTexts?.get(ThreadIds.itemId(msg))?.let {
+                        GroupMessagePayload(it, groupIdBytes)
+                    } else null
+                val legacy = payload?.text?.let { PayloadV2.parse(it) }
+                val displayText = legacy?.text ?: payload?.text
+                val replyToId = when {
+                    (payload?.replyToTimestamp ?: 0L) > 0L -> tsToItemId[payload!!.replyToTimestamp]
+                    else -> legacy?.replyTo
+                }
+                val mediaRefHex = payload?.mediaRef?.takeIf { it.isNotEmpty() }?.let { Hex.encode(it) }
                 ChatLine(
-                    id = ThreadIds.itemId(msg), text = parsed?.text, mine = mine,
+                    id = ThreadIds.itemId(msg), text = displayText, mine = mine,
                     senderName = if (mine) "You" else names[Hex.encode(msg.header.senderPubkey).lowercase()] ?: Hex.encode(msg.header.senderPubkey).take(8),
-                    timestamp = msg.header.timestamp, undecryptable = rawText == null, replyToId = parsed?.replyTo,
+                    timestamp = msg.header.timestamp, undecryptable = payload == null,
+                    replyToId = replyToId, mediaRefHex = mediaRefHex,
                 )
             } else {
                 // Media payloads are DirectMessage protobuf (caption
@@ -4101,7 +4132,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     for (warning in shareWarnings) android.util.Log.w("TinyWeb", warning)
                     // Also share to own device so own session is on record.
                 }
-                val msg = Chat.buildSessionMessage(id, session, group.membersHex.map { Hex.decode(it) }, payload, now)
+                val replyTs = s.replyTo?.timestamp ?: 0L
+                val groupIdBytes = Hex.decode(group.groupIdHex)
+                val msg = Chat.buildSessionMessage(
+                    id, session, group.membersHex.map { Hex.decode(it) }, trimmed, now,
+                    replyToTimestamp = replyTs,
+                )
+                gs.rememberPayload(msg, GroupMessagePayload(trimmed, groupIdBytes, replyToTimestamp = replyTs))
                 family()?.ownTexts?.put(ThreadIds.itemId(msg), trimmed)
                 c.submitMessage(id, msg); persist()
             } else {
@@ -4190,6 +4227,88 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 _state.update { it.copy(error = e.plainMessage) }
             } catch (e: Exception) {
                 android.util.Log.e("TinyWebChatMedia", "chat media send failed: ${HumanError.detail(e)}", e)
+                _state.update { it.copy(error = HumanError.forThrowable(e)) }
+            } finally {
+                _state.update { it.copy(isSendingChatMedia = false) }
+            }
+        }
+    }
+
+    /** Sends photo/video in the open group thread (GroupMessage field 3 media_ref). */
+    fun sendGroupMedia(
+        mediaData: ByteArray, mimeType: String, filename: String,
+        caption: String, videoDurationSeconds: Double? = null,
+        onSent: () -> Unit = {},
+    ) {
+        val id = identity() ?: return
+        val group = _state.value.chatGroup ?: return
+        if (_state.value.isSendingChatMedia) return
+        _state.update { it.copy(isSendingChatMedia = true, error = null) }
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    val kind = ChatMedia.validate(mimeType, mediaData.size)
+                    val prepared: ByteArray = if (kind == "photo") {
+                        try {
+                            PhotoWallImagePrep.prepareJPEG(mediaData)
+                        } catch (e: PhotoWallImagePrep.PrepException) {
+                            throw ChatMediaError.UndecodablePhoto()
+                        }
+                    } else {
+                        if (videoDurationSeconds != null && videoDurationSeconds.isFinite() &&
+                            videoDurationSeconds > ChatMedia.MAX_VIDEO_SECONDS.toDouble()
+                        ) {
+                            throw ChatMediaError.VideoTooLong(
+                                kotlin.math.round(videoDurationSeconds).toInt(), ChatMedia.MAX_VIDEO_SECONDS,
+                            )
+                        }
+                        mediaData
+                    }
+                    ChatMedia.assertCiphertextWithinCap(
+                        kind, prepared.size + ChatMedia.BLOB_NONCE_BYTES + ChatMedia.SECRETBOX_MAC_BYTES,
+                    )
+                    val encrypted = ChatMedia.encryptBlob(prepared)
+                    ChatMedia.assertCiphertextWithinCap(kind, encrypted.blobBytes.size)
+                    val wrapRecipients = group.membersHex.map { Hex.decode(it) }
+                    val wraps = ChatMedia.wrapBlobKey(encrypted.blobKey, wrapRecipients)
+                    val now = System.currentTimeMillis() / 1000
+                    val envelope = ChatMedia.buildAnnouncementEnvelope(
+                        encrypted.blobId, encrypted.blobBytes.size, kind, filename, wraps, id, now,
+                    )
+                    val c = client()
+                    c.submitContent(id, envelope)
+                    c.putBlob(id, Hex.encode(encrypted.blobId), encrypted.blobBytes)
+                    val gs = groupSessions ?: GroupSessions(id).also { groupSessions = it }
+                    var session = gs.ownSession(group.groupIdHex)
+                    if (session == null) {
+                        val (created, root) = gs.createOwn(Hex.decode(group.groupIdHex))
+                        session = created
+                        val recipients = try { c.groupShareRecipients(id, group.groupIdHex) } catch (e: Exception) { ShareRecipientSet(emptyList(), emptyList()) }
+                        val shareWarnings = Chat.distributeSessionShares(id, recipients, Hex.decode(group.groupIdHex), created.sessionId, root, now) { env -> c.submitContent(id, env) }
+                        for (warning in shareWarnings) android.util.Log.w("TinyWeb", warning)
+                    }
+                    val replyTs = _state.value.replyTo?.timestamp ?: 0L
+                    val groupIdBytes = Hex.decode(group.groupIdHex)
+                    val trimmed = caption.trim()
+                    val msg = Chat.buildSessionMessage(
+                        id, session, wrapRecipients, trimmed, now,
+                        mediaRef = encrypted.blobId, replyToTimestamp = replyTs,
+                    )
+                    gs.rememberPayload(
+                        msg, GroupMessagePayload(trimmed, groupIdBytes, encrypted.blobId, replyTs),
+                    )
+                    family()?.ownTexts?.put(ThreadIds.itemId(msg), trimmed)
+                    c.submitMessage(id, msg)
+                    persist()
+                }
+                _state.update { it.copy(replyTo = null) }
+                loadChatInternal()
+                onSent()
+            } catch (e: ChatMediaError) {
+                android.util.Log.e("TinyWebChatMedia", "group chat media send refused: ${e.plainMessage}", e)
+                _state.update { it.copy(error = e.plainMessage) }
+            } catch (e: Exception) {
+                android.util.Log.e("TinyWebChatMedia", "group chat media send failed: ${HumanError.detail(e)}", e)
                 _state.update { it.copy(error = HumanError.forThrowable(e)) }
             } finally {
                 _state.update { it.copy(isSendingChatMedia = false) }
@@ -5608,7 +5727,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         callMachine?.endCall(); callMachine = null; callSince = 0L; closeCallEngine()
         val missed = fams.getOrNull(index)?.missedCalls?.toMap() ?: emptyMap()
         _state.update { it.copy(call = CallSnapshot(), missedCalls = missed, callError = null) }
-        _state.update { it.copy(activeFamily = index, screen = if (id?.enrolled == true) Screen.HOUSE else Screen.PENDING, members = emptyList(), groups = emptyList(), bulletin = null, chatLines = emptyList(), replyTo = null, locations = emptyList(), placeNames = emptyMap(), locationMessage = null, rsvpsByEvent = emptyMap(), rsvpErrorsByEvent = emptyMap(), rsvpPostingEventIds = emptySet(), chores = emptyList(), choresError = null, choreNotice = null, chorePostingIds = emptySet(), familyRoles = emptyList(), houseLoadBanner = null, wallPosts = emptyList(), wallPhotos = emptyList(), unseenPhotoCount = 0, photoWallError = null, wallPhotoPostError = null, isPostingWallPhoto = false, feedComments = emptyMap(), feedCommentErrors = emptyMap(), photoImages = emptyMap(), wallPhotoFailedIds = emptySet(), photoDetailBlobId = "", announcements = emptyList(), announcementsError = null, intercomNotice = null, pairingCode = fams.getOrNull(index)?.pairingCode, parentInviteId = fams.getOrNull(index)?.parentInviteId, parentInviteCreatedAt = fams.getOrNull(index)?.parentInviteCreatedAt ?: 0L, expectedJoinerName = null, nearbyJoiners = emptyList(), backupKeyStatus = null, backupKeyError = null, isBackupKeyBusy = false, pendingBackupFileData = null, backupRecoveryError = null, isRecoveringWithBackup = false, remoteAddEnabled = null, remoteInviteStatus = null, remoteInviteWords = null, remoteInviteLink = null, remoteInviteError = null, isRemoteInviteBusy = false, remoteJoinLink = null, remoteJoinError = null, remoteJoinPreview = null, remoteJoinPreviewFailed = false, householdName = fams.getOrNull(index)?.displayHouseholdName, enabledApps = null, datasetKind = null, familyMonitoring = null) }
+        _state.update { it.copy(activeFamily = index, screen = if (id?.enrolled == true) Screen.HOUSE else Screen.PENDING, members = emptyList(), groups = emptyList(), conversations = emptyList(), bulletin = null, chatLines = emptyList(), replyTo = null, locations = emptyList(), placeNames = emptyMap(), locationMessage = null, rsvpsByEvent = emptyMap(), rsvpErrorsByEvent = emptyMap(), rsvpPostingEventIds = emptySet(), chores = emptyList(), choresError = null, choreNotice = null, chorePostingIds = emptySet(), familyRoles = emptyList(), houseLoadBanner = null, wallPosts = emptyList(), wallPhotos = emptyList(), unseenPhotoCount = 0, photoWallError = null, wallPhotoPostError = null, isPostingWallPhoto = false, feedComments = emptyMap(), feedCommentErrors = emptyMap(), photoImages = emptyMap(), wallPhotoFailedIds = emptySet(), photoDetailBlobId = "", announcements = emptyList(), announcementsError = null, intercomNotice = null, pairingCode = fams.getOrNull(index)?.pairingCode, parentInviteId = fams.getOrNull(index)?.parentInviteId, parentInviteCreatedAt = fams.getOrNull(index)?.parentInviteCreatedAt ?: 0L, expectedJoinerName = null, nearbyJoiners = emptyList(), backupKeyStatus = null, backupKeyError = null, isBackupKeyBusy = false, pendingBackupFileData = null, backupRecoveryError = null, isRecoveringWithBackup = false, remoteAddEnabled = null, remoteInviteStatus = null, remoteInviteWords = null, remoteInviteLink = null, remoteInviteError = null, isRemoteInviteBusy = false, remoteJoinLink = null, remoteJoinError = null, remoteJoinPreview = null, remoteJoinPreviewFailed = false, householdName = fams.getOrNull(index)?.displayHouseholdName, enabledApps = null, datasetKind = null, familyMonitoring = null) }
         persist(); syncLocationRuntime(); if (id?.enrolled == true) loadHouse() else if (fams.getOrNull(index)?.pairingCode != null) startPolling()
     }
 
