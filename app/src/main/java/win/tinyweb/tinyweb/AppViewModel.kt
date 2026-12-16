@@ -3581,7 +3581,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Who is in the game-room voice lobby right now; drives the occupant line and, while joined, the mesh. */
     fun refreshLobbyPresence() {
-        viewModelScope.launch { refreshLobbyPresenceSuspending() }
+        viewModelScope.launch {
+            try { refreshLobbyPresenceSuspending() } catch (e: FamilyStoreOpenException) { enterStoreFatal(e) }
+        }
     }
 
     private suspend fun refreshLobbyPresenceSuspending() {
@@ -3591,7 +3593,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val occupants = withContext(Dispatchers.IO) { client().getLobbyPresence(id) }
             _state.update { it.copy(lobbyOccupants = occupants) }
             if (_state.value.inLobby) lobbySession.poll(occupants)
-        } catch (e: Exception) {
+        } catch (e: FamilyStoreOpenException) { throw e } catch (e: Exception) {
             android.util.Log.w(CALL_LOG_TAG, "lobby presence fetch failed: ${e.message}")
             if (_state.value.inLobby) _state.update { it.copy(lobbyError = HumanError.forThrowable(e)) }
         }

@@ -376,6 +376,40 @@ class FamilyStoreFatalTest {
     }
 
     @Test
+    fun lobbyRefreshPropagatesFatalToGameLoopGateInsteadOfSwallowingIt() {
+        // The lobby-refresh owner must not swallow the fatal in its
+        // generic catch: it rethrows before that catch (the call poll's
+        // nested-rethrow rule), so a fatal thrown by client() inside the
+        // refresh reaches the game loop's fatal catch and the one gate.
+        // Ordinary failures keep their existing handling unchanged.
+        val vm = source("AppViewModel.kt")
+
+        val refresh = slice(vm, "private suspend fun refreshLobbyPresenceSuspending()", "fun setLobbyAudioRoute")
+        val fatalRethrow = refresh.indexOf("catch (e: FamilyStoreOpenException) { throw e }")
+        val generic = refresh.indexOf("catch (e: Exception)")
+        assertTrue("lobby refresh must rethrow the fatal specifically", fatalRethrow >= 0)
+        assertTrue("fatal rethrow must precede the generic catch", generic > fatalRethrow)
+        assertFalse("lobby refresh propagates; the caller owns the gate", refresh.contains("enterStoreFatal"))
+        assertTrue(
+            "ordinary lobby failures keep their log + lobbyError handling",
+            refresh.substring(generic).contains("lobby presence fetch failed") &&
+                refresh.substring(generic).contains("lobbyError = HumanError.forThrowable(e)"),
+        )
+
+        val game = slice(vm, "fun startGamePolling()", "fun stopGamePolling()")
+        assertTrue(
+            "game loop lobby step must route the propagated fatal to the gate and stop",
+            game.contains("try { refreshLobbyPresenceSuspending() } catch (e: FamilyStoreOpenException) { enterStoreFatal(e); break }"),
+        )
+
+        val wrapper = slice(vm, "fun refreshLobbyPresence() {", "private suspend fun refreshLobbyPresenceSuspending()")
+        assertTrue(
+            "one-shot lobby refresh must route the same fatal to the same gate",
+            wrapper.contains("catch (e: FamilyStoreOpenException) { enterStoreFatal(e) }"),
+        )
+    }
+
+    @Test
     fun backgroundReadersRefuseOnFatalInsteadOfAssumingNoFamilies() {
         assertTrue(source("PushRegistrar.kt").contains("catch (e: FamilyStoreOpenException)"))
         assertTrue(source("TinyWebMessagingService.kt").contains("catch (e: FamilyStoreOpenException)"))
