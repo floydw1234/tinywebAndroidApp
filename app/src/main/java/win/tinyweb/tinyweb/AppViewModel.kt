@@ -69,6 +69,8 @@ import win.tinyweb.wire.TinyWebBackupFile
 import win.tinyweb.wire.PayloadV2
 import win.tinyweb.wire.Records
 import win.tinyweb.wire.ShareRecipientSet
+import win.tinyweb.wire.NodeUrlGate
+import win.tinyweb.wire.NodeUrlMissingException
 import win.tinyweb.wire.EntryCode
 import win.tinyweb.wire.EntryCodeException
 import win.tinyweb.wire.EntryRoute
@@ -178,7 +180,7 @@ data class NearbyJoinerUi(
 
 data class UiState(
     val families: List<Family> = emptyList(), val activeFamily: Int = 0,
-    val screen: Screen = Screen.FIRST_RUN, val nodeUrl: String = "https://dev.tinyweb.win/api",
+    val screen: Screen = Screen.FIRST_RUN, val nodeUrl: String = "",
     val busy: Boolean = false, val error: String? = null, val notice: String? = null,
     val pairingCode: String? = null, val enrollmentStatus: String? = null,
     val members: List<NodeUser> = emptyList(), val groups: List<NodeGroup> = emptyList(),
@@ -678,19 +680,27 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val fams = store.loadAll(); val active = store.activeIndex().coerceIn(0, maxOf(0, fams.size - 1))
         val enrolled = fams.getOrNull(active)?.identity?.enrolled == true
         val missed = fams.getOrNull(active)?.missedCalls?.toMap() ?: emptyMap()
-        _state.update { it.copy(families = fams, activeFamily = active, screen = if (enrolled) Screen.HOUSE else if (fams.isEmpty()) Screen.FIRST_RUN else Screen.PENDING, nodeUrl = fams.getOrNull(active)?.identity?.nodeBaseUrl?.ifEmpty { it.nodeUrl } ?: it.nodeUrl, pairingCode = fams.getOrNull(active)?.pairingCode, enrollmentStatus = if (enrolled) null else "pending", parentInviteId = fams.getOrNull(active)?.parentInviteId, parentInviteCreatedAt = fams.getOrNull(active)?.parentInviteCreatedAt ?: 0L, missedCalls = missed, householdName = fams.getOrNull(active)?.displayHouseholdName) }
-        if (enrolled) { syncLocationRuntime(); loadHouse(); startCallPolling(); PushRegistrar.registerCurrentToken(getApplication()) } else if (fams.getOrNull(active)?.pairingCode != null) startPolling()
+        val activeFam = fams.getOrNull(active)
+        val restoredNodeUrl = NodeUrlGate.resolvedBaseUrl(
+            activeFam?.identity?.nodeBaseUrl.orEmpty(),
+            "",
+        ).orEmpty()
+        val missingNodeUrl = enrolled && restoredNodeUrl.isEmpty()
+        _state.update { it.copy(families = fams, activeFamily = active, screen = if (enrolled) Screen.HOUSE else if (fams.isEmpty()) Screen.FIRST_RUN else Screen.PENDING, nodeUrl = restoredNodeUrl, pairingCode = activeFam?.pairingCode, enrollmentStatus = if (enrolled) null else "pending", parentInviteId = activeFam?.parentInviteId, parentInviteCreatedAt = activeFam?.parentInviteCreatedAt ?: 0L, missedCalls = missed, householdName = activeFam?.displayHouseholdName, error = if (missingNodeUrl) NodeUrlGate.MISSING_MESSAGE else it.error, houseLoadBanner = if (missingNodeUrl) NodeUrlGate.MISSING_MESSAGE else it.houseLoadBanner) }
+        if (enrolled && !missingNodeUrl) { syncLocationRuntime(); loadHouse(); startCallPolling(); PushRegistrar.registerCurrentToken(getApplication()) } else if (fams.getOrNull(active)?.pairingCode != null && !missingNodeUrl) startPolling()
     }
 
     private fun family(): Family? = _state.value.families.getOrNull(_state.value.activeFamily)
     private fun identity(): Identity? = family()?.identity
-    private fun nodeUrlFor(fam: Family? = family()): String =
-        fam?.identity?.nodeBaseUrl?.ifEmpty { _state.value.nodeUrl }
-            ?: identity()?.nodeBaseUrl?.ifEmpty { _state.value.nodeUrl }
-            ?: _state.value.nodeUrl
+    private fun nodeUrlFor(fam: Family? = family()): String? {
+        val persisted = (fam ?: family())?.identity?.nodeBaseUrl.orEmpty()
+        return NodeUrlGate.resolvedBaseUrl(persisted, _state.value.nodeUrl)
+    }
 
-    private fun client(fam: Family? = family()): NodeClient =
-        NodeClient(nodeUrlFor(fam), BuildConfig.TW_DEV_KEY, fam?.tlsCertSha256)
+    private fun client(fam: Family? = family()): NodeClient {
+        val url = nodeUrlFor(fam) ?: throw NodeUrlMissingException()
+        return NodeClient(url, BuildConfig.TW_DEV_KEY, fam?.tlsCertSha256)
+    }
 
     private fun persist() {
         val s = _state.value
@@ -750,7 +760,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setupFounder(name: String) = run {
         val trimmed = name.trim(); require(trimmed.isNotEmpty()) { "Enter your name first." }
-        val nodeUrl = _state.value.nodeUrl
+        val nodeUrl = nodeUrlFor() ?: throw NodeUrlMissingException()
         val id = Identity.generate(trimmed)
         val bootstrap = NodeClient(nodeUrl, BuildConfig.TW_DEV_KEY)
         val (fresh, count) = bootstrap.setupStatus()
@@ -775,7 +785,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         android.util.Log.i(BLE_LOG_TAG, "join flow: enroll begin requested name=${name.trim()} inviteIdPrefix=${inviteId?.take(8)} hasInviteCode=${inviteCode != null} inviteCodePrefix=${inviteCode?.take(8)}")
         require(inviteCode != null || inviteId != null) { "Scan a code first." }
         val trimmed = name.trim(); require(trimmed.isNotEmpty()) { "Enter your name first." }
-        val nodeUrl = _state.value.nodeUrl
+        val nodeUrl = nodeUrlFor() ?: throw NodeUrlMissingException()
         val id = Identity.generate(trimmed)
         val c = NodeClient(nodeUrl, BuildConfig.TW_DEV_KEY)
         android.util.Log.i(BLE_LOG_TAG, "join flow: calling enroll begin on the family box now inviteIdPrefix=${inviteId?.take(8)} hasInviteCode=${inviteCode != null} name=$trimmed")
@@ -899,7 +909,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** QR the parent shows a joining person: the invite payload for the invite now on screen. */
     fun parentInvitePayload(): String? {
         val invite = _state.value.parentInviteId ?: return null
-        val node = identity()?.nodeBaseUrl?.ifEmpty { _state.value.nodeUrl } ?: _state.value.nodeUrl
+        val node = nodeUrlFor() ?: return null
         return EntryCode.inviteString(node, invite)
     }
 
@@ -1514,6 +1524,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private suspend fun loadHouseInternal() {
         val id = identity() ?: return; if (!id.enrolled) return
+        if (nodeUrlFor() == null) {
+            _state.update { it.copy(houseLoadBanner = NodeUrlGate.MISSING_MESSAGE, error = NodeUrlGate.MISSING_MESSAGE) }
+            return
+        }
         val familyIndex = _state.value.activeFamily
         // Family-switch guard (as in loadChoresInternal): a step finishing
         // after a switch must not write the old family's stale state.
@@ -5136,7 +5150,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         remoteInviteStatus = invite,
                         remoteAddEnabled = status.remoteAddEnabled,
                         remoteInviteLink = if (invite != null && sealed != null) {
-                            RemoteInviteLinkCodec.buildLink(nodeUrlFor(), invite.inviteId, sealed)
+                            val boxUrl = nodeUrlFor() ?: throw NodeUrlMissingException()
+                            RemoteInviteLinkCodec.buildLink(boxUrl, invite.inviteId, sealed)
                         } else it.remoteInviteLink,
                     )
                 }
@@ -5193,8 +5208,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     val c = client()
                     val householdId = try { c.remoteInviteStatus(id).householdId } catch (e: Exception) { null }
                         ?.takeIf { it.isNotBlank() } ?: id.memberHex()
+                    val boxUrl = nodeUrlFor() ?: throw NodeUrlMissingException()
                     val p = RemoteInvite.prepareInvite(
-                        id, role, kind, sponsorHex, householdId, nodeUrlFor(),
+                        id, role, kind, sponsorHex, householdId, boxUrl,
                         System.currentTimeMillis() / 1000,
                     )
                     c.issueRemoteInvite(id, p.body)
@@ -5946,7 +5962,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (guard != null) { _state.update { it.copy(backupRecoveryError = guard) }; return }
         if (_state.value.isRecoveringWithBackup) return
         val name = displayName.trim()
-        val nodeUrl = _state.value.nodeUrl
+        val nodeUrl = nodeUrlFor()
+        if (nodeUrl == null) {
+            _state.update { it.copy(backupRecoveryError = NodeUrlGate.MISSING_MESSAGE) }
+            return
+        }
         viewModelScope.launch {
             _state.update { it.copy(isRecoveringWithBackup = true, backupRecoveryError = null) }
             try {
@@ -6040,7 +6060,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             it.clearedForFamilySwitch(index, fams, missed, screen)
                 .copy(call = CallSnapshot(), callError = null)
         }
-        persist(); syncLocationRuntime(); if (id?.enrolled == true) loadHouse() else if (fams.getOrNull(index)?.pairingCode != null) startPolling()
+        val boxUrl = NodeUrlGate.resolvedBaseUrl(id?.nodeBaseUrl.orEmpty(), _state.value.nodeUrl)
+        persist(); syncLocationRuntime()
+        if (id?.enrolled == true && boxUrl != null) loadHouse()
+        else if (fams.getOrNull(index)?.pairingCode != null && boxUrl != null) startPolling()
     }
 
     fun addFamily() = _state.update { it.copy(screen = Screen.ADD_FAMILY, pairingCode = null) }

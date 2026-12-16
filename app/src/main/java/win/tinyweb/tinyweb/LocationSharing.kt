@@ -94,7 +94,7 @@ class LocationPublisher(context: Context) {
         }
         val env = if (sharingOff) Locations.buildTombstoneEnvelope(fam.identity, ts)
             else Locations.buildLocationEnvelope(fam.identity, sendLat, sendLon, sendAcc, ts)
-        val url = fam.identity.nodeBaseUrl
+        val url = win.tinyweb.wire.NodeUrlGate.resolvedBaseUrl(fam.identity.nodeBaseUrl) ?: return null
         return try {
             NodeClient(url, BuildConfig.TW_DEV_KEY, fam.tlsCertSha256).submitContent(fam.identity, env)
             fam.copy(locationStamp = ts, locLastLat = if (sharingOff) null else lat, locLastLon = if (sharingOff) null else lon, locLastPublishedAt = if (sharingOff) 0L else now)

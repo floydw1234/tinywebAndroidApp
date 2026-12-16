@@ -81,7 +81,11 @@ class TinyWebMessagingService : FirebaseMessagingService() {
         val now = System.currentTimeMillis() / 1000
         for (family in families) {
             val identity = family.identity
-            val nodeUrl = identity.nodeBaseUrl.ifBlank { "https://dev.tinyweb.win/api" }
+            val nodeUrl = win.tinyweb.wire.NodeUrlGate.resolvedBaseUrl(identity.nodeBaseUrl)
+            if (nodeUrl == null) {
+                Log.i(PUSH_LOG_TAG, "push: call-wake skipped — family box URL not set")
+                continue
+            }
             // Full list for this device, WITHOUT the foreground poll
             // cursor: polling may already have advanced past a waiting
             // invite, so liveness is judged from this list itself.

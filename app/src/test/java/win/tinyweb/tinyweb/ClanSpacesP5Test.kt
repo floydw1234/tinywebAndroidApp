@@ -58,7 +58,8 @@ class ClanSpacesP5Test {
         }
         // The app builds every client from the active family's base, so switching to the clan re-aims all of them.
         val vm = source("AppViewModel.kt")
-        assertTrue(vm.contains("NodeClient(nodeUrlFor(fam), BuildConfig.TW_DEV_KEY, fam?.tlsCertSha256)"))
+        assertTrue(vm.contains("NodeClient(url, BuildConfig.TW_DEV_KEY, fam?.tlsCertSha256)"))
+        assertTrue(vm.contains("nodeUrlFor(fam) ?: throw NodeUrlMissingException()"))
         assertTrue(vm.contains("ClanSpaces.kindForDatasetKind(full?.datasetKind"))
         // No parallel feature code: crossed lists name the reused features only.
         assertEquals(listOf("bulletin chat", "messages", "photo wall", "events", "announcements", "games"), ClanSpaces.CROSSED_FEATURES)

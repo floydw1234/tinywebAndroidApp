@@ -36,6 +36,7 @@ object HumanError {
     /** Plain-words message for any failure. Safe to show as-is. */
     fun forThrowable(error: Throwable?): String {
         if (error == null) return SOMETHING_WRONG
+        if (error is NodeUrlMissingException) return NodeUrlGate.MISSING_MESSAGE
         if (error is NodeHttpException) return forHttp(error.statusCode, error.responseBody)
         if (error is TlsPinException) {
             val msg = error.message?.trim().orEmpty()

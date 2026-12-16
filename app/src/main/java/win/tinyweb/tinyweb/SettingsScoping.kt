@@ -133,9 +133,18 @@ fun UiState.clearedForFamilySwitch(
     families: List<Family>,
     missedCalls: Map<String, MissedCallNote>,
     screen: Screen,
-): UiState = copy(
+): UiState {
+    val activeFam = families.getOrNull(index)
+    val resolvedNode = win.tinyweb.wire.NodeUrlGate.resolvedBaseUrl(
+        activeFam?.identity?.nodeBaseUrl.orEmpty(),
+        "",
+    )
+    val missingNode = activeFam?.identity?.enrolled == true && resolvedNode == null
+    return copy(
     activeFamily = index,
     screen = screen,
+    nodeUrl = resolvedNode.orEmpty(),
+    error = if (missingNode) win.tinyweb.wire.NodeUrlGate.MISSING_MESSAGE else null,
     members = emptyList(),
     groups = emptyList(),
     conversations = emptyList(),
@@ -153,7 +162,7 @@ fun UiState.clearedForFamilySwitch(
     choreNotice = null,
     chorePostingIds = emptySet(),
     familyRoles = emptyList(),
-    houseLoadBanner = null,
+    houseLoadBanner = if (missingNode) win.tinyweb.wire.NodeUrlGate.MISSING_MESSAGE else null,
     wallPosts = emptyList(),
     wallPhotos = emptyList(),
     unseenPhotoCount = 0,
@@ -202,4 +211,5 @@ fun UiState.clearedForFamilySwitch(
     enabledApps = null,
     datasetKind = null,
     missedCalls = missedCalls,
-)
+    )
+}
