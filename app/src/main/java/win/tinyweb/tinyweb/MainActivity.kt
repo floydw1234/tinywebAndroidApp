@@ -267,7 +267,13 @@ fun TinyWebApp(vm: AppViewModel = viewModel()) {
         s.configRefusal?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         if (s.configWarning && s.identity?.enrolled == true) Text("Could not load household config — showing all sections.", color = MaterialTheme.colorScheme.error)
         Spacer(Modifier.height(10.dp))
-        when (s.screen) {
+        // shim-familystore-fatal-visible: an unreadable on-disk family
+        // store blocks the whole app — no first-run, house, or other
+        // screen is reachable on an assumed-empty store.
+        val storeFatalMessage = s.storeFatalMessage
+        if (storeFatalMessage != null) {
+            StoreFatalScreen(vm, storeFatalMessage)
+        } else when (s.screen) {
             Screen.FIRST_RUN, Screen.ADD_FAMILY -> FirstRunScreen(vm, s)
             Screen.PENDING -> PendingScreen(vm, s)
             Screen.HOUSE -> HouseScreen(vm, s)
@@ -292,15 +298,34 @@ fun TinyWebApp(vm: AppViewModel = viewModel()) {
             Screen.STREET_HOUSE -> StreetHouseScreen(vm, s)
         }
     }
-    if (s.call.phase != CallPhase.IDLE) CallOverlay(vm, s)
+    if (s.storeFatalMessage == null && s.call.phase != CallPhase.IDLE) CallOverlay(vm, s)
     // The voice lobby never takes over the screen (iPhone parity):
     // only a real group call opens the full-screen call surface.
     if (showsGroupCallOverlay(s)) GroupCallOverlay(vm, s)
-    s.voiceNoteOffer?.let { VoiceNoteOfferDialog(vm, s, it) }
+    if (s.storeFatalMessage == null) s.voiceNoteOffer?.let { VoiceNoteOfferDialog(vm, s, it) }
     // Enrolled name step as a sheet over whichever screen the user is on
     // (Settings / Front Door / Add Family); unenrolled scans stay full-screen.
-    if (s.showsNameStepSheet()) NameStepSheet(vm, s)
+    if (s.storeFatalMessage == null && s.showsNameStepSheet()) NameStepSheet(vm, s)
     }
+    }
+}
+
+/**
+ * Blocking store-open failure (shim-familystore-fatal-visible): the saved
+ * families could not be opened, so nothing else in the app is reachable.
+ * Retry re-opens the store; erasing is the existing explicit reset and is
+ * the only path that discards the unreadable record.
+ */
+@Composable
+private fun StoreFatalScreen(vm: AppViewModel, message: String) {
+    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center) {
+        Text("Your saved families can't be opened", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(12.dp))
+        Text(message, color = MaterialTheme.colorScheme.error)
+        Spacer(Modifier.height(24.dp))
+        Button(onClick = { vm.retryStoreOpen() }) { Text("Try again") }
+        Spacer(Modifier.height(12.dp))
+        OutlinedButton(onClick = { vm.resetAll() }) { Text("Erase saved families and start over") }
     }
 }
 
@@ -713,7 +738,11 @@ private fun FirstRunScreen(vm: AppViewModel, s: UiState) {
     val scannedJoin = s.entryRoute is win.tinyweb.wire.EntryRoute.Join || s.entryRoute is win.tinyweb.wire.EntryRoute.Invite
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text(if (s.screen == Screen.ADD_FAMILY) "Add another family" else if (scannedSetup) "Set up your family" else "Join your family", style = MaterialTheme.typography.titleLarge)
-        Text("Family box: ${s.nodeUrl}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (s.nodeUrl.isNotBlank()) {
+            Text("Family box: ${s.nodeUrl}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        } else {
+            Text(win.tinyweb.wire.NodeUrlGate.MISSING_MESSAGE, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+        }
         s.scanMessage?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         if (cameraDenied) Text("TinyWeb needs the camera to scan codes. Open Settings, tap Apps, TinyWeb, Permissions, allow Camera, then try again.", color = MaterialTheme.colorScheme.error)
         if (s.entryRoute == null) {

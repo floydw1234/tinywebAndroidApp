@@ -69,6 +69,8 @@ import win.tinyweb.wire.TinyWebBackupFile
 import win.tinyweb.wire.PayloadV2
 import win.tinyweb.wire.Records
 import win.tinyweb.wire.SenderSession
+import win.tinyweb.wire.NodeUrlGate
+import win.tinyweb.wire.NodeUrlMissingException
 import win.tinyweb.wire.EntryCode
 import win.tinyweb.wire.EntryCodeException
 import win.tinyweb.wire.EntryRoute
@@ -178,7 +180,7 @@ data class NearbyJoinerUi(
 
 data class UiState(
     val families: List<Family> = emptyList(), val activeFamily: Int = 0,
-    val screen: Screen = Screen.FIRST_RUN, val nodeUrl: String = "https://dev.tinyweb.win/api",
+    val screen: Screen = Screen.FIRST_RUN, val nodeUrl: String = "",
     val busy: Boolean = false, val error: String? = null, val notice: String? = null,
     val pairingCode: String? = null, val enrollmentStatus: String? = null,
     val members: List<NodeUser> = emptyList(), val groups: List<NodeGroup> = emptyList(),
@@ -213,6 +215,10 @@ data class UiState(
     val intercomNotice: String? = null,
     val enabledApps: List<String>? = null, val configWarning: Boolean = false,
     val configRefusal: String? = null,
+    // Non-null when the on-disk FamilyStore could not be opened/parsed:
+    // MainActivity blocks on this and nothing is read from or written to
+    // an assumed-empty/in-memory store (shim-familystore-fatal-visible).
+    val storeFatalMessage: String? = null,
     // Per-step house-load failures in iOS banner wording; null when the last load fully succeeded.
     val houseLoadBanner: String? = null,
     // K3: first-run entry + Bluetooth presence.
@@ -443,7 +449,7 @@ fun bulletinGroup(groups: List<NodeGroup>, users: List<NodeUser>): NodeGroup? {
  * separate session that never opens a call surface.
  */
 fun showsGroupCallOverlay(state: UiState): Boolean =
-    state.inGroupCall && !state.groupCallMinimized
+    state.storeFatalMessage == null && state.inGroupCall && !state.groupCallMinimized
 
 /**
  * Member management (add/remove/leave) is offered on ordinary groups only.
@@ -595,8 +601,56 @@ fun backupCreateGuardError(passphrase: String, connected: Boolean): String? = wh
 /** Recovery guards, in plain words (iOS order: name first, then passphrase); null when recovery may proceed. */
 fun backupRecoveryGuardError(displayName: String, passphrase: String): String? = when {
     displayName.trim().isEmpty() -> "Enter your name."
+    !FamilyLineCodec.isStorableText(displayName.trim()) -> DISPLAY_NAME_SEPARATOR_MESSAGE
     passphrase.isEmpty() -> "Enter the passphrase for your backup file."
     else -> null
+}
+
+/** Shown when the person's own name contains a character the saved family record cannot store. */
+const val DISPLAY_NAME_SEPARATOR_MESSAGE: String =
+    "Your name can't contain a vertical bar or a line break. Choose a name without those."
+
+/** Shown when a typed household name contains a character the saved family record cannot store. */
+const val ENTERED_HOUSEHOLD_NAME_SEPARATOR_MESSAGE: String =
+    "That household name can't be saved on this phone because it contains a vertical bar or a line break. Choose a name without those."
+
+/** Shown when the family box's household name cannot be stored in the saved family record. */
+const val BOX_HOUSEHOLD_NAME_SEPARATOR_MESSAGE: String =
+    "The household name from the family box can't be saved on this phone because it contains a vertical bar or a line break. Ask a household admin to rename the household without those."
+
+/**
+ * The one ingress gate for the person's own display name entering a
+ * [Family]: null when the trimmed name can be stored verbatim, else the
+ * plain-words refusal. The separator alphabet is owned by
+ * [FamilyLineCodec.isStorableText]; this gate only owns the wording, so
+ * encode can never refuse a name this gate admitted.
+ */
+fun displayNameRefusal(trimmedName: String): String? =
+    if (FamilyLineCodec.isStorableText(trimmedName)) null else DISPLAY_NAME_SEPARATOR_MESSAGE
+
+/** Admission outcome for a household name arriving from the box or a typed rename. */
+sealed interface HouseholdNameAdmission {
+    /** No name (absent or blank): keep the last-good cached name. */
+    data object Absent : HouseholdNameAdmission
+
+    /** A storable name, trimmed as stored: may replace the cached name. */
+    data class Accepted(val name: String) : HouseholdNameAdmission
+
+    /** A present name the saved record cannot store: keep last-good and surface the refusal. */
+    data object Refused : HouseholdNameAdmission
+}
+
+/**
+ * The one ingress gate for household names entering a [Family] (box fetch,
+ * box echo, typed rename): blank reads as [HouseholdNameAdmission.Absent],
+ * a storable name as [HouseholdNameAdmission.Accepted], and a name with a
+ * separator character as [HouseholdNameAdmission.Refused] — never silently
+ * renamed or truncated. Alphabet owned by [FamilyLineCodec.isStorableText].
+ */
+fun householdNameAdmission(raw: String?): HouseholdNameAdmission {
+    val name = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return HouseholdNameAdmission.Absent
+    return if (FamilyLineCodec.isStorableText(name)) HouseholdNameAdmission.Accepted(name)
+    else HouseholdNameAdmission.Refused
 }
 
 /** Short pubkey for display: first/last 12 hex digits with an ellipsis (iOS `TinyWebHex.short`). */
@@ -624,6 +678,24 @@ fun familyRoleDisplayName(role: String): String = when (role) {
 
 /** Caption shown to a helper in that family's house (P4 helper display). */
 const val HELPER_HOUSE_CAPTION: String = "you help run this house"
+
+/** Shown when a family record cannot be saved; the change stays only in this session. */
+const val STORE_UNSAVEABLE_MESSAGE: String =
+    "Saved families on this phone couldn't be saved. Restart the app to try again."
+
+/**
+ * The encode refusal for [families], or null when every record can be
+ * saved. [persist] gates on this before enqueueing, so a record that
+ * cannot round-trip surfaces [STORE_UNSAVEABLE_MESSAGE] instead of
+ * crashing direct persist callers; name ingress keeps stored box state
+ * out of this path in the first place.
+ */
+fun familyEncodeRefusal(families: List<Family>): FamilyCodecException? = try {
+    families.forEach { FamilyLineCodec.encode(it) }
+    null
+} catch (e: FamilyCodecException) {
+    e
+}
 
 /** Plain-words membership kind (`membership_kind` on the box). */
 fun membershipKindDisplayName(kind: String?): String = when (kind?.trim()?.lowercase()) {
@@ -675,34 +747,103 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val knownPending = LinkedHashMap<String, win.tinyweb.wire.PendingInfo>() // pending key (pairing code or code_hash) -> info
 
     init {
+        try {
+            restoreFromStore()
+        } catch (e: FamilyStoreOpenException) {
+            enterStoreFatal(e)
+        }
+    }
+
+    /**
+     * Re-open the on-disk store after a fatal open failure (Retry on the
+     * blocking error screen). Success clears the fatal gate and restores
+     * the session exactly like init; failure stays blocked.
+     */
+    fun retryStoreOpen() {
+        try {
+            restoreFromStore()
+        } catch (e: FamilyStoreOpenException) {
+            enterStoreFatal(e)
+        }
+    }
+
+    /** Blocks the app on a store-open failure: no screen, poller, or wire proceeds on an assumed store. */
+    private fun enterStoreFatal(e: FamilyStoreOpenException) {
+        android.util.Log.e("TinyWeb", "family store could not be opened; blocking: ${e.cause?.message ?: e.message}", e)
+        // The one gate stops every foreground producer through its own
+        // owner: both pollers and the while-using location listener.
+        stopPolling()
+        stopCallPolling()
+        unregisterWhileListener()
+        _state.update {
+            it.copy(
+                storeFatalMessage = FamilyStoreOpenException.BLOCKING_MESSAGE,
+                families = emptyList(), activeFamily = 0, error = null, houseLoadBanner = null,
+            )
+        }
+    }
+
+    private fun restoreFromStore() {
         val fams = store.loadAll(); val active = store.activeIndex().coerceIn(0, maxOf(0, fams.size - 1))
         val enrolled = fams.getOrNull(active)?.identity?.enrolled == true
         val missed = fams.getOrNull(active)?.missedCalls?.toMap() ?: emptyMap()
-        _state.update { it.copy(families = fams, activeFamily = active, screen = if (enrolled) Screen.HOUSE else if (fams.isEmpty()) Screen.FIRST_RUN else Screen.PENDING, nodeUrl = fams.getOrNull(active)?.identity?.nodeBaseUrl?.ifEmpty { it.nodeUrl } ?: it.nodeUrl, pairingCode = fams.getOrNull(active)?.pairingCode, enrollmentStatus = if (enrolled) null else "pending", parentInviteId = fams.getOrNull(active)?.parentInviteId, parentInviteCreatedAt = fams.getOrNull(active)?.parentInviteCreatedAt ?: 0L, missedCalls = missed, householdName = fams.getOrNull(active)?.displayHouseholdName) }
-        if (enrolled) { syncLocationRuntime(); loadHouse(); startCallPolling(); PushRegistrar.registerCurrentToken(getApplication()) } else if (fams.getOrNull(active)?.pairingCode != null) startPolling()
+        val activeFam = fams.getOrNull(active)
+        val restoredNodeUrl = NodeUrlGate.resolvedBaseUrl(
+            activeFam?.identity?.nodeBaseUrl.orEmpty(),
+            "",
+        ).orEmpty()
+        val missingNodeUrl = enrolled && restoredNodeUrl.isEmpty()
+        _state.update { it.copy(storeFatalMessage = null, families = fams, activeFamily = active, screen = if (enrolled) Screen.HOUSE else if (fams.isEmpty()) Screen.FIRST_RUN else Screen.PENDING, nodeUrl = restoredNodeUrl, pairingCode = activeFam?.pairingCode, enrollmentStatus = if (enrolled) null else "pending", parentInviteId = activeFam?.parentInviteId, parentInviteCreatedAt = activeFam?.parentInviteCreatedAt ?: 0L, missedCalls = missed, householdName = activeFam?.displayHouseholdName, error = if (missingNodeUrl) NodeUrlGate.MISSING_MESSAGE else it.error, houseLoadBanner = if (missingNodeUrl) NodeUrlGate.MISSING_MESSAGE else it.houseLoadBanner) }
+        if (enrolled && !missingNodeUrl) { syncLocationRuntime(); loadHouse(); startCallPolling(); PushRegistrar.registerCurrentToken(getApplication()) } else if (fams.getOrNull(active)?.pairingCode != null && !missingNodeUrl) startPolling()
     }
 
     private fun family(): Family? = _state.value.families.getOrNull(_state.value.activeFamily)
     private fun identity(): Identity? = family()?.identity
-    private fun nodeUrlFor(fam: Family? = family()): String =
-        fam?.identity?.nodeBaseUrl?.ifEmpty { _state.value.nodeUrl }
-            ?: identity()?.nodeBaseUrl?.ifEmpty { _state.value.nodeUrl }
-            ?: _state.value.nodeUrl
+    private fun nodeUrlFor(fam: Family? = family()): String? {
+        val persisted = (fam ?: family())?.identity?.nodeBaseUrl.orEmpty()
+        return NodeUrlGate.resolvedBaseUrl(persisted, _state.value.nodeUrl)
+    }
 
-    private fun client(fam: Family? = family()): NodeClient =
-        NodeClient(nodeUrlFor(fam), BuildConfig.TW_DEV_KEY, fam?.tlsCertSha256)
+    private fun client(fam: Family? = family()): NodeClient {
+        // While the on-disk store is unreadable no wire call may proceed
+        // on an in-memory identity (shim-familystore-fatal-visible).
+        if (_state.value.storeFatalMessage != null) throw FamilyStoreOpenException()
+        val url = nodeUrlFor(fam) ?: throw NodeUrlMissingException()
+        return NodeClient(url, BuildConfig.TW_DEV_KEY, fam?.tlsCertSha256)
+    }
 
     private fun persist() {
+        // Never write over a store that could not be opened: saving the
+        // in-memory families would silently replace the unreadable record.
+        if (_state.value.storeFatalMessage != null) return
         val s = _state.value
         // The location service/publisher may have advanced a family's stamp
         // on disk; never clobber a newer stamp with the in-memory copy.
-        val stored = try { store.loadAll() } catch (e: Exception) { emptyList() }
+        val stored = try { store.loadAll() } catch (e: FamilyStoreOpenException) { enterStoreFatal(e); return } catch (e: FamilyCodecException) {
+            // A queued-write failure at the barrier: abort the save, never overwrite.
+            android.util.Log.w("FamilyStore", "save aborted; saved families could not be read: ${e.message}")
+            return
+        }
         val merged = s.families.map { f ->
             val st = stored.firstOrNull { it.id == f.id } ?: return@map f
             if (st.locationStamp > f.locationStamp) f.copy(locationStamp = st.locationStamp, locLastLat = st.locLastLat, locLastLon = st.locLastLon, locLastPublishedAt = st.locLastPublishedAt) else f
         }
         if (merged != s.families) _state.update { it.copy(families = merged) }
-        store.saveAll(merged, s.activeFamily)
+        familyEncodeRefusal(merged)?.let { refusal ->
+            surfaceSaveRefusal(refusal)
+            return
+        }
+        try {
+            store.enqueueSave(merged, s.activeFamily)
+        } catch (e: FamilyCodecException) {
+            surfaceSaveRefusal(e)
+        }
+    }
+
+    /** A family record could not be saved: log the field detail, show plain words, never crash the caller. */
+    private fun surfaceSaveRefusal(refusal: FamilyCodecException) {
+        android.util.Log.w("FamilyStore", "save refused; a family record field cannot be stored: ${refusal.message}")
+        _state.update { it.copy(error = STORE_UNSAVEABLE_MESSAGE) }
     }
 
     private fun updateActiveFamily(transform: (Family) -> Family) {
@@ -725,6 +866,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(busy = true, error = null) }
         viewModelScope.launch {
             try { withContext(Dispatchers.IO) { block() } }
+            catch (e: FamilyStoreOpenException) {
+                // Store-open failures block the app; they are never a
+                // per-action error over an assumed empty store.
+                enterStoreFatal(e)
+            }
             catch (e: Exception) {
                 android.util.Log.e("TinyWeb", "action failed: ${HumanError.detail(e)}", e)
                 if (onError != null) onError(e) else _state.update { it.copy(error = HumanError.forThrowable(e)) }
@@ -750,7 +896,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setupFounder(name: String) = run {
         val trimmed = name.trim(); require(trimmed.isNotEmpty()) { "Enter your name first." }
-        val nodeUrl = _state.value.nodeUrl
+        require(displayNameRefusal(trimmed) == null) { DISPLAY_NAME_SEPARATOR_MESSAGE }
+        val nodeUrl = nodeUrlFor() ?: throw NodeUrlMissingException()
         val id = Identity.generate(trimmed)
         val bootstrap = NodeClient(nodeUrl, BuildConfig.TW_DEV_KEY)
         val (fresh, count) = bootstrap.setupStatus()
@@ -775,7 +922,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         android.util.Log.i(BLE_LOG_TAG, "join flow: enroll begin requested name=${name.trim()} inviteIdPrefix=${inviteId?.take(8)} hasInviteCode=${inviteCode != null} inviteCodePrefix=${inviteCode?.take(8)}")
         require(inviteCode != null || inviteId != null) { "Scan a code first." }
         val trimmed = name.trim(); require(trimmed.isNotEmpty()) { "Enter your name first." }
-        val nodeUrl = _state.value.nodeUrl
+        require(displayNameRefusal(trimmed) == null) { DISPLAY_NAME_SEPARATOR_MESSAGE }
+        val nodeUrl = nodeUrlFor() ?: throw NodeUrlMissingException()
         val id = Identity.generate(trimmed)
         val c = NodeClient(nodeUrl, BuildConfig.TW_DEV_KEY)
         android.util.Log.i(BLE_LOG_TAG, "join flow: calling enroll begin on the family box now inviteIdPrefix=${inviteId?.take(8)} hasInviteCode=${inviteCode != null} name=$trimmed")
@@ -832,7 +980,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         pollJob = viewModelScope.launch {
             while (true) {
                 kotlinx.coroutines.delay(2000)
-                try { withContext(Dispatchers.IO) { pollEnrollmentInternal() } } catch (e: Exception) { android.util.Log.e(BLE_LOG_TAG, "join flow: pending poll tick failed, will retry on the next tick: ${e.message}", e) /* next tick retries; Check now surfaces errors */ }
+                try { withContext(Dispatchers.IO) { pollEnrollmentInternal() } } catch (e: FamilyStoreOpenException) { enterStoreFatal(e); break } catch (e: Exception) { android.util.Log.e(BLE_LOG_TAG, "join flow: pending poll tick failed, will retry on the next tick: ${e.message}", e) /* next tick retries; Check now surfaces errors */ }
                 if (_state.value.identity?.enrolled == true) break
             }
         }
@@ -899,7 +1047,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** QR the parent shows a joining person: the invite payload for the invite now on screen. */
     fun parentInvitePayload(): String? {
         val invite = _state.value.parentInviteId ?: return null
-        val node = identity()?.nodeBaseUrl?.ifEmpty { _state.value.nodeUrl } ?: _state.value.nodeUrl
+        val node = nodeUrlFor() ?: return null
         return EntryCode.inviteString(node, invite)
     }
 
@@ -1514,6 +1662,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private suspend fun loadHouseInternal() {
         val id = identity() ?: return; if (!id.enrolled) return
+        if (nodeUrlFor() == null) {
+            _state.update { it.copy(houseLoadBanner = NodeUrlGate.MISSING_MESSAGE, error = NodeUrlGate.MISSING_MESSAGE) }
+            return
+        }
         val familyIndex = _state.value.activeFamily
         // Family-switch guard (as in loadChoresInternal): a step finishing
         // after a switch must not write the old family's stale state.
@@ -1525,6 +1677,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         var users: List<NodeUser>? = null
         var groups: List<NodeGroup>? = null
         var bulletin: NodeGroup? = null
+        var householdNameRefusal: String? = null
         // Every step is a read-only GET; Bulletin only selects among the
         // groups already fetched (iOS behavior), so it is idempotent too.
         val steps = listOf(
@@ -1548,7 +1701,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 val cfg = c.householdConfig(id)
                 val full = try { c.householdConfigFull(id) } catch (e: Exception) { null }
                 // The box sends "" until a name is set; blank reads as no name.
-                val fetchedName = full?.householdName?.trim()?.takeIf { it.isNotEmpty() }
+                // A box name with a separator character is refused at ingress:
+                // the last-good cached name stays, and the refusal rides the
+                // house-load banner below instead of poisoning every save.
+                val admission = householdNameAdmission(full?.householdName)
+                val fetchedName = (admission as? HouseholdNameAdmission.Accepted)?.name
+                if (admission is HouseholdNameAdmission.Refused) {
+                    householdNameRefusal = BOX_HOUSEHOLD_NAME_SEPARATOR_MESSAGE
+                    android.util.Log.w("TinyWeb", "household name from the family box cannot be saved on this phone; keeping the last saved name")
+                }
                 if (current()) {
                     // P5: a neighborhood dataset makes this family a clan record.
                     val clanKind = ClanSpaces.kindForDatasetKind(full?.datasetKind, family()?.kind ?: FamilyKind.HOME)
@@ -1630,7 +1791,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
         if (!current()) return
         _state.update {
-            it.copy(houseLoadBanner = RefreshRetry.bannerText(failures.entries.map { e -> e.key to e.value }))
+            val banner = RefreshRetry.bannerText(failures.entries.map { e -> e.key to e.value })
+            it.copy(houseLoadBanner = listOfNotNull(banner, householdNameRefusal).joinToString(" ").takeIf { text -> text.isNotEmpty() })
         }
 
     }
@@ -2895,14 +3057,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         machine.tick(now)
                         groupPairs.values.forEach { pair -> try { pair.machine.tick(now) } catch (e: Exception) { } }
                     }
-                    try { refreshGroupCallNotesSuspending() } catch (e: Exception) { }
+                    try { refreshGroupCallNotesSuspending() } catch (e: FamilyStoreOpenException) { throw e } catch (e: Exception) { }
                     val myGroup = myGroupCallGroupHex
                     if (_state.value.inGroupCall && myGroup != null) {
                         val roster = groupRosters[myGroup.lowercase()]
                         if (roster != null && (roster.ended || !roster.isLive)) teardownGroupCallLocal()
                         else if (roster != null) reconcileGroupMesh()
                     }
-                } catch (e: Exception) { /* next tick retries; calls are best-effort while open */ }
+                } catch (e: FamilyStoreOpenException) { enterStoreFatal(e); break } catch (e: Exception) { /* next tick retries; calls are best-effort while open */ }
                 kotlinx.coroutines.delay(2000)
             }
         }
@@ -4401,6 +4563,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     c.submitMessage(id, msg); persist()
                     _state.update { it.copy(replyTo = null) }
                     loadChatInternal()
+                } catch (e: FamilyStoreOpenException) {
+                    // Store-open failures block the app; they are never a
+                    // per-message error over an assumed empty store.
+                    enterStoreFatal(e)
                 } catch (e: Exception) {
                     android.util.Log.e("TinyWeb", "group message send failed: ${HumanError.detail(e)}", e)
                     _state.update { it.copy(error = HumanError.forThrowable(e)) }
@@ -5148,7 +5314,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         remoteInviteStatus = invite,
                         remoteAddEnabled = status.remoteAddEnabled,
                         remoteInviteLink = if (invite != null && sealed != null) {
-                            RemoteInviteLinkCodec.buildLink(nodeUrlFor(), invite.inviteId, sealed)
+                            val boxUrl = nodeUrlFor() ?: throw NodeUrlMissingException()
+                            RemoteInviteLinkCodec.buildLink(boxUrl, invite.inviteId, sealed)
                         } else it.remoteInviteLink,
                     )
                 }
@@ -5205,8 +5372,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     val c = client()
                     val householdId = try { c.remoteInviteStatus(id).householdId } catch (e: Exception) { null }
                         ?.takeIf { it.isNotBlank() } ?: id.memberHex()
+                    val boxUrl = nodeUrlFor() ?: throw NodeUrlMissingException()
                     val p = RemoteInvite.prepareInvite(
-                        id, role, kind, sponsorHex, householdId, nodeUrlFor(),
+                        id, role, kind, sponsorHex, householdId, boxUrl,
                         System.currentTimeMillis() / 1000,
                     )
                     c.issueRemoteInvite(id, p.body)
@@ -5294,6 +5462,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val name = displayName.trim()
         if (name.isEmpty()) {
             _state.update { it.copy(remoteJoinError = "Enter your name.") }
+            return
+        }
+        if (displayNameRefusal(name) != null) {
+            _state.update { it.copy(remoteJoinError = DISPLAY_NAME_SEPARATOR_MESSAGE) }
             return
         }
         val trimmedWords = words.map { it.trim() }
@@ -5800,6 +5972,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             _state.update { it.copy(familyPermissionsError = "Only a household admin may rename the household.") }
             return
         }
+        if (!FamilyLineCodec.isStorableText(trimmed)) {
+            _state.update { it.copy(familyPermissionsError = ENTERED_HOUSEHOLD_NAME_SEPARATOR_MESSAGE) }
+            return
+        }
         val id = identity() ?: return
         val familyIndex = _state.value.activeFamily
         _state.update { it.copy(familyPermissionsError = null, isFamilyAdminBusy = true) }
@@ -5807,9 +5983,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 val stored = withContext(Dispatchers.IO) { client().setHouseholdConfigFull(id, null, trimmed) }
                 if (_state.value.activeFamily != familyIndex) return@launch
-                val storedName = stored.householdName?.trim()?.takeIf { it.isNotEmpty() }
-                if (storedName != null) updateActiveFamily { it.copy(householdName = storedName) }
-                _state.update { it.copy(householdName = storedName, enabledApps = stored.enabledApps, datasetKind = stored.datasetKind) }
+                when (val admission = householdNameAdmission(stored.householdName)) {
+                    is HouseholdNameAdmission.Accepted -> {
+                        updateActiveFamily { it.copy(householdName = admission.name) }
+                        _state.update { it.copy(householdName = admission.name, enabledApps = stored.enabledApps, datasetKind = stored.datasetKind) }
+                    }
+                    is HouseholdNameAdmission.Absent ->
+                        _state.update { it.copy(householdName = null, enabledApps = stored.enabledApps, datasetKind = stored.datasetKind) }
+                    is HouseholdNameAdmission.Refused -> {
+                        android.util.Log.w("TinyWeb", "household name from the family box cannot be saved on this phone; keeping the last saved name")
+                        _state.update { it.copy(familyPermissionsError = BOX_HOUSEHOLD_NAME_SEPARATOR_MESSAGE, enabledApps = stored.enabledApps, datasetKind = stored.datasetKind) }
+                    }
+                }
             } catch (e: Exception) {
                 if (_state.value.activeFamily != familyIndex) return@launch
                 _state.update { it.copy(familyPermissionsError = HumanError.forThrowable(e)) }
@@ -5958,7 +6143,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (guard != null) { _state.update { it.copy(backupRecoveryError = guard) }; return }
         if (_state.value.isRecoveringWithBackup) return
         val name = displayName.trim()
-        val nodeUrl = _state.value.nodeUrl
+        val nodeUrl = nodeUrlFor()
+        if (nodeUrl == null) {
+            _state.update { it.copy(backupRecoveryError = NodeUrlGate.MISSING_MESSAGE) }
+            return
+        }
         viewModelScope.launch {
             _state.update { it.copy(isRecoveringWithBackup = true, backupRecoveryError = null) }
             try {
@@ -6052,7 +6241,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             it.clearedForFamilySwitch(index, fams, missed, screen)
                 .copy(call = CallSnapshot(), callError = null)
         }
-        persist(); syncLocationRuntime(); if (id?.enrolled == true) loadHouse() else if (fams.getOrNull(index)?.pairingCode != null) startPolling()
+        val boxUrl = NodeUrlGate.resolvedBaseUrl(id?.nodeBaseUrl.orEmpty(), _state.value.nodeUrl)
+        persist(); syncLocationRuntime()
+        if (id?.enrolled == true && boxUrl != null) loadHouse()
+        else if (fams.getOrNull(index)?.pairingCode != null && boxUrl != null) startPolling()
     }
 
     fun addFamily() = _state.update { it.copy(screen = Screen.ADD_FAMILY, pairingCode = null) }
@@ -6063,14 +6255,20 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val (code, body) = client().setHouseholdConfig(id, apps)
             if (code in 200..299) {
                 val stored = try { win.tinyweb.wire.FamilyAdmin.parseHouseholdConfig(body) } catch (e: Exception) { null }
-                val storedName = stored?.householdName?.trim()?.takeIf { it.isNotEmpty() }
-                if (storedName != null && family()?.displayHouseholdName != storedName) {
-                    updateActiveFamily { it.copy(householdName = storedName) }
+                val admission = householdNameAdmission(stored?.householdName)
+                val acceptedName = (admission as? HouseholdNameAdmission.Accepted)?.name
+                if (acceptedName != null && family()?.displayHouseholdName != acceptedName) {
+                    updateActiveFamily { it.copy(householdName = acceptedName) }
+                }
+                if (admission is HouseholdNameAdmission.Refused) {
+                    android.util.Log.w("TinyWeb", "household name from the family box cannot be saved on this phone; keeping the last saved name")
                 }
                 _state.update {
                     it.copy(
-                        enabledApps = stored?.enabledApps ?: apps, configRefusal = null, notice = "Household sections updated.",
-                        householdName = storedName ?: it.householdName,
+                        enabledApps = stored?.enabledApps ?: apps,
+                        configRefusal = if (admission is HouseholdNameAdmission.Refused) BOX_HOUSEHOLD_NAME_SEPARATOR_MESSAGE else null,
+                        notice = "Household sections updated.",
+                        householdName = acceptedName ?: it.householdName,
                         datasetKind = stored?.datasetKind ?: it.datasetKind,
                     )
                 }

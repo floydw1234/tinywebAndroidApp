@@ -8,6 +8,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import win.tinyweb.wire.NodeClient
+import win.tinyweb.wire.NodeUrlGate
 
 /**
  * FCM token registration glue (K24). The pure gate/log rules live in
@@ -20,12 +21,16 @@ import win.tinyweb.wire.NodeClient
 object PushRegistrar {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    private fun nodeUrlFor(family: Family): String =
-        family.identity.nodeBaseUrl.ifBlank { "https://dev.tinyweb.win/api" }
+    private fun nodeUrlFor(family: Family): String? =
+        NodeUrlGate.resolvedBaseUrl(family.identity.nodeBaseUrl)
 
-    private fun enrolledFamilies(context: Context): List<Family> =
+    /** Null when the on-disk store could not be opened (fatal): refuse, never act as if there are no families. */
+    private fun enrolledFamilies(context: Context): List<Family>? =
         try {
             FamilyStore(context.applicationContext).loadAll().filter { it.identity.enrolled }
+        } catch (e: FamilyStoreOpenException) {
+            Log.e(PUSH_LOG_TAG, "push: family store could not be opened; registration refused: ${e.cause?.message ?: e.message}", e)
+            null
         } catch (e: Exception) {
             Log.w(PUSH_LOG_TAG, "push: could not load families for registration: ${e.message}")
             emptyList()
@@ -33,7 +38,7 @@ object PushRegistrar {
 
     /** Register [token] with every enrolled family; a no-op when not enrolled. */
     fun registerToken(context: Context, token: String?) {
-        val families = enrolledFamilies(context)
+        val families = enrolledFamilies(context) ?: return
         if (!PushRegistrationLogic.shouldRegister(enrolled = families.isNotEmpty(), token = token)) {
             Log.i(
                 PUSH_LOG_TAG,
@@ -44,8 +49,13 @@ object PushRegistrar {
         val tok = token!!
         scope.launch {
             for (family in families) {
+                val nodeUrl = nodeUrlFor(family)
+                if (nodeUrl == null) {
+                    Log.i(PUSH_LOG_TAG, "push: registration skipped — family box URL not set")
+                    continue
+                }
                 try {
-                    NodeClient(nodeUrlFor(family), BuildConfig.TW_DEV_KEY, family.tlsCertSha256)
+                    NodeClient(nodeUrl, BuildConfig.TW_DEV_KEY, family.tlsCertSha256)
                         .pushRegister(family.identity, tok, PushRegistrationLogic.pushEnvironment(BuildConfig.DEBUG))
                     Log.i(PUSH_LOG_TAG, "push: registered token prefix=${PushRegistrationLogic.tokenPrefix(tok)}")
                 } catch (e: Exception) {
@@ -82,8 +92,13 @@ object PushRegistrar {
         if (enrolled.isEmpty()) return
         scope.launch {
             for (family in enrolled) {
+                val nodeUrl = nodeUrlFor(family)
+                if (nodeUrl == null) {
+                    Log.i(PUSH_LOG_TAG, "push: unregister skipped — family box URL not set")
+                    continue
+                }
                 try {
-                    NodeClient(nodeUrlFor(family), BuildConfig.TW_DEV_KEY, family.tlsCertSha256)
+                    NodeClient(nodeUrl, BuildConfig.TW_DEV_KEY, family.tlsCertSha256)
                         .pushUnregister(family.identity)
                     Log.i(PUSH_LOG_TAG, "push: unregistered this device from a family box")
                 } catch (e: Exception) {

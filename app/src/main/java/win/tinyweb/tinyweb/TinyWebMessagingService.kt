@@ -70,6 +70,9 @@ class TinyWebMessagingService : FirebaseMessagingService() {
     private fun handleCallWake() {
         val families = try {
             FamilyStore(applicationContext).loadAll().filter { it.identity.enrolled }
+        } catch (e: FamilyStoreOpenException) {
+            Log.e(PUSH_LOG_TAG, "push: family store could not be opened; call-wake refused: ${e.cause?.message ?: e.message}", e)
+            return
         } catch (e: Exception) {
             Log.w(PUSH_LOG_TAG, "push: call-wake could not load this phone's families: ${e.message}")
             return
@@ -81,7 +84,11 @@ class TinyWebMessagingService : FirebaseMessagingService() {
         val now = System.currentTimeMillis() / 1000
         for (family in families) {
             val identity = family.identity
-            val nodeUrl = identity.nodeBaseUrl.ifBlank { "https://dev.tinyweb.win/api" }
+            val nodeUrl = win.tinyweb.wire.NodeUrlGate.resolvedBaseUrl(identity.nodeBaseUrl)
+            if (nodeUrl == null) {
+                Log.i(PUSH_LOG_TAG, "push: call-wake skipped — family box URL not set")
+                continue
+            }
             // Full list for this device, WITHOUT the foreground poll
             // cursor: polling may already have advanced past a waiting
             // invite, so liveness is judged from this list itself.

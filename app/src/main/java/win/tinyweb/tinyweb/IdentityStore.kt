@@ -43,9 +43,20 @@ class IdentityStore(context: Context) {
             .apply()
     }
 
+    /**
+     * Null only when no legacy identity was ever saved (both halves
+     * missing). A present-but-unreadable legacy record throws
+     * [FamilyStoreOpenException] — the same fatal class as the family
+     * store — instead of looking like "no identity yet".
+     */
     fun load(): Identity? {
-        val ivB64 = prefs.getString(KEY_IV, null) ?: return null
-        val ctB64 = prefs.getString(KEY_CT, null) ?: return null
+        val ivB64 = prefs.getString(KEY_IV, null)
+        val ctB64 = prefs.getString(KEY_CT, null)
+        if (ivB64 == null && ctB64 == null) return null
+        if (ivB64 == null || ctB64 == null) throw FamilyStoreOpenException(
+            FamilyStoreOpenException.BLOCKING_MESSAGE,
+            IllegalStateException("legacy identity is only partly saved (iv present=${ivB64 != null}, ciphertext present=${ctB64 != null})"),
+        )
         return try {
             val cipher = Cipher.getInstance(TRANSFORMATION)
             cipher.init(
@@ -54,7 +65,10 @@ class IdentityStore(context: Context) {
             )
             val plain = String(cipher.doFinal(Base64.decode(ctB64, Base64.DEFAULT)), Charsets.UTF_8)
             val parts = plain.split(SEP)
-            if (parts.size < 8) return null
+            if (parts.size < 8) throw FamilyStoreOpenException(
+                FamilyStoreOpenException.BLOCKING_MESSAGE,
+                IllegalArgumentException("legacy identity has ${parts.size} fields, expected at least 8"),
+            )
             Identity(
                 memberPubkey = Hex.decode(parts[0]),
                 memberSecret = Hex.decode(parts[1]),
@@ -65,14 +79,21 @@ class IdentityStore(context: Context) {
                 enrolled = parts[6] == "1",
                 nodeBaseUrl = parts[7],
             )
+        } catch (e: FamilyStoreOpenException) {
+            throw e
         } catch (e: Exception) {
-            null
+            throw FamilyStoreOpenException(FamilyStoreOpenException.BLOCKING_MESSAGE, e)
         }
     }
 
     fun recoverySecretHex(): String? {
-        val ivB64 = prefs.getString(KEY_IV, null) ?: return null
-        val ctB64 = prefs.getString(KEY_CT, null) ?: return null
+        val ivB64 = prefs.getString(KEY_IV, null)
+        val ctB64 = prefs.getString(KEY_CT, null)
+        if (ivB64 == null && ctB64 == null) return null
+        if (ivB64 == null || ctB64 == null) throw FamilyStoreOpenException(
+            FamilyStoreOpenException.BLOCKING_MESSAGE,
+            IllegalStateException("legacy identity is only partly saved (iv present=${ivB64 != null}, ciphertext present=${ctB64 != null})"),
+        )
         return try {
             val cipher = Cipher.getInstance(TRANSFORMATION)
             cipher.init(
@@ -81,8 +102,10 @@ class IdentityStore(context: Context) {
             )
             val plain = String(cipher.doFinal(Base64.decode(ctB64, Base64.DEFAULT)), Charsets.UTF_8)
             plain.split(SEP).getOrNull(8)?.takeIf { it.isNotEmpty() }
+        } catch (e: FamilyStoreOpenException) {
+            throw e
         } catch (e: Exception) {
-            null
+            throw FamilyStoreOpenException(FamilyStoreOpenException.BLOCKING_MESSAGE, e)
         }
     }
 

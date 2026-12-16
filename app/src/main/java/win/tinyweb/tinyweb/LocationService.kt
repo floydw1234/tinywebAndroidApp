@@ -13,6 +13,7 @@ import android.location.LocationManager
 import android.os.Build
 import android.os.IBinder
 import android.os.Looper
+import android.util.Log
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -43,7 +44,14 @@ class LocationService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val hasAlways = FamilyStore(this).loadAll().any { it.identity.enrolled && it.locationMode == LocationModes.ALWAYS }
+        val hasAlways = try {
+            FamilyStore(this).loadAll().any { it.identity.enrolled && it.locationMode == LocationModes.ALWAYS }
+        } catch (e: FamilyStoreOpenException) {
+            // Unreadable store: refuse to run (and never decide "no family
+            // wants always-sharing" from an assumed-empty list).
+            Log.e("TinyWebLocation", "family store could not be opened; location service refused: ${e.cause?.message ?: e.message}", e)
+            stopSelf(); return START_NOT_STICKY
+        }
         if (!hasAlways) { stopSelf(); return START_NOT_STICKY }
         startForegroundWithNotification()
         register()
@@ -95,7 +103,14 @@ class LocationService : Service() {
         const val MIN_DISTANCE_M = 100f
 
         fun sync(context: Context) {
-            val anyAlways = FamilyStore(context).loadAll().any { it.identity.enrolled && it.locationMode == LocationModes.ALWAYS }
+            val anyAlways = try {
+                FamilyStore(context).loadAll().any { it.identity.enrolled && it.locationMode == LocationModes.ALWAYS }
+            } catch (e: FamilyStoreOpenException) {
+                // Unreadable store: leave the service state untouched
+                // instead of starting/stopping it from an assumed list.
+                Log.e("TinyWebLocation", "family store could not be opened; location sync refused: ${e.cause?.message ?: e.message}", e)
+                return
+            }
             val intent = Intent(context, LocationService::class.java)
             if (anyAlways) {
                 if (Build.VERSION.SDK_INT >= 26) context.startForegroundService(intent) else context.startService(intent)

@@ -2,6 +2,7 @@ package win.tinyweb.tinyweb
 
 import android.content.Context
 import android.location.Geocoder
+import android.util.Log
 import win.tinyweb.wire.Approximate
 import win.tinyweb.wire.Locations
 import win.tinyweb.wire.MonotonicStamper
@@ -58,7 +59,13 @@ class LocationPublisher(context: Context) {
     /** Returns the families that published (with their new stamp/state). */
     fun onFix(latitude: Double, longitude: Double, accuracyMeters: Double, modes: Set<String>): List<Family> {
         val now = System.currentTimeMillis() / 1000
-        val families = store.loadAll()
+        val families = try {
+            store.loadAll()
+        } catch (e: FamilyStoreOpenException) {
+            // Unreadable store: publish nothing, write nothing.
+            Log.e("TinyWebLocation", "family store could not be opened; location publish refused: ${e.cause?.message ?: e.message}", e)
+            return emptyList()
+        }
         if (families.isEmpty()) return emptyList()
         val updated = mutableListOf<Family>()
         val next = families.map { fam ->
@@ -67,16 +74,23 @@ class LocationPublisher(context: Context) {
             val published = publish(fam, latitude, longitude, accuracyMeters, sharingOff = false, now) ?: return@map fam
             updated.add(published); published
         }
-        if (updated.isNotEmpty()) store.saveAll(next, store.activeIndex())
+        if (updated.isNotEmpty()) store.enqueueSave(next, store.activeIndex())
         return updated
     }
 
     /** Best-effort tombstone for one family; returns its new state on success, null otherwise. */
     fun publishTombstone(family: Family): Family? {
         val now = System.currentTimeMillis() / 1000
+        // Load first, exactly as onFix: on an unreadable store nothing is
+        // published and nothing is persisted over the unreadable record.
+        val families = try {
+            store.loadAll()
+        } catch (e: FamilyStoreOpenException) {
+            Log.e("TinyWebLocation", "family store could not be opened; tombstone publish refused: ${e.cause?.message ?: e.message}", e)
+            return null
+        }
         val updated = publish(family, 0.0, 0.0, 0.0, sharingOff = true, now) ?: return null
-        val families = store.loadAll().map { if (it.id == family.id) updated else it }
-        store.saveAll(families, store.activeIndex())
+        store.enqueueSave(families.map { if (it.id == family.id) updated else it }, store.activeIndex())
         return updated
     }
 
@@ -94,7 +108,7 @@ class LocationPublisher(context: Context) {
         }
         val env = if (sharingOff) Locations.buildTombstoneEnvelope(fam.identity, ts)
             else Locations.buildLocationEnvelope(fam.identity, sendLat, sendLon, sendAcc, ts)
-        val url = fam.identity.nodeBaseUrl
+        val url = win.tinyweb.wire.NodeUrlGate.resolvedBaseUrl(fam.identity.nodeBaseUrl) ?: return null
         return try {
             NodeClient(url, BuildConfig.TW_DEV_KEY, fam.tlsCertSha256).submitContent(fam.identity, env)
             fam.copy(locationStamp = ts, locLastLat = if (sharingOff) null else lat, locLastLon = if (sharingOff) null else lon, locLastPublishedAt = if (sharingOff) 0L else now)
