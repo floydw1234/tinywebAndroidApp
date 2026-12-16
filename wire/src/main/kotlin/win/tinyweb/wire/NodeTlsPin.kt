@@ -1,77 +1,167 @@
 package win.tinyweb.wire
 
 import java.security.MessageDigest
+import java.security.cert.CertificateException
 import java.security.cert.X509Certificate
 import javax.net.ssl.HostnameVerifier
 import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SSLContext
 import javax.net.ssl.TrustManager
+import javax.net.ssl.TrustManagerFactory
 import javax.net.ssl.X509TrustManager
 
 /** Pin mismatch or missing TLS identity from the family box. Message is plain words for the UI. */
 class TlsPinException(message: String) : Exception(message)
 
 /**
- * Trust the box by its TLS certificate SHA-256 (DER), not the system CAs.
- * When [expectedPinHex] is set, only that fingerprint is accepted — no fallback.
+ * TLS trust for the family box. A publicly trusted certificate for the
+ * connection hostname (for example the Cloudflare edge cert for a
+ * tinyweb.win name) is accepted on its own — a stored pin never
+ * overrides or rejects it. The stored pin is only a fallback anchor when
+ * system trust fails (self-signed box cert on a direct route).
  */
 object NodeTlsPin {
     private val hex64 = Regex("^[0-9a-f]{64}$")
 
+    const val MISMATCH_PLAIN_MESSAGE: String =
+        "The box at this address does not match this family's box. Try again in a moment, or check the box address with a family member."
+    const val UNPARSABLE_CERTIFICATE_MESSAGE: String =
+        "Could not reach the box to check it. Try again in a moment."
+
+    enum class PinDecision {
+        NOT_APPLICABLE,
+        ACCEPT,
+        REJECT_MISMATCH,
+        REJECT_UNPARSEABLE,
+    }
+
     fun normalizePin(hex: String?): String? =
-        hex?.trim()?.lowercase()?.takeIf { hex64.matches(it) }
+        hex?.trim()?.lowercase()?.replace(":", "")?.replace(" ", "")?.takeIf { hex64.matches(it) }
 
     fun sha256Hex(cert: X509Certificate): String =
         Hex.encode(MessageDigest.getInstance("SHA-256").digest(cert.encoded)).lowercase()
 
+    fun isBoxHost(requestHost: String, baseHost: String): Boolean {
+        val box = baseHost.trim().lowercase()
+        if (box.isEmpty()) return false
+        return requestHost.trim().lowercase() == box
+    }
+
     /**
-     * Pick the pin to store after a HTTPS response. JSON and observed cert must agree when both present.
+     * Pure trust decision (mirrors iOS `TlsPinning.evaluatePin`). System trust
+     * for the exact hostname wins outright; only when it fails does the pin decide.
      */
-    fun resolvePin(storedPin: String?, observedPin: String?, jsonPin: String?): String? {
+    fun evaluatePin(
+        requestHost: String,
+        baseHost: String,
+        expectedFingerprint: String?,
+        presentedFingerprint: String?,
+        systemTrustPassed: Boolean,
+    ): PinDecision {
+        if (!isBoxHost(requestHost, baseHost)) return PinDecision.NOT_APPLICABLE
+        if (systemTrustPassed) return PinDecision.ACCEPT
+        val expected = normalizePin(expectedFingerprint) ?: return PinDecision.NOT_APPLICABLE
+        val actual = normalizePin(presentedFingerprint) ?: return PinDecision.REJECT_UNPARSEABLE
+        return if (expected == actual) PinDecision.ACCEPT else PinDecision.REJECT_MISMATCH
+    }
+
+    /** Pin learned at setup: presented leaf wins; published hash is fallback only. */
+    fun learnedSetupPin(presented: String?, published: String?): String? =
+        normalizePin(presented) ?: normalizePin(published)
+
+    /** Reply `tls_cert_sha256` never creates or replaces a stored pin. */
+    fun pinAfterReply(existing: String?, reply: String?): String? = normalizePin(existing)
+
+    /**
+     * Pick the pin to store after a HTTPS response. When the route passed system
+     * trust, a stale stored pin must not block learning or persistence.
+     */
+    fun pinAfterTlsResponse(
+        storedPin: String?,
+        observedPin: String?,
+        jsonPin: String?,
+        systemTrustPassed: Boolean,
+    ): String? {
         val stored = normalizePin(storedPin)
         val observed = normalizePin(observedPin)
         val json = normalizePin(jsonPin)
-        if (json != null && observed != null && json != observed) {
-            throw TlsPinException(
-                "The family box certificate in its reply does not match the certificate it presented.",
-            )
+        val afterReply = pinAfterReply(stored, json)
+        if (systemTrustPassed) {
+            if (stored != null && observed != null && stored != observed) return afterReply
+            return afterReply ?: learnedSetupPin(observed, json)
         }
         if (stored != null && observed != null && stored != observed) {
-            throw TlsPinException(
-                "This is not your family box. Its security certificate does not match what we saved.",
-            )
+            throw TlsPinException(MISMATCH_PLAIN_MESSAGE)
         }
-        return json ?: observed ?: stored
+        return afterReply ?: learnedSetupPin(observed, json) ?: observed ?: stored
+    }
+
+    /** @deprecated Prefer [pinAfterTlsResponse]; kept for tests calling the old name. */
+    fun resolvePin(storedPin: String?, observedPin: String?, jsonPin: String?): String? =
+        pinAfterTlsResponse(storedPin, observedPin, jsonPin, systemTrustPassed = false)
+
+    private fun defaultTrustManager(): X509TrustManager {
+        val factory = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm())
+        factory.init(null as java.security.KeyStore?)
+        return factory.trustManagers.first { it is X509TrustManager } as X509TrustManager
     }
 
     /** Configure [conn] for HTTPS to the family box; returns a trust manager that records the peer pin. */
-    fun apply(conn: HttpsURLConnection, expectedPinHex: String?): PinningTrustManager {
-        val pinning = PinningTrustManager(normalizePin(expectedPinHex))
+    fun apply(conn: HttpsURLConnection, expectedPinHex: String?, peerHost: String): PinningTrustManager {
+        val defaultTm = defaultTrustManager()
+        val pinning = PinningTrustManager(normalizePin(expectedPinHex), peerHost, defaultTm)
         val ctx = SSLContext.getInstance("TLS")
         ctx.init(null, arrayOf<TrustManager>(pinning), null)
         conn.sslSocketFactory = ctx.socketFactory
-        // Hostnames on self-signed LAN certs are not authoritative; the pin is.
-        conn.hostnameVerifier = HostnameVerifier { _, _ -> true }
+        conn.hostnameVerifier = HostnameVerifier { host, session ->
+            if (pinning.systemTrustPassed) {
+                HttpsURLConnection.getDefaultHostnameVerifier().verify(host, session)
+            } else {
+                true
+            }
+        }
         return pinning
     }
 
-    class PinningTrustManager(private val expectedPin: String?) : X509TrustManager {
+    class PinningTrustManager(
+        private val expectedPin: String?,
+        private val peerHost: String,
+        private val defaultTm: X509TrustManager,
+    ) : X509TrustManager {
         var observedPin: String? = null
+            private set
+
+        var systemTrustPassed: Boolean = false
             private set
 
         override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
 
         override fun checkServerTrusted(chain: Array<out X509Certificate>, authType: String) {
             if (chain.isEmpty()) {
-                throw TlsPinException("The family box did not present a security certificate.")
+                throw TlsPinException(UNPARSABLE_CERTIFICATE_MESSAGE)
             }
             val pin = sha256Hex(chain[0])
             observedPin = pin
-            val expected = expectedPin
-            if (expected != null && pin != expected) {
-                throw TlsPinException(
-                    "This is not your family box. Its security certificate does not match what we saved.",
+            val systemOk = try {
+                defaultTm.checkServerTrusted(chain, authType)
+                true
+            } catch (_: CertificateException) {
+                false
+            }
+            systemTrustPassed = systemOk
+            if (expectedPin == null) return
+            when (
+                evaluatePin(
+                    requestHost = peerHost,
+                    baseHost = peerHost,
+                    expectedFingerprint = expectedPin,
+                    presentedFingerprint = pin,
+                    systemTrustPassed = systemOk,
                 )
+            ) {
+                PinDecision.ACCEPT, PinDecision.NOT_APPLICABLE -> return
+                PinDecision.REJECT_UNPARSEABLE -> throw TlsPinException(UNPARSABLE_CERTIFICATE_MESSAGE)
+                PinDecision.REJECT_MISMATCH -> throw TlsPinException(MISMATCH_PLAIN_MESSAGE)
             }
         }
 

@@ -1,7 +1,9 @@
 package win.tinyweb.wire
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class TlsPinTest {
@@ -17,38 +19,76 @@ class TlsPinTest {
         assertNull(NodeTlsPin.normalizePin(null))
     }
 
-    @Test fun resolvePinPrefersJsonThenObservedThenStored() {
+    @Test fun resolvePinPrefersJsonThenObservedThenStoredWhenPinFallback() {
         assertEquals(pinA, NodeTlsPin.resolvePin(null, pinA, pinA))
         assertEquals(pinA, NodeTlsPin.resolvePin(null, pinA, null))
         assertEquals(pinA, NodeTlsPin.resolvePin(pinA, null, null))
     }
 
-    @Test fun resolvePinRejectsJsonObservedMismatch() {
-        try {
-            NodeTlsPin.resolvePin(null, pinA, pinB)
-            error("expected TlsPinException")
-        } catch (e: TlsPinException) {
-            assertEquals(
-                "The family box certificate in its reply does not match the certificate it presented.",
-                e.message,
-            )
-        }
+    @Test fun publishedObservedMismatchDoesNotFailOnPublicRoute() {
+        assertEquals(
+            pinA,
+            NodeTlsPin.pinAfterTlsResponse(pinA, pinB, pinB, systemTrustPassed = true),
+        )
+        assertEquals(
+            pinB,
+            NodeTlsPin.pinAfterTlsResponse(null, pinB, pinA, systemTrustPassed = true),
+        )
     }
 
-    @Test fun resolvePinRejectsStoredObservedMismatch() {
+    @Test fun resolvePinRejectsStoredObservedMismatchOnDirectRoute() {
         try {
             NodeTlsPin.resolvePin(pinA, pinB, null)
             error("expected TlsPinException")
         } catch (e: TlsPinException) {
-            assertEquals(
-                "This is not your family box. Its security certificate does not match what we saved.",
-                e.message,
-            )
+            assertEquals(NodeTlsPin.MISMATCH_PLAIN_MESSAGE, e.message)
         }
     }
 
+    @Test fun hostedTrustAcceptsPublicCertDespiteConflictingStoredPin() {
+        assertEquals(
+            NodeTlsPin.PinDecision.ACCEPT,
+            NodeTlsPin.evaluatePin(
+                "home.tinyweb.win", "home.tinyweb.win", pinA, pinB, systemTrustPassed = true,
+            ),
+        )
+    }
+
+    @Test fun selfSignedPinFallbackAcceptsMatchingAndRejectsWrongPin() {
+        assertEquals(
+            NodeTlsPin.PinDecision.ACCEPT,
+            NodeTlsPin.evaluatePin(
+                "box.example.test", "box.example.test", pinA, pinA, systemTrustPassed = false,
+            ),
+        )
+        assertEquals(
+            NodeTlsPin.PinDecision.REJECT_MISMATCH,
+            NodeTlsPin.evaluatePin(
+                "box.example.test", "box.example.test", pinA, pinB, systemTrustPassed = false,
+            ),
+        )
+    }
+
+    @Test fun learnedSetupPinPrefersPresentedOverPublished() {
+        assertEquals(pinB, NodeTlsPin.learnedSetupPin(pinB, pinA))
+        assertEquals(pinA, NodeTlsPin.learnedSetupPin(null, pinA))
+        assertNull(NodeTlsPin.learnedSetupPin(null, null))
+    }
+
+    @Test fun pinAfterReplyNeverCreatesOrReplacesPin() {
+        assertNull(NodeTlsPin.pinAfterReply(null, pinA))
+        assertEquals(pinB, NodeTlsPin.pinAfterReply(pinB, pinA))
+    }
+
+    @Test fun trustWordingNeverBlamesSetupCodeOrUser() {
+        val msg = NodeTlsPin.MISMATCH_PLAIN_MESSAGE.lowercase()
+        assertFalse(msg.contains("scanned"))
+        assertFalse(msg.contains("setup code"))
+        assertTrue(NodeTlsPin.MISMATCH_PLAIN_MESSAGE.contains("does not match this family's box"))
+    }
+
     @Test fun humanErrorSurfacesPinMismatch() {
-        val msg = HumanError.forThrowable(TlsPinException("This is not your family box. Its security certificate does not match what we saved."))
-        assertEquals("This is not your family box. Its security certificate does not match what we saved.", msg)
+        val msg = HumanError.forThrowable(TlsPinException(NodeTlsPin.MISMATCH_PLAIN_MESSAGE))
+        assertEquals(NodeTlsPin.MISMATCH_PLAIN_MESSAGE, msg)
     }
 }

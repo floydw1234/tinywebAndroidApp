@@ -2024,6 +2024,7 @@ private fun FamilyMapScreen(vm: AppViewModel, s: UiState) {
 @Composable
 private fun YourFamiliesCard(vm: AppViewModel, s: UiState) {
     var familyToSwitchTo by remember { mutableStateOf<Int?>(null) }
+    var familyToForget by remember { mutableStateOf<Int?>(null) }
     val activeFamily = s.families.getOrNull(s.activeFamily)
     val pending = familyToSwitchTo?.let { s.families.getOrNull(it) }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -2070,7 +2071,36 @@ private fun YourFamiliesCard(vm: AppViewModel, s: UiState) {
                         }
                     }
                 }
+                TextButton(
+                    onClick = { familyToForget = i },
+                    modifier = Modifier.padding(start = 4.dp, bottom = 4.dp),
+                ) {
+                    Text("Forget this family", color = MaterialTheme.colorScheme.error)
+                }
             }
+        }
+    }
+    familyToForget?.let { forgetIndex ->
+        val target = s.families.getOrNull(forgetIndex)
+        if (target != null) {
+            androidx.compose.material3.AlertDialog(
+                onDismissRequest = { familyToForget = null },
+                title = { Text("Forget this family?") },
+                text = {
+                    Text(
+                        "This phone will forget its sign-in for ${target.switcherTitle}, and you will need to join again to use it here.",
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        vm.forgetFamily(forgetIndex)
+                        familyToForget = null
+                    }) {
+                        Text("Forget this family", color = MaterialTheme.colorScheme.error)
+                    }
+                },
+                dismissButton = { TextButton(onClick = { familyToForget = null }) { Text("Cancel") } },
+            )
         }
     }
     pending?.let { target ->
