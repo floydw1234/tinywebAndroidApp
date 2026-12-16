@@ -627,6 +627,10 @@ fun familyRoleDisplayName(role: String): String = when (role) {
 /** Caption shown to a helper in that family's house (P4 helper display). */
 const val HELPER_HOUSE_CAPTION: String = "you help run this house"
 
+/** Shown when the saved family record cannot be read; nothing is overwritten in that state. */
+const val STORE_UNREADABLE_MESSAGE: String =
+    "Saved families on this phone couldn't be read, so nothing was changed. Restart the app to try again."
+
 /** Plain-words membership kind (`membership_kind` on the box). */
 fun membershipKindDisplayName(kind: String?): String = when (kind?.trim()?.lowercase()) {
     "helper" -> "Helper"
@@ -677,7 +681,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val knownPending = LinkedHashMap<String, win.tinyweb.wire.PendingInfo>() // pending key (pairing code or code_hash) -> info
 
     init {
-        val fams = store.loadAll(); val active = store.activeIndex().coerceIn(0, maxOf(0, fams.size - 1))
+        var storeUnreadable = false
+        val fams = try { store.loadAll() } catch (e: FamilyCodecException) {
+            storeUnreadable = true
+            android.util.Log.w("FamilyStore", "saved families could not be read: ${e.message}")
+            emptyList()
+        }
+        val active = store.activeIndex().coerceIn(0, maxOf(0, fams.size - 1))
         val enrolled = fams.getOrNull(active)?.identity?.enrolled == true
         val missed = fams.getOrNull(active)?.missedCalls?.toMap() ?: emptyMap()
         val activeFam = fams.getOrNull(active)
@@ -686,7 +696,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             "",
         ).orEmpty()
         val missingNodeUrl = enrolled && restoredNodeUrl.isEmpty()
-        _state.update { it.copy(families = fams, activeFamily = active, screen = if (enrolled) Screen.HOUSE else if (fams.isEmpty()) Screen.FIRST_RUN else Screen.PENDING, nodeUrl = restoredNodeUrl, pairingCode = activeFam?.pairingCode, enrollmentStatus = if (enrolled) null else "pending", parentInviteId = activeFam?.parentInviteId, parentInviteCreatedAt = activeFam?.parentInviteCreatedAt ?: 0L, missedCalls = missed, householdName = activeFam?.displayHouseholdName, error = if (missingNodeUrl) NodeUrlGate.MISSING_MESSAGE else it.error, houseLoadBanner = if (missingNodeUrl) NodeUrlGate.MISSING_MESSAGE else it.houseLoadBanner) }
+        _state.update { it.copy(families = fams, activeFamily = active, screen = if (enrolled) Screen.HOUSE else if (fams.isEmpty()) Screen.FIRST_RUN else Screen.PENDING, nodeUrl = restoredNodeUrl, pairingCode = activeFam?.pairingCode, enrollmentStatus = if (enrolled) null else "pending", parentInviteId = activeFam?.parentInviteId, parentInviteCreatedAt = activeFam?.parentInviteCreatedAt ?: 0L, missedCalls = missed, householdName = activeFam?.displayHouseholdName, error = if (storeUnreadable) STORE_UNREADABLE_MESSAGE else if (missingNodeUrl) NodeUrlGate.MISSING_MESSAGE else it.error, houseLoadBanner = if (storeUnreadable) STORE_UNREADABLE_MESSAGE else if (missingNodeUrl) NodeUrlGate.MISSING_MESSAGE else it.houseLoadBanner) }
         if (enrolled && !missingNodeUrl) { syncLocationRuntime(); loadHouse(); startCallPolling(); PushRegistrar.registerCurrentToken(getApplication()) } else if (fams.getOrNull(active)?.pairingCode != null && !missingNodeUrl) startPolling()
     }
 
@@ -706,13 +716,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val s = _state.value
         // The location service/publisher may have advanced a family's stamp
         // on disk; never clobber a newer stamp with the in-memory copy.
-        val stored = try { store.loadAll() } catch (e: Exception) { emptyList() }
+        val stored = try { store.loadAll() } catch (e: Exception) {
+            // Never overwrite a store we could not read with the in-memory copy.
+            android.util.Log.w("FamilyStore", "save aborted; saved families could not be read: ${e.message}")
+            return
+        }
         val merged = s.families.map { f ->
             val st = stored.firstOrNull { it.id == f.id } ?: return@map f
             if (st.locationStamp > f.locationStamp) f.copy(locationStamp = st.locationStamp, locLastLat = st.locLastLat, locLastLon = st.locLastLon, locLastPublishedAt = st.locLastPublishedAt) else f
         }
         if (merged != s.families) _state.update { it.copy(families = merged) }
-        store.saveAll(merged, s.activeFamily)
+        store.enqueueSave(merged, s.activeFamily)
     }
 
     private fun updateActiveFamily(transform: (Family) -> Family) {
