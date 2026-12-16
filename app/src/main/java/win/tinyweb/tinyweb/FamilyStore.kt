@@ -166,7 +166,10 @@ class FamilyWriteQueue {
  * format in both directions: [encode] never emits a line [decode] would
  * reject, and [decode] returns null for the whole line — never a partial
  * family — when a present field is malformed. Only absent trailing fields
- * (legacy lines predating them) load with defaults. The dismissed
+ * (legacy lines predating them) load with defaults. Decode also rejects
+ * separator characters in present free-text fields (after splitting, only
+ * `\r` can survive to that check), so a loaded family can always be
+ * re-encoded. The dismissed
  * announcement id owns index 25, kind index 26 and the cached household
  * name index 27: lines without them load with the defaults, and saves
  * always write all three.
@@ -220,11 +223,12 @@ object FamilyLineCodec {
         val identity = Identity(
             keyBytes("memberPubkey", p[0]), keyBytes("memberSecret", p[1]),
             keyBytes("devicePubkey", p[2]), keyBytes("deviceSecret", p[3]),
-            p[4], p[5], boolField("enrolled", p[6]), p[7],
+            textField("displayName", p[4]), textField("deviceLabel", p[5]),
+            boolField("enrolled", p[6]), textField("nodeBaseUrl", p[7]),
         )
         return Family(
-            identity, optField(p, 8), lastEntered(p.getOrNull(9) ?: ""), ownTexts(p.getOrNull(10)),
-            optField(p, 11), optField(p, 12),
+            identity, optField(p, 8, "recoverySecretHex"), lastEntered(p.getOrNull(9) ?: ""), ownTexts(p.getOrNull(10)),
+            optField(p, 11, "pairingCode"), optField(p, 12, "pairingCertHex"),
             locationMode = modeField(p.getOrNull(13)),
             locationPrecise = optBoolField("locationPrecise", p.getOrNull(14), true),
             locationStamp = stampField("locationStamp", p.getOrNull(15)),
@@ -232,25 +236,40 @@ object FamilyLineCodec {
             locLastLon = coordField("locLastLon", p.getOrNull(17)),
             locLastPublishedAt = stampField("locLastPublishedAt", p.getOrNull(18)),
             watchStamp = stampField("watchStamp", p.getOrNull(19)),
-            parentInviteId = optField(p, 20),
+            parentInviteId = optField(p, 20, "parentInviteId"),
             parentInviteCreatedAt = stampField("parentInviteCreatedAt", p.getOrNull(21)),
             missedCalls = p.getOrNull(22)?.let { MissedCallNotesCodec.decode(it) } ?: mutableMapOf(),
-            tlsCertSha256 = optField(p, 23),
+            tlsCertSha256 = optField(p, 23, "tlsCertSha256"),
             hasJoinedLobbyOnce = optBoolField("hasJoinedLobbyOnce", p.getOrNull(24), false),
-            dismissedAnnouncementId = p.getOrNull(25)?.takeIf { it.isNotEmpty() },
+            dismissedAnnouncementId = optField(p, 25, "dismissedAnnouncementId"),
             kind = kindField(p.getOrNull(26)),
-            householdName = optField(p, 27),
+            householdName = optField(p, 27, "householdName"),
         )
     }
 
     private fun malformed(field: String, detail: String): Nothing =
         throw FamilyCodecException("malformed family record field '$field': $detail")
 
+    /**
+     * The single owner of the free-text separator alphabet: `|` joins
+     * fields and newline joins lines. [text] and [textField] enforce it in
+     * both directions, and name ingress (see `householdNameAdmission` in
+     * AppViewModel) defers to it, so a name admitted at ingress can always
+     * be encoded and a decoded name can always be re-encoded.
+     */
+    fun isStorableText(value: String): Boolean =
+        value.none { it == '|' || it == '\n' || it == '\r' }
+
     private fun text(field: String, value: String): String {
-        if (value.any { it == '|' || it == '\n' || it == '\r' }) {
+        if (!isStorableText(value)) {
             malformed(field, "contains a separator character")
         }
         return value
+    }
+
+    private fun textField(field: String, raw: String): String {
+        if (!isStorableText(raw)) malformed(field, "contains a separator character")
+        return raw
     }
 
     private fun optText(field: String, value: String?): String =
@@ -284,8 +303,8 @@ object FamilyLineCodec {
         return key
     }
 
-    private fun optField(p: List<String>, index: Int): String? =
-        p.getOrNull(index)?.takeIf { it.isNotEmpty() }
+    private fun optField(p: List<String>, index: Int, field: String): String? =
+        p.getOrNull(index)?.takeIf { it.isNotEmpty() }?.let { textField(field, it) }
 
     private fun keyBytes(field: String, raw: String): ByteArray {
         if (raw.isEmpty()) malformed(field, "key material is empty")
@@ -337,6 +356,7 @@ object FamilyLineCodec {
         for (entry in raw.split(",")) {
             val parts = entry.split("=", limit = 2)
             if (parts.size != 2 || parts[0].isEmpty()) malformed("lastEntered", "malformed entry")
+            mapKey("lastEntered", parts[0])
             val value = parts[1].toLongOrNull() ?: malformed("lastEntered", "entry value is not a valid long")
             if (value < 0) malformed("lastEntered", "entry value is negative")
             if (out.put(parts[0], value) != null) malformed("lastEntered", "duplicate entry key")
@@ -350,6 +370,7 @@ object FamilyLineCodec {
         for (entry in raw.split(",")) {
             val parts = entry.split("=", limit = 2)
             if (parts.size != 2 || parts[0].isEmpty()) malformed("ownTexts", "malformed entry")
+            mapKey("ownTexts", parts[0])
             val decoded = try {
                 String(java.util.Base64.getDecoder().decode(parts[1]), Charsets.UTF_8)
             } catch (e: IllegalArgumentException) {

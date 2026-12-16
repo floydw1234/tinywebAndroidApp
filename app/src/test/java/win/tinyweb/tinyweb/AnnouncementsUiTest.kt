@@ -168,7 +168,7 @@ class AnnouncementsUiTest {
     // Dismissed id lives on the Family record, appended at the end of its format.
     val store = source("FamilyStore.kt")
     assertTrue(store.contains("dismissedAnnouncementId"))
-    assertTrue(store.contains("p.getOrNull(25)"))
+    assertTrue(store.contains("optField(p, 25"))
   }
 
   @Test
