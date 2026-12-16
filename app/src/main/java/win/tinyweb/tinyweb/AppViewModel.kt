@@ -87,7 +87,6 @@ import win.tinyweb.wire.CallSnapshot
 import win.tinyweb.wire.CallStateMachine
 import win.tinyweb.wire.CallStatsTracker
 import win.tinyweb.wire.Calls
-import win.tinyweb.wire.TurnCredentialsCache
 import win.tinyweb.wire.TurnCredentialsFetch
 import win.tinyweb.wire.TurnIceServer
 import win.tinyweb.wire.GroupCallJoinCheck
@@ -1843,9 +1842,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     // ---- Photo wall (types 184 + 165 + 176) ----
 
     private fun photoSeenPrefs() =
-        getApplication<Application>().getSharedPreferences("photos_seen", android.content.Context.MODE_PRIVATE)
+        getApplication<Application>().getSharedPreferences(FamilyStateManifest.PHOTO_SEEN_PREFS, android.content.Context.MODE_PRIVATE)
 
-    private fun photoSeenKey(familyId: String): String = "photos.seen.v1.$familyId"
+    private fun photoSeenKey(familyId: String): String = FamilyStateManifest.photoSeenKey(familyId)
 
     private fun photoSeenMarker(): String? {
         val fam = family() ?: return null
@@ -2638,7 +2637,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private var callPollJob: kotlinx.coroutines.Job? = null
     private var callSince: Long = 0L
     private var pendingCandidates: MutableList<String> = mutableListOf()
-    private val turnCredentialsCache = TurnCredentialsCache()
+    private val turnCaches = FamilyStateManifest.TurnCaches()
     private var callStatsTracker: CallStatsTracker? = null
     private var callStatsJob: kotlinx.coroutines.Job? = null
     private var callStatsPosted: Boolean = false
@@ -2744,7 +2743,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val id = identity() ?: return emptyList()
         val now = System.currentTimeMillis() / 1000
         return when (val result = withContext(Dispatchers.IO) {
-            TurnCredentialsFetch.resolve(turnCredentialsCache, now) { client().turnCredentials(id) }
+            TurnCredentialsFetch.resolve(turnCaches.cacheFor(id.memberHex()), now) { client().turnCredentials(id) }
         }) {
             is TurnCredentialsFetch.Result.Relay -> {
                 val servers = result.credentials.allIceServers()
@@ -3405,6 +3404,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
         myGroupCallGroupHex = null
         groupPairEndedPeers.clear()
+        groupCallRelayServers = emptyList()
         _state.update { it.copy(inGroupCall = false, groupCallGroupIdHex = "", groupCallTiles = emptyList(), callMuted = false, callCameraOn = true, groupCallMinimized = false) }
         publishGroupCallUi()
     }
@@ -4093,12 +4093,19 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     // ---- Crazy Eights salts and automatic reveals ----
 
     private fun eightsPrefs() =
-        getApplication<Application>().getSharedPreferences("eights", android.content.Context.MODE_PRIVATE)
+        getApplication<Application>().getSharedPreferences(FamilyStateManifest.EIGHTS_PREFS, android.content.Context.MODE_PRIVATE)
 
-    /** The salt lives only on this phone, under the game
-     *  id, until it is revealed. */
+    /** The salt lives only on this phone, under the owning family
+     *  and game id (manifest key), until it is revealed. A
+     *  pre-manifest global key is adopted into the owner-keyed name
+     *  on this read and deleted. */
     fun crazySalt(gameIdHex: String): ByteArray? {
-        val hex = eightsPrefs().getString("salt.$gameIdHex", null) ?: return null
+        val familyId = family()?.id ?: return null
+        val hex = FamilyStateManifest.namespacedOrAdoptLegacy(
+            eightsPrefs(),
+            FamilyStateManifest.crazySaltKey(familyId, gameIdHex),
+            FamilyStateManifest.legacyCrazySaltKey(gameIdHex),
+        ) ?: return null
         return Hex.decode(hex)
     }
 
@@ -4108,7 +4115,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun commitCrazyEights(game: win.tinyweb.wire.FoldedGame) = run {
         val id = identity() ?: return@run
         val salt = ByteArray(32) { kotlin.random.Random.nextInt(0, 256).toByte() }
-        eightsPrefs().edit().putString("salt.${game.gameIdHex}", Hex.encode(salt)).apply()
+        eightsPrefs().edit().putString(FamilyStateManifest.crazySaltKey(id.memberHex(), game.gameIdHex), Hex.encode(salt)).apply()
         val hash = win.tinyweb.wire.CrazyEights.saltCommitment(
             Hex.decode(game.gameIdHex), id.memberPubkey, salt,
         )
@@ -4221,14 +4228,24 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     // ---- Battleship local fleets and automatic answers ----
 
     private fun battleshipPrefs() =
-        getApplication<Application>().getSharedPreferences("battleship", android.content.Context.MODE_PRIVATE)
+        getApplication<Application>().getSharedPreferences(FamilyStateManifest.BATTLESHIP_PREFS, android.content.Context.MODE_PRIVATE)
 
-    /** The fleet and salt live only on this phone, under the
-     *  game id, until the end-of-game reveal. */
+    /** The fleet and salt live only on this phone, under the owning
+     *  family and game id (manifest keys), until the end-of-game
+     *  reveal. Pre-manifest global keys are adopted on this read. */
     fun battleshipLocalFleet(gameIdHex: String): Pair<ByteArray, List<win.tinyweb.wire.Battleship.Ship>>? {
+        val familyId = family()?.id ?: return null
         val prefs = battleshipPrefs()
-        val saltHex = prefs.getString("salt.$gameIdHex", null) ?: return null
-        val fleetHex = prefs.getString("fleet.$gameIdHex", null) ?: return null
+        val saltHex = FamilyStateManifest.namespacedOrAdoptLegacy(
+            prefs,
+            FamilyStateManifest.battleshipSaltKey(familyId, gameIdHex),
+            FamilyStateManifest.legacyBattleshipSaltKey(gameIdHex),
+        ) ?: return null
+        val fleetHex = FamilyStateManifest.namespacedOrAdoptLegacy(
+            prefs,
+            FamilyStateManifest.battleshipFleetKey(familyId, gameIdHex),
+            FamilyStateManifest.legacyBattleshipFleetKey(gameIdHex),
+        ) ?: return null
         val fleet = win.tinyweb.wire.Battleship.decodeFleet(Hex.decode(fleetHex)) ?: return null
         return Hex.decode(saltHex) to fleet
     }
@@ -4238,9 +4255,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         salt: ByteArray,
         fleet: List<win.tinyweb.wire.Battleship.Ship>,
     ) {
+        val familyId = family()?.id ?: return
         battleshipPrefs().edit()
-            .putString("salt.$gameIdHex", Hex.encode(salt))
-            .putString("fleet.$gameIdHex", Hex.encode(win.tinyweb.wire.Battleship.fleetBytes(fleet)))
+            .putString(FamilyStateManifest.battleshipSaltKey(familyId, gameIdHex), Hex.encode(salt))
+            .putString(FamilyStateManifest.battleshipFleetKey(familyId, gameIdHex), Hex.encode(win.tinyweb.wire.Battleship.fleetBytes(fleet)))
             .apply()
     }
 
@@ -4606,7 +4624,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     // ---- Chat media (direct threads only; bench order: prepare ->
     // encrypt -> announce (165) -> PUT -> message with media_ref) ----
 
-    /** Decrypted chat-media bytes in memory only, keyed by blob id hex. */
+    /** Decrypted chat-media bytes in memory only, keyed by owning
+     *  family id + blob id hex (FamilyStateManifest.chatMediaCacheKey). */
     private val chatMediaCache = mutableMapOf<String, ByteArray>()
 
     fun chatMediaResolution(blobIdHex: String): ChatMediaResolutionUi =
@@ -4765,14 +4784,21 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Fetches + decrypts one message's blob into one of the four bench states. Cached successes are not refetched. */
     fun resolveChatMedia(blobIdHex: String) {
         val blobId = blobIdHex.lowercase()
-        if (chatMediaCache.containsKey(blobId)) {
+        val id = identity() ?: return
+        val familyId = id.memberHex()
+        val cacheKey = FamilyStateManifest.chatMediaCacheKey(familyId, blobId)
+        if (chatMediaCache.containsKey(cacheKey)) {
             _state.update {
                 it.copy(chatMediaByBlob = it.chatMediaByBlob + (blobId to ChatMediaResolutionUi(ChatMediaState.READY, it.chatMediaByBlob[blobId]?.kind)))
             }
             return
         }
-        val id = identity() ?: return
         viewModelScope.launch {
+            // A switch/forget mid-fetch must not repaint the old
+            // family's media into the new family's chat (manifest
+            // cleared the projection); the keyed byte cache keeps the
+            // result under its owning family either way.
+            val stillActiveFamily = { family()?.id?.equals(familyId, ignoreCase = true) == true }
             try {
                 // (announcement, plaintext, pending404): a 404 fetch is the pending state, never thrown.
                 val (announcement, plaintext, pending404) = withContext(Dispatchers.IO) {
@@ -4793,7 +4819,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 val kind = announcement?.kind
                 if (pending404) {
-                    _state.update {
+                    if (stillActiveFamily()) _state.update {
                         it.copy(chatMediaByBlob = it.chatMediaByBlob + (blobId to ChatMediaResolutionUi(
                             ChatMedia.resolveMediaState(announcement, 404, false), kind,
                         )))
@@ -4801,20 +4827,21 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     return@launch
                 }
                 if (announcement != null && announcement.deleted) {
-                    _state.update {
+                    if (stillActiveFamily()) _state.update {
                         it.copy(chatMediaByBlob = it.chatMediaByBlob + (blobId to ChatMediaResolutionUi(ChatMediaState.REMOVED, announcement.kind)))
                     }
                     return@launch
                 }
                 if (plaintext == null) throw ChatMediaError.DecryptFailed()
-                chatMediaCache[blobId] = plaintext
+                chatMediaCache[cacheKey] = plaintext
                 if (kind == "video") {
                     val file = withContext(Dispatchers.IO) {
                         val ext = if ((announcement?.filename ?: "").lowercase().endsWith(".webm")) "webm" else "mp4"
-                        val f = java.io.File(getApplication<Application>().cacheDir, "chatmedia-$blobId.$ext")
+                        val f = java.io.File(getApplication<Application>().cacheDir, FamilyStateManifest.chatMediaFileName(familyId, blobId, ext))
                         if (!f.exists()) f.writeBytes(plaintext)
                         f
                     }
+                    if (!stillActiveFamily()) return@launch
                     _state.update {
                         it.copy(
                             chatMediaByBlob = it.chatMediaByBlob + (blobId to ChatMediaResolutionUi(ChatMediaState.READY, kind)),
@@ -4824,14 +4851,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 } else {
                     val bmp = android.graphics.BitmapFactory.decodeByteArray(plaintext, 0, plaintext.size)
                     if (bmp != null) {
-                        _state.update {
+                        if (stillActiveFamily()) _state.update {
                             it.copy(
                                 chatMediaByBlob = it.chatMediaByBlob + (blobId to ChatMediaResolutionUi(ChatMediaState.READY, kind)),
                                 chatMediaImages = it.chatMediaImages + (blobId to bmp),
                             )
                         }
                     } else {
-                        _state.update {
+                        if (stillActiveFamily()) _state.update {
                             it.copy(chatMediaByBlob = it.chatMediaByBlob + (blobId to ChatMediaResolutionUi(ChatMediaState.READY, kind)))
                         }
                     }
@@ -4839,7 +4866,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             } catch (e: Exception) {
                 android.util.Log.w("TinyWebChatMedia", "chat media resolve failed blob=${blobId.take(8)}: ${HumanError.detail(e)}")
                 val message = (e as? ChatMediaError)?.plainMessage ?: e.message
-                _state.update {
+                if (stillActiveFamily()) _state.update {
                     it.copy(chatMediaByBlob = it.chatMediaByBlob + (blobId to ChatMediaResolutionUi(
                         ChatMedia.resolveMediaState(null, 200, true), null, message,
                     )))
@@ -6215,6 +6242,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (index !in fams.indices) return
         val removed = fams.removeAt(index)
         PushRegistrar.unregister(getApplication(), listOf(removed))
+        // Manifest: erase exactly the removed family's durable and
+        // cached state, whichever family is active afterwards.
+        FamilyStateManifest.eraseFamilyDurableState(getApplication(), removed.id)
+        FamilyStateManifest.eraseChatMediaForFamily(chatMediaCache, removed.id)
+        FamilyStateManifest.deleteChatMediaFiles(
+            getApplication<Application>().cacheDir, removed.id,
+        )
+        turnCaches.eraseFamily(removed.id)
         val wasActive = index == _state.value.activeFamily
         val newActive = when {
             fams.isEmpty() -> 0
@@ -6227,21 +6262,33 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             groupSessions = null; configRefusalShown = false
             stopJoinerPresence(); stopPolling(); stopTvPolling(); cancelTvAutoOff(); stopCallPolling()
             callMachine?.endCall(); callMachine = null; callSince = 0L; closeCallEngine()
+            if (lobbySession.isJoined) {
+                viewModelScope.launch { try { lobbySession.leave() } catch (e: Exception) { } }
+            }
+            FamilyStateManifest.deleteActiveTempFiles(getApplication())
         }
         val next = fams.getOrNull(newActive)?.identity
         val missed = fams.getOrNull(newActive)?.missedCalls?.toMap() ?: emptyMap()
-        _state.update {
-            it.copy(
-                families = fams,
-                activeFamily = newActive,
-                missedCalls = missed,
-                screen = when {
-                    fams.isEmpty() -> Screen.FIRST_RUN
-                    next?.enrolled == true -> Screen.HOUSE
-                    else -> Screen.PENDING
-                },
-                pairingCode = fams.getOrNull(newActive)?.pairingCode,
-            )
+        val screen = when {
+            fams.isEmpty() -> Screen.FIRST_RUN
+            next?.enrolled == true -> Screen.HOUSE
+            else -> Screen.PENDING
+        }
+        _state.update { state ->
+            if (wasActive) {
+                // Active family changed: clear exactly the manifest.
+                FamilyStateManifest.cleared(state, newActive, fams, missed, screen)
+            } else {
+                // Active family unchanged: list/index bookkeeping only
+                // (same screen/missed/pairing recompute as before).
+                state.copy(
+                    families = fams,
+                    activeFamily = newActive,
+                    missedCalls = missed,
+                    screen = screen,
+                    pairingCode = fams.getOrNull(newActive)?.pairingCode,
+                )
+            }
         }
         if (wasActive && next?.enrolled == true) {
             groupSessions = GroupSessions(next)
@@ -6260,11 +6307,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val fams = _state.value.families; val id = fams.getOrNull(index)?.identity
         stopJoinerPresence(); stopPolling(); stopTvPolling(); cancelTvAutoOff(); stopCallPolling()
         callMachine?.endCall(); callMachine = null; callSince = 0L; closeCallEngine()
+        if (lobbySession.isJoined) {
+            viewModelScope.launch { try { lobbySession.leave() } catch (e: Exception) { } }
+        }
+        FamilyStateManifest.deleteActiveTempFiles(getApplication())
         val missed = fams.getOrNull(index)?.missedCalls?.toMap() ?: emptyMap()
         val screen = if (id?.enrolled == true) Screen.HOUSE else Screen.PENDING
         _state.update {
             it.clearedForFamilySwitch(index, fams, missed, screen)
-                .copy(call = CallSnapshot(), callError = null)
         }
         val boxUrl = NodeUrlGate.resolvedBaseUrl(id?.nodeBaseUrl.orEmpty(), _state.value.nodeUrl)
         persist(); syncLocationRuntime()
@@ -6305,5 +6355,5 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun resetAll() { PushRegistrar.unregister(getApplication(), _state.value.families); ActiveCallRegistry.clear(); stopPolling(); stopCallPolling(); teardownGroupCallLocal(); groupRosters.clear(); groupCallNotesSeen.clear(); groupPairIds.clear(); cancelTvAutoOff(); callMachine = null; closeCallEngine(); stopJoinerPresence(); stopParentPresence(); unregisterWhileListener(); try { LocationService.sync(getApplication()) } catch (e: Exception) { }; knownPending.clear(); sightings = emptyList(); store.clear(); try { getApplication<Application>().stopService(android.content.Intent(getApplication(), LocationService::class.java)) } catch (e: Exception) { }; groupSessions = null; _state.update { UiState(nodeUrl = it.nodeUrl) } }
+    fun resetAll() { PushRegistrar.unregister(getApplication(), _state.value.families); ActiveCallRegistry.clear(); stopPolling(); stopCallPolling(); teardownGroupCallLocal(); groupRosters.clear(); groupCallNotesSeen.clear(); groupPairIds.clear(); cancelTvAutoOff(); callMachine = null; closeCallEngine(); stopJoinerPresence(); stopParentPresence(); unregisterWhileListener(); try { LocationService.sync(getApplication()) } catch (e: Exception) { }; knownPending.clear(); sightings = emptyList(); FamilyStateManifest.clearAllDurableState(getApplication()); FamilyStateManifest.clearAllTempFiles(getApplication()); turnCaches.clearAll(); chatMediaCache.clear(); if (lobbySession.isJoined) { viewModelScope.launch { try { lobbySession.leave() } catch (e: Exception) { } } }; store.clear(); try { getApplication<Application>().stopService(android.content.Intent(getApplication(), LocationService::class.java)) } catch (e: Exception) { }; groupSessions = null; _state.update { UiState(nodeUrl = it.nodeUrl) } }
 }

@@ -52,14 +52,22 @@ class LobbySession(
     private var myDeviceHex: String = ""
     private var currentOccupants: List<NodeLobbyOccupant> = emptyList()
     private var iceServers: List<TurnIceServer> = emptyList()
+    // Identity/client captured at join: leave always goes to the box
+    // actually joined, even if the active family switched first
+    // (FamilyStateManifest active-change clear).
+    private var joinedIdentity: Identity? = null
+    private var joinedClient: NodeClient? = null
 
     suspend fun join() {
         if (isJoined) return
         val identity = identityProvider() ?: throw IllegalStateException("Not ready to join the lobby.")
+        val client = clientProvider()
         myDeviceHex = identity.deviceHex().lowercase()
         iceServers = iceServersProvider()
         val envelope = LobbyRecords.buildPresenceEnvelope(identity, Lobby.ACTION_JOIN)
-        withContext(Dispatchers.IO) { clientProvider().submitContent(identity, envelope) }
+        withContext(Dispatchers.IO) { client.submitContent(identity, envelope) }
+        joinedIdentity = identity
+        joinedClient = client
         isJoined = true
         isMuted = false
         startHeartbeatLoop()
@@ -70,11 +78,14 @@ class LobbySession(
         if (!isJoined) return
         isJoined = false
         heartbeatJob?.cancel(); heartbeatJob = null
-        val identity = identityProvider()
-        if (identity != null) {
+        val identity = joinedIdentity
+        val client = joinedClient
+        joinedIdentity = null
+        joinedClient = null
+        if (identity != null && client != null) {
             try {
                 val envelope = LobbyRecords.buildPresenceEnvelope(identity, Lobby.ACTION_LEAVE)
-                withContext(Dispatchers.IO) { clientProvider().submitContent(identity, envelope) }
+                withContext(Dispatchers.IO) { client.submitContent(identity, envelope) }
             } catch (e: Exception) {
                 Log.e(CALL_LOG_TAG, "lobby: leave record failed: ${e.message}", e)
                 onError("Could not tell the lobby you left — check your connection.")
@@ -85,6 +96,7 @@ class LobbySession(
         tearDownPeers()
         processedSignalKeys.clear()
         currentOccupants = emptyList()
+        iceServers = emptyList()
         Log.i(CALL_LOG_TAG, "lobby: left game-room lobby")
     }
 

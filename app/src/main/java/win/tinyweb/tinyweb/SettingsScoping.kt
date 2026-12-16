@@ -127,89 +127,15 @@ object FrontDoorScoping {
         isFamilyFounder && !isClanFamily
 }
 
-/** UiState fields cleared on family switch so Settings / Front Door never paint the previous family. */
+/**
+ * UiState cleared on family switch so Settings / Front Door never paint
+ * the previous family. The one owner is [FamilyStateManifest] — this
+ * entry point kept for existing callers/tests; forget routes through
+ * the same manifest owner.
+ */
 fun UiState.clearedForFamilySwitch(
     index: Int,
     families: List<Family>,
     missedCalls: Map<String, MissedCallNote>,
     screen: Screen,
-): UiState {
-    val activeFam = families.getOrNull(index)
-    val resolvedNode = win.tinyweb.wire.NodeUrlGate.resolvedBaseUrl(
-        activeFam?.identity?.nodeBaseUrl.orEmpty(),
-        "",
-    )
-    val missingNode = activeFam?.identity?.enrolled == true && resolvedNode == null
-    return copy(
-    activeFamily = index,
-    screen = screen,
-    nodeUrl = resolvedNode.orEmpty(),
-    error = if (missingNode) win.tinyweb.wire.NodeUrlGate.MISSING_MESSAGE else null,
-    members = emptyList(),
-    groups = emptyList(),
-    conversations = emptyList(),
-    bulletin = null,
-    chatLines = emptyList(),
-    replyTo = null,
-    locations = emptyList(),
-    placeNames = emptyMap(),
-    locationMessage = null,
-    rsvpsByEvent = emptyMap(),
-    rsvpErrorsByEvent = emptyMap(),
-    rsvpPostingEventIds = emptySet(),
-    chores = emptyList(),
-    choresError = null,
-    choreNotice = null,
-    chorePostingIds = emptySet(),
-    familyRoles = emptyList(),
-    houseLoadBanner = if (missingNode) win.tinyweb.wire.NodeUrlGate.MISSING_MESSAGE else null,
-    wallPosts = emptyList(),
-    wallPhotos = emptyList(),
-    unseenPhotoCount = 0,
-    photoWallError = null,
-    wallPhotoPostError = null,
-    isPostingWallPhoto = false,
-    feedComments = emptyMap(),
-    feedCommentErrors = emptyMap(),
-    photoImages = emptyMap(),
-    wallPhotoFailedIds = emptySet(),
-    photoDetailBlobId = "",
-    announcements = emptyList(),
-    announcementsError = null,
-    intercomNotice = null,
-    pairingCode = families.getOrNull(index)?.pairingCode,
-    parentInviteId = families.getOrNull(index)?.parentInviteId,
-    parentInviteCreatedAt = families.getOrNull(index)?.parentInviteCreatedAt ?: 0L,
-    expectedJoinerName = null,
-    nearbyJoiners = emptyList(),
-    syncStatus = null,
-    syncStatusError = null,
-    familyVisibility = emptyList(),
-    familyVisibilityMonitoringEnabled = null,
-    familyVisibilityError = null,
-    familyVisibilityNotice = null,
-    familyPermissionsError = null,
-    familyMonitoring = null,
-    isChangingFamilyMonitoring = false,
-    isFamilyAdminBusy = false,
-    householdDevices = emptyList(),
-    householdFounderHex = null,
-    backupKeyStatus = null,
-    backupKeyError = null,
-    isBackupKeyBusy = false,
-    pendingBackupFileData = null,
-    backupRecoveryError = null,
-    isRecoveringWithBackup = false,
-    remoteAddEnabled = null,
-    remoteInviteStatus = null,
-    remoteInviteWords = null,
-    remoteInviteLink = null,
-    remoteInviteError = null,
-    isRemoteInviteBusy = false,
-    // Joiner-side remote-link state stays global across switches (device-level).
-    householdName = families.getOrNull(index)?.displayHouseholdName,
-    enabledApps = null,
-    datasetKind = null,
-    missedCalls = missedCalls,
-    )
-}
+): UiState = FamilyStateManifest.cleared(this, index, families, missedCalls, screen)
