@@ -224,7 +224,8 @@ class BackupKeysUiTest {
     // Nothing persisted before box acceptance: persist() comes after backupApprove.
     assertTrue(recover.indexOf("backupApprove") < recover.indexOf("persist()"))
     // Family switch clears backup state.
-    val scoping = source("SettingsScoping.kt")
+    // Switch clearing is owned by FamilyStateManifest (was SettingsScoping).
+    val scoping = source("FamilyStateManifest.kt")
     assertTrue(scoping.contains("backupKeyStatus = null"))
     assertTrue(scoping.contains("backupKeyError = null"))
     assertTrue(scoping.contains("pendingBackupFileData = null"))
