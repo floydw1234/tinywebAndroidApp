@@ -13,6 +13,7 @@ import android.location.LocationManager
 import android.os.Build
 import android.os.IBinder
 import android.os.Looper
+import android.util.Log
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -48,7 +49,7 @@ class LocationService : Service() {
         } catch (e: FamilyStoreOpenException) {
             // Unreadable store: refuse to run (and never decide "no family
             // wants always-sharing" from an assumed-empty list).
-            android.util.Log.e("TinyWebLocation", "family store could not be opened; location service refused: ${e.cause?.message ?: e.message}", e)
+            Log.e("TinyWebLocation", "family store could not be opened; location service refused: ${e.cause?.message ?: e.message}", e)
             stopSelf(); return START_NOT_STICKY
         }
         if (!hasAlways) { stopSelf(); return START_NOT_STICKY }
@@ -107,7 +108,7 @@ class LocationService : Service() {
             } catch (e: FamilyStoreOpenException) {
                 // Unreadable store: leave the service state untouched
                 // instead of starting/stopping it from an assumed list.
-                android.util.Log.e("TinyWebLocation", "family store could not be opened; location sync refused: ${e.cause?.message ?: e.message}", e)
+                Log.e("TinyWebLocation", "family store could not be opened; location sync refused: ${e.cause?.message ?: e.message}", e)
                 return
             }
             val intent = Intent(context, LocationService::class.java)

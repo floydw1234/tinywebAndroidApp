@@ -74,7 +74,7 @@ class LocationPublisher(context: Context) {
             val published = publish(fam, latitude, longitude, accuracyMeters, sharingOff = false, now) ?: return@map fam
             updated.add(published); published
         }
-        if (updated.isNotEmpty()) store.saveAll(next, store.activeIndex())
+        if (updated.isNotEmpty()) store.enqueueSave(next, store.activeIndex())
         return updated
     }
 
@@ -90,7 +90,7 @@ class LocationPublisher(context: Context) {
             return null
         }
         val updated = publish(family, 0.0, 0.0, 0.0, sharingOff = true, now) ?: return null
-        store.saveAll(families.map { if (it.id == family.id) updated else it }, store.activeIndex())
+        store.enqueueSave(families.map { if (it.id == family.id) updated else it }, store.activeIndex())
         return updated
     }
 
