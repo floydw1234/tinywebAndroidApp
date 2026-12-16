@@ -3,6 +3,7 @@ package win.tinyweb.tinyweb
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import win.tinyweb.wire.HumanError
@@ -135,7 +136,7 @@ class FamilyNameIngressTest {
                 "persist gate must pass for box state <$raw>",
                 familyEncodeRefusal(listOf(saved)),
             )
-            val roundTripped = FamilyLineCodec.decode(FamilyLineCodec.encode(saved))!!
+            val roundTripped = FamilyLineCodec.decode(FamilyLineCodec.encode(saved))
             assertEquals("box state <$raw>", current, roundTripped.householdName)
         }
         assertEquals("New Name", current)
@@ -151,7 +152,7 @@ class FamilyNameIngressTest {
                 "persist gate must pass for name <$raw>",
                 familyEncodeRefusal(listOf(saved)),
             )
-            assertEquals(admitted, FamilyLineCodec.decode(FamilyLineCodec.encode(saved))!!.identity.displayName)
+            assertEquals(admitted, FamilyLineCodec.decode(FamilyLineCodec.encode(saved)).identity.displayName)
         }
     }
 
@@ -185,10 +186,10 @@ class FamilyNameIngressTest {
             "ownTexts key carriage return" to { f: MutableList<String> -> f[10] = "it\rem=aGk=" },
         )
         for ((name, mutate) in cases) {
-            assertNull("case '$name' must reject", FamilyLineCodec.decode(line(mutate)))
+            assertThrows("case '$name' must reject", FamilyStoreOpenException::class.java) { FamilyLineCodec.decode(line(mutate)) }
         }
         // The untouched valid line still loads, field 25 included.
-        val decoded = FamilyLineCodec.decode(line { f -> f[25] = "ann-9" })!!
+        val decoded = FamilyLineCodec.decode(line { f -> f[25] = "ann-9" })
         assertEquals("ann-9", decoded.dismissedAnnouncementId)
         assertEquals("The House", decoded.householdName)
         assertTrue(FamilyLineCodec.isStorableText("The House"))

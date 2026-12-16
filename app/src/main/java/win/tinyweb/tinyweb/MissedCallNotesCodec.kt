@@ -53,6 +53,10 @@ object MissedCallNotesCodec {
         return out
     }
 
-    private fun malformed(): FamilyCodecException =
-        FamilyCodecException("malformed missed-call entry in the saved family record")
+    /** A present-but-malformed entry fails the store open; never dropped. */
+    private fun malformed(): FamilyStoreOpenException =
+        FamilyStoreOpenException(
+            FamilyStoreOpenException.BLOCKING_MESSAGE,
+            IllegalArgumentException("malformed missed-call entry in the saved family record"),
+        )
 }

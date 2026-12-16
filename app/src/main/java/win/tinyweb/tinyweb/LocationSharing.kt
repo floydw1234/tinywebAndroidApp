@@ -61,8 +61,9 @@ class LocationPublisher(context: Context) {
         val now = System.currentTimeMillis() / 1000
         val families = try {
             store.loadAll()
-        } catch (e: FamilyCodecException) {
-            Log.w(TAG, "location publish skipped; saved families cannot be read: ${e.message}")
+        } catch (e: FamilyStoreOpenException) {
+            // Unreadable store: publish nothing, write nothing.
+            Log.e("TinyWebLocation", "family store could not be opened; location publish refused: ${e.cause?.message ?: e.message}", e)
             return emptyList()
         }
         if (families.isEmpty()) return emptyList()
@@ -80,14 +81,16 @@ class LocationPublisher(context: Context) {
     /** Best-effort tombstone for one family; returns its new state on success, null otherwise. */
     fun publishTombstone(family: Family): Family? {
         val now = System.currentTimeMillis() / 1000
-        val updated = publish(family, 0.0, 0.0, 0.0, sharingOff = true, now) ?: return null
+        // Load first, exactly as onFix: on an unreadable store nothing is
+        // published and nothing is persisted over the unreadable record.
         val families = try {
             store.loadAll()
-        } catch (e: FamilyCodecException) {
-            Log.w(TAG, "location tombstone stamp not saved; saved families cannot be read: ${e.message}")
+        } catch (e: FamilyStoreOpenException) {
+            Log.e("TinyWebLocation", "family store could not be opened; tombstone publish refused: ${e.cause?.message ?: e.message}", e)
             return null
-        }.map { if (it.id == family.id) updated else it }
-        store.enqueueSave(families, store.activeIndex())
+        }
+        val updated = publish(family, 0.0, 0.0, 0.0, sharingOff = true, now) ?: return null
+        store.enqueueSave(families.map { if (it.id == family.id) updated else it }, store.activeIndex())
         return updated
     }
 
@@ -110,9 +113,5 @@ class LocationPublisher(context: Context) {
             NodeClient(url, BuildConfig.TW_DEV_KEY, fam.tlsCertSha256).submitContent(fam.identity, env)
             fam.copy(locationStamp = ts, locLastLat = if (sharingOff) null else lat, locLastLon = if (sharingOff) null else lon, locLastPublishedAt = if (sharingOff) 0L else now)
         } catch (e: Exception) { null }
-    }
-
-    private companion object {
-        const val TAG = "LocationPublisher"
     }
 }

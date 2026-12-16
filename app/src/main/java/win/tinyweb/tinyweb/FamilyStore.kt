@@ -21,6 +21,23 @@ import win.tinyweb.wire.Identity
  * clan record. Nothing creates `hosted`/`clan` records yet — the field exists
  * so those records need no storage migration later (mirrors iOS FamilyKind).
  */
+/**
+ * The on-disk family store is present but cannot be opened or parsed.
+ * This is fatal, never an empty store: the caller must show
+ * [BLOCKING_MESSAGE] and must not write over the unreadable record or
+ * act on an assumed identity. Technical detail stays in the log (cause).
+ * Subtype of [FamilyCodecException]: codec catches see it, gate catches
+ * distinguish it.
+ */
+class FamilyStoreOpenException(message: String = BLOCKING_MESSAGE, cause: Throwable? = null) :
+    FamilyCodecException(message, cause) {
+    companion object {
+        const val BLOCKING_MESSAGE: String =
+            "TinyWeb can't open the saved families on this phone. Nothing was erased. " +
+                "Try again — if this keeps showing, erase the saved families and join again."
+    }
+}
+
 enum class FamilyKind(val wire: String) {
     HOME("home"), HOSTED("hosted"), CLAN("clan");
 
@@ -104,7 +121,7 @@ data class Family(
  * A family record that cannot be encoded, or a saved record that cannot be
  * read back. Messages name the field, never its value: values include keys.
  */
-class FamilyCodecException(message: String, cause: Throwable? = null) :
+open class FamilyCodecException(message: String, cause: Throwable? = null) :
     IllegalArgumentException(message, cause)
 
 /**
@@ -164,8 +181,8 @@ class FamilyWriteQueue {
  * index). Extracted from [FamilyStore] so the format can be unit-tested
  * without the Android Keystore. This object is the single owner of the
  * format in both directions: [encode] never emits a line [decode] would
- * reject, and [decode] returns null for the whole line — never a partial
- * family — when a present field is malformed. Only absent trailing fields
+ * reject, and [decode] throws [FamilyStoreOpenException] for the whole
+ * line — never a partial family — when a present field is malformed. Only absent trailing fields
  * (legacy lines predating them) load with defaults. Decode also rejects
  * separator characters in present free-text fields (after splitting, only
  * `\r` can survive to that check), so a loaded family can always be
@@ -209,10 +226,12 @@ object FamilyLineCodec {
         ).joinToString(SEP)
     }
 
-    fun decode(line: String): Family? = try {
+    fun decode(line: String): Family = try {
         decodeStrict(line)
-    } catch (e: IllegalArgumentException) {
-        null
+    } catch (e: FamilyStoreOpenException) {
+        throw e
+    } catch (e: FamilyCodecException) {
+        throw FamilyStoreOpenException(FamilyStoreOpenException.BLOCKING_MESSAGE, e)
     }
 
     private fun decodeStrict(line: String): Family {
@@ -391,21 +410,27 @@ class FamilyStore(context: Context) {
     private val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
     private val legacy = IdentityStore(context)
 
+    /**
+     * Opens the on-disk store. Absent store (fresh install, or after the
+     * explicit clear) loads as an empty list. A present-but-unreadable
+     * store — partial IV/ciphertext, decrypt failure, or any malformed
+     * family line — throws [FamilyStoreOpenException]; no line is dropped
+     * and no empty/partial substitute is returned.
+     */
     fun loadAll(): List<Family> {
         // Read-your-writes barrier: every previously enqueued save is visible
         // here, and a failed queued write surfaces instead of being lost.
         WRITER.flush()
         val plain = decrypt() ?: run {
-            // Migrate K1 single identity, if present.
+            // Migrate K1 single identity, if present. A present-but-corrupt
+            // legacy identity throws from IdentityStore.load() instead of
+            // masquerading as "no identity yet".
             val id = legacy.load() ?: return emptyList()
             val f = listOf(Family(id, legacy.recoverySecretHex()))
             enqueueSave(f, 0); return f
         }
         if (plain.isBlank()) return emptyList()
-        return plain.split("\n").filter { it.isNotBlank() }.mapIndexed { index, line ->
-            FamilyLineCodec.decode(line)
-                ?: throw FamilyCodecException("saved family record at position ${index + 1} is malformed and cannot be read")
-        }
+        return plain.split("\n").filter { it.isNotBlank() }.map { FamilyLineCodec.decode(it) }
     }
 
     fun activeIndex(): Int = prefs.getInt(KEY_ACTIVE, 0)
@@ -436,19 +461,21 @@ class FamilyStore(context: Context) {
             .putInt(KEY_ACTIVE, active).apply()
     }
 
+    /** Null only when the store is absent (both halves missing). */
     private fun decrypt(): String? {
         val iv = prefs.getString(KEY_IV, null)
         val ct = prefs.getString(KEY_CT, null)
         if (iv == null && ct == null) return null
-        if (iv == null || ct == null) {
-            throw FamilyCodecException("saved family store is incomplete and cannot be read")
-        }
+        if (iv == null || ct == null) throw FamilyStoreOpenException(
+            FamilyStoreOpenException.BLOCKING_MESSAGE,
+            IllegalStateException("family store is only partly saved (iv present=${iv != null}, ciphertext present=${ct != null})"),
+        )
         return try {
             val c = Cipher.getInstance(TRANSFORMATION)
             c.init(Cipher.DECRYPT_MODE, getOrCreateKey(), GCMParameterSpec(128, Base64.decode(iv, Base64.DEFAULT)))
             String(c.doFinal(Base64.decode(ct, Base64.DEFAULT)), Charsets.UTF_8)
         } catch (e: Exception) {
-            throw FamilyCodecException("saved family store cannot be read", e)
+            throw FamilyStoreOpenException(FamilyStoreOpenException.BLOCKING_MESSAGE, e)
         }
     }
 

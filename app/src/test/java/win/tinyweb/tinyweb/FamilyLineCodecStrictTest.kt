@@ -8,9 +8,10 @@ import org.junit.Test
 import win.tinyweb.wire.Identity
 
 /**
- * Codec hardening: a present-but-malformed field rejects the whole line (decode null,
- * never a dropped entry or a defaulted value); encode refuses values that cannot
- * round-trip. Absent trailing fields (legacy lines) still load with defaults.
+ * Codec hardening: a present-but-malformed field rejects the whole line (decode
+ * throws [FamilyStoreOpenException], never a dropped entry or a defaulted value);
+ * encode refuses values that cannot round-trip. Absent trailing fields (legacy
+ * lines) still load with defaults.
  */
 class FamilyLineCodecStrictTest {
 
@@ -55,7 +56,7 @@ class FamilyLineCodecStrictTest {
 
     @Test
     fun validRecordRoundTripsEveryField() {
-        val decoded = FamilyLineCodec.decode(FamilyLineCodec.encode(fullFamily()))!!
+        val decoded = FamilyLineCodec.decode(FamilyLineCodec.encode(fullFamily()))
         assertEquals("User", decoded.identity.displayName)
         assertEquals("android", decoded.identity.deviceLabel)
         assertEquals(true, decoded.identity.enrolled)
@@ -122,7 +123,7 @@ class FamilyLineCodecStrictTest {
             "uppercase kind" to { f: MutableList<String> -> f[26] = "HOSTED" },
         )
         for ((name, mutate) in cases) {
-            assertNull("case '$name' must reject", FamilyLineCodec.decode(line(mutate)))
+            assertThrows("case '$name' must reject", FamilyStoreOpenException::class.java) { FamilyLineCodec.decode(line(mutate)) }
         }
     }
 
@@ -130,7 +131,7 @@ class FamilyLineCodecStrictTest {
     fun absentTrailingFieldsStillLoadWithLegacyDefaults() {
         val full = fields()
         // Through index 9 (the pre-hardening minimum): everything after defaults.
-        val minimal = FamilyLineCodec.decode(full.subList(0, 10).joinToString("|"))!!
+        val minimal = FamilyLineCodec.decode(full.subList(0, 10).joinToString("|"))
         assertEquals(LocationModes.OFF, minimal.locationMode)
         assertEquals(true, minimal.locationPrecise)
         assertEquals(0L, minimal.locationStamp)
@@ -139,11 +140,11 @@ class FamilyLineCodecStrictTest {
         assertNull(minimal.householdName)
         assertTrue(minimal.missedCalls.isEmpty())
         // Without only the household name (index 27).
-        val noHousehold = FamilyLineCodec.decode(full.dropLast(1).joinToString("|"))!!
+        val noHousehold = FamilyLineCodec.decode(full.dropLast(1).joinToString("|"))
         assertNull(noHousehold.householdName)
         assertEquals(FamilyKind.HOSTED, noHousehold.kind)
         // Legacy blank kind slot still loads as home.
-        val blankKind = FamilyLineCodec.decode(line { f -> f[26] = "" })!!
+        val blankKind = FamilyLineCodec.decode(line { f -> f[26] = "" })
         assertEquals(FamilyKind.HOME, blankKind.kind)
     }
 

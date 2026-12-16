@@ -46,9 +46,11 @@ class LocationService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val hasAlways = try {
             FamilyStore(this).loadAll().any { it.identity.enrolled && it.locationMode == LocationModes.ALWAYS }
-        } catch (e: FamilyCodecException) {
-            Log.w(TAG, "location service not started; saved families cannot be read: ${e.message}")
-            false
+        } catch (e: FamilyStoreOpenException) {
+            // Unreadable store: refuse to run (and never decide "no family
+            // wants always-sharing" from an assumed-empty list).
+            Log.e("TinyWebLocation", "family store could not be opened; location service refused: ${e.cause?.message ?: e.message}", e)
+            stopSelf(); return START_NOT_STICKY
         }
         if (!hasAlways) { stopSelf(); return START_NOT_STICKY }
         startForegroundWithNotification()
@@ -95,7 +97,6 @@ class LocationService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     companion object {
-        private const val TAG = "LocationService"
         private const val CHANNEL = "tinyweb_location"
         private const val NOTIF_ID = 42
         const val MIN_TIME_MS = 60_000L
@@ -104,9 +105,11 @@ class LocationService : Service() {
         fun sync(context: Context) {
             val anyAlways = try {
                 FamilyStore(context).loadAll().any { it.identity.enrolled && it.locationMode == LocationModes.ALWAYS }
-            } catch (e: FamilyCodecException) {
-                Log.w(TAG, "location service sync skipped; saved families cannot be read: ${e.message}")
-                false
+            } catch (e: FamilyStoreOpenException) {
+                // Unreadable store: leave the service state untouched
+                // instead of starting/stopping it from an assumed list.
+                Log.e("TinyWebLocation", "family store could not be opened; location sync refused: ${e.cause?.message ?: e.message}", e)
+                return
             }
             val intent = Intent(context, LocationService::class.java)
             if (anyAlways) {
