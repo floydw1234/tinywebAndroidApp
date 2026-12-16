@@ -50,22 +50,23 @@ class GameRoomRedesignTest {
   }
 
   @Test
-  fun shelfHasExactlyNineTilesAndNoSetOutTextInGameRoom() {
+  fun shelfHasExactlyTenTilesAndNoSetOutTextInGameRoom() {
     val main = source("MainActivity.kt")
     val tilesStart = main.indexOf("private val gameShelfTiles")
     assertTrue(tilesStart >= 0)
     val tiles = main.substring(tilesStart, main.indexOf("private fun GameRoomLobbyBar", tilesStart))
-    assertEquals(9, Regex("GameShelfTile\\(").findAll(tiles).count())
+    assertEquals(10, Regex("GameShelfTile\\(").findAll(tiles).count())
     listOf(
       "checkers" to "Checkers", "chess" to "Chess", "connectfour" to "Connect Four",
       "dominoes" to "Dominoes", "backgammon" to "Backgammon", "battleship" to "Battleship",
       "crazyeights" to "Crazy Eights", "telephone" to "Drawing Telephone", "pictionary" to "Pictionary",
+      "yahtzee" to "Yahtzee",
     ).forEach { (kind, name) ->
       assertTrue(tiles.contains("\"$kind\", \"$name\""))
     }
     listOf(
       "2 players · 10 min", "2 players · 20 min", "2 players · 5 min", "2–4 players · 15 min",
-      "2 players · 15 min", "2–5 players · 10 min", "4+ players · 15 min",
+      "2 players · 15 min", "2–5 players · 10 min", "4+ players · 15 min", "2–6 players · 20 min",
     ).forEach { assertTrue(tiles.contains(it)) }
     assertFalse(tiles.contains("charades"))
     val room = section(main, "GameRoomScreen")
@@ -188,11 +189,12 @@ class GameRoomRedesignTest {
     val vm = source("AppViewModel.kt")
     assertTrue(vm.contains("private fun surfaceSetOutError"))
     assertTrue(vm.contains("setOutErrorMessage(error, gameName)"))
-    assertEquals(6, Regex("runSetOut\\(").findAll(vm).count())
+    assertEquals(7, Regex("runSetOut\\(").findAll(vm).count())
     assertTrue(vmFunction(vm, "setOutTelephone").contains("runSetOut(\"Drawing Telephone\")"))
     assertTrue(vmFunction(vm, "setOutTrivia").contains("runSetOut(\"Trivia night\")"))
     assertTrue(vmFunction(vm, "setOutPromptGame").contains("runSetOut(gameKindTitle(kind))"))
     assertTrue(vmFunction(vm, "setOutTournament").contains("runSetOut(\"Tournament\")"))
+    assertTrue(vmFunction(vm, "setOutYahtzee").contains("runSetOut(\"Yahtzee\")"))
     val generic = vm.substring(vm.indexOf("private fun setOut(gameKind"))
     assertTrue(generic.lineSequence().first().contains("runSetOut(gameKindTitle(gameKind))"))
     listOf("setOutTelephone", "setOutTrivia", "setOutPromptGame", "setOutTournament").forEach { name ->

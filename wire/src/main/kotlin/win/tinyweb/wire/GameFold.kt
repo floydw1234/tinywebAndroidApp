@@ -31,6 +31,8 @@ data class FoldedGame(
     val telephone: TelephoneState? = null,
     val trivia: TriviaState? = null,
     val promptGame: PromptGameState? = null,
+    /** Yahtzee only; null for other kinds. */
+    val yahtzee: YahtzeeState? = null,
     /** The setout's time; orders games across chains. */
     val createdAt: Long = 0,
     /** Tournament only: the bracket's game kind. */
@@ -91,6 +93,8 @@ object GameFold {
             } else {
                 null
             }
+        var yahtzee: YahtzeeState? =
+            if (setout.gameKind == Yahtzee.GAME_KIND) YahtzeeState(players.size) else null
         var backgammon: BackgammonState? =
             if (setout.gameKind == "backgammon") Backgammon.initialState(Hex.decode(gameIdHex)) else null
         var domino: DominoState? = null
@@ -115,7 +119,22 @@ object GameFold {
             if (rec.seq != expected) { gap = true; break }
             expected++
             lastSeq = rec.seq
-            if (finished) continue
+            if (finished) {
+                // The bench fold still notes a move after
+                // the game is finished in its reasons.
+                val y = yahtzee
+                if (rec.kind == "move" && y != null) {
+                    val actorSeat = players.indexOfFirst {
+                        it.equals(rec.actorMemberPubkey, ignoreCase = true)
+                    }
+                    yahtzee = y.applyMove(
+                        Hex.decode(rec.payload),
+                        if (actorSeat >= 0) actorSeat else null,
+                        rec.seq,
+                    ).state
+                }
+                continue
+            }
             when (rec.kind) {
                 "move" -> {
                     val c = chess
@@ -350,6 +369,22 @@ object GameFold {
                                     lastMoveActorHex = rec.actorMemberPubkey
                                 }
                             }
+                        } else if (yahtzee != null) {
+                            var y = yahtzee!!
+                            val actorSeat = players.indexOfFirst {
+                                it.equals(rec.actorMemberPubkey, ignoreCase = true)
+                            }
+                            val result = y.applyMove(
+                                Hex.decode(rec.payload),
+                                if (actorSeat >= 0) actorSeat else null,
+                                rec.seq,
+                            )
+                            y = result.state
+                            yahtzee = y
+                            if (result.counted) {
+                                lastMoveActorHex = rec.actorMemberPubkey
+                            }
+                            y.currentSeat?.let { seatToMove = it }
                         } else if (d != null && players.size == 2) {
                             val actorSeat = players.indexOfFirst { it.equals(rec.actorMemberPubkey, ignoreCase = true) }
                             val mv = Dominoes.decodeMove(Hex.decode(rec.payload))
@@ -369,12 +404,14 @@ object GameFold {
                     }
                 }
                 "resign" -> {
+                    yahtzee = yahtzee?.applyResign(rec.actorMemberPubkey)
                     finished = true
                     winnerHex = if (players.size == 2) {
                         players.firstOrNull { !it.equals(rec.actorMemberPubkey, ignoreCase = true) }
                     } else null
                 }
                 "finish" -> {
+                    yahtzee = yahtzee?.applyFinish()
                     finished = true
                     val payload = Hex.decode(rec.payload)
                     winnerHex = if (payload.size == 32) Hex.encode(payload) else null
@@ -428,6 +465,15 @@ object GameFold {
                     decided = players[0]
                 } else if (bs.hitsScored(1) >= Battleship.TOTAL_HITS) {
                     decided = players[1]
+                }
+            } else if (yahtzee != null) {
+                val y = yahtzee!!
+                if (y.status == YahtzeeStatus.FINISHED) {
+                    if (y.winnerSeats.size == 1) {
+                        decided = players[y.winnerSeats[0]]
+                    } else {
+                        decidedDraw = true
+                    }
                 }
             } else if (promptGame != null) {
                 val pg = promptGame!!
@@ -500,6 +546,7 @@ object GameFold {
             telephone = telephone,
             trivia = trivia,
             promptGame = promptGame,
+            yahtzee = yahtzee,
             createdAt = setout.createdAt,
             tournamentKind = if (setout.gameKind == "tournament") {
                 String(Hex.decode(setout.payload), Charsets.UTF_8)
