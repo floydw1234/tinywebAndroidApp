@@ -33,6 +33,7 @@ import win.tinyweb.wire.GroupSessions
 import win.tinyweb.wire.Hex
 import win.tinyweb.wire.Identity
 import win.tinyweb.wire.NodeClient
+import win.tinyweb.wire.NodeTlsPin
 import win.tinyweb.wire.NodeEventRsvp
 import win.tinyweb.wire.HumanError
 import win.tinyweb.wire.FamilyPermissions
@@ -764,7 +765,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         android.util.Log.i(BLE_LOG_TAG, "join flow: calling enroll begin on the family box now inviteIdPrefix=${inviteId?.take(8)} hasInviteCode=${inviteCode != null} name=$trimmed")
         val result = c.enrollBegin(id, inviteId = inviteId)
         android.util.Log.i(BLE_LOG_TAG, "join flow: enroll begin succeeded inviteIdPrefix=${inviteId?.take(8)} status=${result.status} expiresAt=${result.expiresAt} (pairing code kept off the log)")
-        val pin = result.tlsCertSha256 ?: c.tlsPinFromResponse(null)
+        val observedPin = c.tlsPinFromResponse(null)
+        val pin = NodeTlsPin.pinAfterReply(observedPin, result.tlsCertSha256) ?: observedPin
         val fam = Family(
             id.copy(enrolled = false, nodeBaseUrl = nodeUrl),
             null,
@@ -5781,6 +5783,54 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 _state.update { it.copy(isRecoveringWithBackup = false) }
             }
         }
+    }
+
+    /**
+     * Removes one family's record from this phone (keys and TLS pin included).
+     * Node-side enrollment is untouched. Forgetting the active family switches
+     * to the first remaining family, or returns to the gate when none remain.
+     */
+    fun forgetFamily(index: Int) {
+        val fams = _state.value.families.toMutableList()
+        if (index !in fams.indices) return
+        val removed = fams.removeAt(index)
+        PushRegistrar.unregister(getApplication(), listOf(removed))
+        val wasActive = index == _state.value.activeFamily
+        val newActive = when {
+            fams.isEmpty() -> 0
+            wasActive -> minOf(index, fams.lastIndex)
+            index < _state.value.activeFamily -> _state.value.activeFamily - 1
+            else -> _state.value.activeFamily
+        }
+        if (wasActive) {
+            teardownGroupCallLocal(); groupRosters.clear(); groupCallNotesSeen.clear(); groupPairIds.clear()
+            groupSessions = null; configRefusalShown = false
+            stopJoinerPresence(); stopPolling(); stopTvPolling(); cancelTvAutoOff(); stopCallPolling()
+            callMachine?.endCall(); callMachine = null; callSince = 0L; closeCallEngine()
+        }
+        val next = fams.getOrNull(newActive)?.identity
+        val missed = fams.getOrNull(newActive)?.missedCalls?.toMap() ?: emptyMap()
+        _state.update {
+            it.copy(
+                families = fams,
+                activeFamily = newActive,
+                missedCalls = missed,
+                screen = when {
+                    fams.isEmpty() -> Screen.FIRST_RUN
+                    next?.enrolled == true -> Screen.HOUSE
+                    else -> Screen.PENDING
+                },
+                pairingCode = fams.getOrNull(newActive)?.pairingCode,
+            )
+        }
+        if (wasActive && next?.enrolled == true) {
+            groupSessions = GroupSessions(next)
+            syncLocationRuntime()
+            loadHouse()
+        } else if (wasActive && fams.getOrNull(newActive)?.pairingCode != null) {
+            startPolling()
+        }
+        persist()
     }
 
     fun switchFamily(index: Int) {

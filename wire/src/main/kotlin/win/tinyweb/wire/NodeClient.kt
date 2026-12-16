@@ -98,6 +98,10 @@ class NodeClient(
     var lastObservedTlsCertSha256: String? = null
         private set
 
+    /** Whether the last HTTPS handshake passed system trust for the peer host. */
+    var lastSystemTrustPassed: Boolean = false
+        private set
+
     private fun applyApiKey(conn: HttpURLConnection) {
         if (apiKey.isNotBlank()) conn.setRequestProperty("x-api-key", apiKey)
     }
@@ -108,7 +112,9 @@ class NodeClient(
     fun tlsPinFromResponse(body: String?): String? {
         if (!usesHttps()) return null
         val jsonPin = body?.let { extractJsonString(it, "tls_cert_sha256") }
-        return NodeTlsPin.resolvePin(tlsCertSha256, lastObservedTlsCertSha256, jsonPin)
+        return NodeTlsPin.pinAfterTlsResponse(
+            tlsCertSha256, lastObservedTlsCertSha256, jsonPin, lastSystemTrustPassed,
+        )
     }
 
     private fun openConnection(
@@ -123,7 +129,7 @@ class NodeClient(
         conn.doInput = true
         var pinning: NodeTlsPin.PinningTrustManager? = null
         if (conn is HttpsURLConnection && usesHttps()) {
-            pinning = NodeTlsPin.apply(conn, tlsCertSha256)
+            pinning = NodeTlsPin.apply(conn, tlsCertSha256, URL(urlStr).host)
         }
         applyApiKey(conn)
         if (identity != null) {
@@ -157,7 +163,10 @@ class NodeClient(
             }
             throw e
         } finally {
-            pinning?.observedPin?.let { lastObservedTlsCertSha256 = it }
+            pinning?.let {
+                it.observedPin?.let { observed -> lastObservedTlsCertSha256 = observed }
+                lastSystemTrustPassed = it.systemTrustPassed
+            }
         }
         return code to bytes
     }
@@ -1116,7 +1125,7 @@ class NodeClient(
         conn.doOutput = true
         var pinning: NodeTlsPin.PinningTrustManager? = null
         if (conn is HttpsURLConnection && usesHttps()) {
-            pinning = NodeTlsPin.apply(conn, tlsCertSha256)
+            pinning = NodeTlsPin.apply(conn, tlsCertSha256, URL(urlStr).host)
         }
         applyApiKey(conn)
         val now = System.currentTimeMillis() / 1000
@@ -1149,7 +1158,10 @@ class NodeClient(
             }
             throw e
         } finally {
-            pinning?.observedPin?.let { lastObservedTlsCertSha256 = it }
+            pinning?.let {
+                it.observedPin?.let { observed -> lastObservedTlsCertSha256 = observed }
+                lastSystemTrustPassed = it.systemTrustPassed
+            }
         }
     }
 
@@ -1213,7 +1225,7 @@ class NodeClient(
         conn.readTimeout = 15_000
         var pinning: NodeTlsPin.PinningTrustManager? = null
         if (conn is HttpsURLConnection && usesHttps()) {
-            pinning = NodeTlsPin.apply(conn, tlsCertSha256)
+            pinning = NodeTlsPin.apply(conn, tlsCertSha256, URL(urlStr).host)
         }
         applyApiKey(conn)
         conn.setRequestProperty("Range", rangeHeader)
@@ -1232,7 +1244,10 @@ class NodeClient(
             }
             throw e
         } finally {
-            pinning?.observedPin?.let { lastObservedTlsCertSha256 = it }
+            pinning?.let {
+                it.observedPin?.let { observed -> lastObservedTlsCertSha256 = observed }
+                lastSystemTrustPassed = it.systemTrustPassed
+            }
         }
     }
 
