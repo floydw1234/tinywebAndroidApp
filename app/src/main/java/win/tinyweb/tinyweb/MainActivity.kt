@@ -44,6 +44,7 @@ import androidx.compose.material.icons.filled.Handyman
 import androidx.compose.material.icons.filled.Kitchen
 import androidx.compose.material.icons.filled.Weekend
 import androidx.compose.material.icons.filled.CallEnd
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Chat
 import androidx.compose.material.icons.filled.Clear
@@ -1994,28 +1995,85 @@ private fun FamilyMapScreen(vm: AppViewModel, s: UiState) {
 }
 
 /**
- * "Your families" — on the iPhone the same card sits
- * at the front door and in the utility room: tap a
- * family to switch to it.
+ * "Your families" — on the iPhone the same card sits at the front
+ * door and in the utility room. Rows are not tap-to-switch; only the
+ * labeled "Switch to …" button runs a switch, after confirmation.
  */
 @Composable
 private fun YourFamiliesCard(vm: AppViewModel, s: UiState) {
+    var familyToSwitchTo by remember { mutableStateOf<Int?>(null) }
+    val activeFamily = s.families.getOrNull(s.activeFamily)
+    val pending = familyToSwitchTo?.let { s.families.getOrNull(it) }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("Your families", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-        s.families.forEachIndexed { i, f ->
-            Card(onClick = { vm.switchFamily(i) }, modifier = Modifier.fillMaxWidth()) { Column(Modifier.padding(12.dp)) {
-                Text("${f.switcherTitle}${if (i == s.activeFamily) " — active" else ""}", fontWeight = FontWeight.SemiBold)
-                if (f.displayHouseholdName != null) {
-                    Text(f.identity.displayName, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        FamilySwitcherClarity.currentFamilyBanner(activeFamily?.switcherTitle)?.let { banner ->
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Icon(Icons.Filled.Home, contentDescription = null, modifier = Modifier.size(18.dp))
+                Column {
+                    Text(banner, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        FamilySwitcherClarity.bannerCaption,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
-                Text(f.identity.nodeBaseUrl, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                f.kindCaption?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                if (i == s.activeFamily && vm.iAmHelper()) {
-                    Text(HELPER_HOUSE_CAPTION, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                Text(if (f.identity.enrolled) "Enrolled" else "Pending approval", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            } }
+            }
         }
+        s.families.forEachIndexed { i, f ->
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    Modifier.padding(12.dp).fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(f.switcherTitle, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
+                        if (f.displayHouseholdName != null) {
+                            Text(f.identity.displayName, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Text(f.identity.nodeBaseUrl, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        f.kindCaption?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                        if (i == s.activeFamily && vm.iAmHelper()) {
+                            Text(HELPER_HOUSE_CAPTION, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Text(if (f.identity.enrolled) "Enrolled" else "Pending approval", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    when {
+                        i == s.activeFamily -> IconText(Icons.Filled.CheckCircle, FamilySwitcherClarity.currentFamilyLabel)
+                        FamilySwitcherClarity.isSwitchable(i, s.activeFamily)
+                            && FamilySwitcherClarity.showsSwitchControls(s.families.size) -> {
+                            OutlinedButton(onClick = { familyToSwitchTo = i }) {
+                                Text(FamilySwitcherClarity.switchButtonTitle(f.switcherTitle))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    pending?.let { target ->
+        val targetIndex = familyToSwitchTo!!
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { familyToSwitchTo = null },
+            title = { Text(FamilySwitcherClarity.confirmationTitle(target.switcherTitle)) },
+            text = {
+                Text(
+                    FamilySwitcherClarity.confirmationMessage(
+                        currentName = activeFamily?.switcherTitle,
+                        targetName = target.switcherTitle,
+                    ),
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    vm.switchFamily(targetIndex)
+                    familyToSwitchTo = null
+                }) {
+                    Text(FamilySwitcherClarity.switchButtonTitle(target.switcherTitle))
+                }
+            },
+            dismissButton = { TextButton(onClick = { familyToSwitchTo = null }) { Text("Cancel") } },
+        )
     }
 }
 
