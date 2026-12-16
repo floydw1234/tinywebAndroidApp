@@ -410,6 +410,50 @@ class FamilyStoreFatalTest {
     }
 
     @Test
+    fun lobbyPollPropagatesFatalToGateInsteadOfSwallowingIt() {
+        // The lobbyfix note: poll's signal ingest wrapped the gated
+        // clientProvider() in a generic catch, so a fatal raised inside
+        // poll never reached the refresh owner's rethrow. The ingest
+        // owner now applies the same one rule (rethrow the fatal before
+        // its generic catch); LobbySession propagates only — the fatal
+        // consequence stays with the one gate in AppViewModel.
+        val session = source("LobbySession.kt")
+
+        val poll = slice(session, "suspend fun poll(occupants: List<NodeLobbyOccupant>)", "private fun startHeartbeatLoop()")
+        assertTrue("poll must drive the signal ingest", poll.contains("ingestSignals()"))
+
+        val ingest = slice(session, "private suspend fun ingestSignals()", "private suspend fun handle(signal: NodeLobbySignal)")
+        val fatalRethrow = ingest.indexOf("catch (e: FamilyStoreOpenException) { throw e }")
+        val generic = ingest.indexOf("catch (e: Exception)")
+        assertTrue("signal ingest must rethrow the fatal specifically", fatalRethrow >= 0)
+        assertTrue("fatal rethrow must precede the generic catch", generic > fatalRethrow)
+        assertTrue(
+            "ordinary signal failures keep their log + onError handling",
+            ingest.substring(generic).contains("lobby: signals fetch failed") &&
+                ingest.substring(generic).contains("Could not fetch lobby voice signals"),
+        )
+        assertFalse("LobbySession propagates; it owns no gate", session.contains("enterStoreFatal"))
+        assertFalse("LobbySession owns no fatal state", session.contains("storeFatalMessage"))
+
+        val vm = source("AppViewModel.kt")
+        val refresh = slice(vm, "private suspend fun refreshLobbyPresenceSuspending()", "fun setLobbyAudioRoute")
+        assertTrue("refresh must drive the lobby poll while joined", refresh.contains("lobbySession.poll(occupants)"))
+        assertTrue("refresh rethrows the fatal to its callers", refresh.contains("catch (e: FamilyStoreOpenException) { throw e }"))
+
+        val game = slice(vm, "fun startGamePolling()", "fun stopGamePolling()")
+        assertTrue(
+            "game loop lobby step must route the propagated fatal to the gate and stop",
+            game.contains("try { refreshLobbyPresenceSuspending() } catch (e: FamilyStoreOpenException) { enterStoreFatal(e); break }"),
+        )
+
+        val wrapper = slice(vm, "fun refreshLobbyPresence() {", "private suspend fun refreshLobbyPresenceSuspending()")
+        assertTrue(
+            "one-shot lobby refresh must route the same fatal to the same gate",
+            wrapper.contains("catch (e: FamilyStoreOpenException) { enterStoreFatal(e) }"),
+        )
+    }
+
+    @Test
     fun backgroundReadersRefuseOnFatalInsteadOfAssumingNoFamilies() {
         assertTrue(source("PushRegistrar.kt").contains("catch (e: FamilyStoreOpenException)"))
         assertTrue(source("TinyWebMessagingService.kt").contains("catch (e: FamilyStoreOpenException)"))
