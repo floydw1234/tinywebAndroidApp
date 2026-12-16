@@ -288,6 +288,8 @@ fun TinyWebApp(vm: AppViewModel = viewModel()) {
             Screen.MONITORING_THREAD -> MonitoringThreadScreen(vm, s)
             Screen.PHOTO_WALL -> PhotoWallScreen(vm, s)
             Screen.PHOTO_DETAIL -> PhotoDetailScreen(vm, s)
+            Screen.STREET -> StreetScreen(vm, s)
+            Screen.STREET_HOUSE -> StreetHouseScreen(vm, s)
         }
     }
     if (s.call.phase != CallPhase.IDLE) CallOverlay(vm, s)
@@ -943,6 +945,18 @@ private fun HouseScreen(vm: AppViewModel, s: UiState) {
                 Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
+        if (vm.isClan()) {
+            GlassRoomCard(onClick = { vm.openStreet() }, modifier = Modifier.fillMaxWidth()) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Icon(Icons.Filled.Home, contentDescription = null, modifier = Modifier.size(28.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("Street", fontWeight = FontWeight.SemiBold)
+                        Text("Step out — every family a house")
+                    }
+                    Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
         // The bottom row of the house, like the
         // iPhone's: the front door (letting people in
         // lives there) and the utility room (settings).
@@ -963,6 +977,156 @@ private fun HouseScreen(vm: AppViewModel, s: UiState) {
         }
     }
     if (showIntercom) IntercomDialog(vm, s, onDismiss = { showIntercom = false })
+}
+
+@Composable
+private fun StreetScreen(vm: AppViewModel, s: UiState) {
+    val houses = vm.streetHouses()
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = { vm.goHouse() }) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                }
+                Text(vm.neighborhoodName() ?: "Street", style = MaterialTheme.typography.titleLarge)
+            }
+            IconButton(onClick = { vm.loadNeighborhoodMembers() }, enabled = !s.busy) {
+                Icon(Icons.Filled.Refresh, contentDescription = "Refresh")
+            }
+        }
+        s.neighborhoodMembersError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        s.streetVisitNotice?.let { Text(it, color = MaterialTheme.colorScheme.primary) }
+        if (vm.iAmClanAdmin() && s.hostPendingVisits.isNotEmpty()) {
+            Text("Knocks at your door", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            for (visit in s.hostPendingVisits) {
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        val guestHouse = houses.firstOrNull {
+                            it.householdFounderPubkey.equals(visit.visitorHouseholdFounderPubkey, ignoreCase = true)
+                        }
+                        Text(
+                            guestHouse?.householdName ?: "A family",
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text("Waiting for you to let them in.", style = MaterialTheme.typography.bodySmall)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = { vm.admitHostVisit(visit) },
+                                enabled = !s.streetVisitBusy,
+                            ) { Text("Admit") }
+                            OutlinedButton(
+                                onClick = { vm.denyHostVisit(visit) },
+                                enabled = !s.streetVisitBusy,
+                            ) { Text("Decline") }
+                        }
+                    }
+                }
+            }
+        }
+        if (houses.isEmpty()) {
+            Text(
+                "No houses on this street yet. When another family joins the neighborhood, their house will appear here.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        } else {
+            for (house in houses) {
+                if (house.isVisitable) {
+                    GlassRoomCard(onClick = { vm.openStreetHouse(house.householdFounderPubkey) }, modifier = Modifier.fillMaxWidth()) {
+                        StreetHouseCardContent(house, visitable = true)
+                    }
+                } else {
+                    GlassRoomCard(onClick = {}, modifier = Modifier.fillMaxWidth()) {
+                        StreetHouseCardContent(house, visitable = false)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StreetHouseCardContent(house: StreetHouse, visitable: Boolean) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Icon(Icons.Filled.Home, contentDescription = null, modifier = Modifier.size(28.dp))
+        Column(Modifier.weight(1f)) {
+            Text(house.householdName, fontWeight = FontWeight.SemiBold)
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (house.isFounding) {
+                    Text("Founding family", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                if (house.isYours) {
+                    Text("Your house", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+        if (visitable) {
+            Text("Knock", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+@Composable
+private fun StreetHouseScreen(vm: AppViewModel, s: UiState) {
+    val house = vm.streetHouse(s.streetFounderHex)
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        BackTitleRow(house?.householdName ?: "House") { vm.openStreet() }
+        when {
+            house == null -> Text(
+                "This family is no longer on this street. Pull to refresh on the Street.",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            !house.isVisitable -> {
+                StreetHouseHeader(house)
+                Text(
+                    "This is your house. It is not a place you visit from the Street.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            else -> {
+                StreetHouseHeader(house)
+                s.streetVisitError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                if (s.streetVisitBusy) {
+                    Text("Knocking…", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                val status = s.streetVisit?.status
+                val body = when (status) {
+                    "pending" -> "Knock sent — waiting for the host family to let you in. Say hello on the Bulletin Board when you're in — the whole street shares one board, and this house has no separate chat or photos."
+                    "active" -> "You knocked and are visiting the ${house.householdName} house. Say hello on the Bulletin Board — the whole street shares one board, and this house has no separate chat or photos."
+                    else -> "You knocked and are visiting the ${house.householdName} house. Say hello on the Bulletin Board — the whole street shares one board, and this house has no separate chat or photos."
+                }
+                Text(body, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                GlassRoomCard(onClick = { vm.openStreetBulletinBoard() }, modifier = Modifier.fillMaxWidth()) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Icon(Icons.Filled.Weekend, contentDescription = null, modifier = Modifier.size(28.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text("Bulletin Board", fontWeight = FontWeight.SemiBold)
+                            Text("The whole neighborhood's shared board", style = MaterialTheme.typography.bodySmall)
+                        }
+                        Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StreetHouseHeader(house: StreetHouse) {
+  Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Filled.Home, contentDescription = null, modifier = Modifier.size(28.dp))
+            Text(house.householdName, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        }
+        if (house.isFounding) {
+            Text("Founding family", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (house.isYours) {
+            Text("Your house", fontWeight = FontWeight.Bold)
+        }
+    }
 }
 
 /** House intercom banner: the newest announcement until dismissed. */
