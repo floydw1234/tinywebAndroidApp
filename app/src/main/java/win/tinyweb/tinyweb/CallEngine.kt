@@ -480,11 +480,33 @@ class WebRtcCallEngine(
     fun setRemoteAnswer(remoteSdp: String) {
         val pc = peer ?: return
         Log.i(CALL_LOG_TAG, "audio: remote answer received direction=${directionLabel()} hasAudio=${CallFingerprint.sdpHasAudio(remoteSdp)} audioDirection=${CallFingerprint.sdpAudioDirection(remoteSdp).ifEmpty { "unspecified" }} hasVideo=${CallFingerprint.sdpHasVideo(remoteSdp)}")
-        pc.setRemoteDescription(SimpleSdpObserver(), SessionDescription(SessionDescription.Type.ANSWER, remoteSdp))
+        // Terminal SDP failure: owned here once, surfaced through the same
+        // Listener.onMediaFailure channel as every other SDP operation in
+        // this engine. The session owner ends the call and shows the error;
+        // swallowing onSetFailure would spin forever (CONNECTING has no
+        // timeout in CallStateMachine.tick).
+        pc.setRemoteDescription(object : SimpleSdpObserver() {
+            override fun onSetFailure(error: String?) {
+                if (!closed) {
+                    Log.e(CALL_LOG_TAG, "remote answer setup failed: $error")
+                    listener.onMediaFailure("Could not apply the other phone's call setup. Try again.")
+                }
+            }
+        }, SessionDescription(SessionDescription.Type.ANSWER, remoteSdp))
     }
 
     fun addRemoteCandidate(payloadJson: String) {
-        val parsed = CallIce.parse(payloadJson) ?: return
+        // Non-terminal by design: one malformed, stale, or rejected ICE
+        // candidate never ends the call (other candidates may still
+        // connect). Terminal ICE failure arrives separately as
+        // PeerConnectionState.FAILED -> Listener.onMediaFailed. Both
+        // failure shapes are logged here, at the owner of the peer
+        // connection; callers must not invent a second failure surface
+        // for a single candidate.
+        val parsed = CallIce.parse(payloadJson) ?: run {
+            Log.w(CALL_LOG_TAG, "audio/video: ignoring malformed remote ICE candidate payload (length=${payloadJson.length})")
+            return
+        }
         try { peer?.addIceCandidate(IceCandidate(parsed.sdpMid, parsed.sdpMLineIndex, parsed.candidate)) } catch (e: Exception) { Log.e(CALL_LOG_TAG, "audio/video: adding remote ICE candidate failed: ${e.message}", e) }
     }
 

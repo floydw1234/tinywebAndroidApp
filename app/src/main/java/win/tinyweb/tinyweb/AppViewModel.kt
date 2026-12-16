@@ -2646,13 +2646,24 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
             override fun onIncomingCall(snapshot: CallSnapshot) { /* snapshot already published below */ }
             override fun onRemoteAnswer(sdp: String) {
-                try { callEngine?.setRemoteAnswer(sdp) } catch (e: Exception) { }
+                try { callEngine?.setRemoteAnswer(sdp) } catch (e: Exception) {
+                    // Terminal SDP failure (synchronous throw before the
+                    // engine's async observer): same single owner surface as
+                    // engine onMediaFailure — failOneToOneCall below.
+                    android.util.Log.e(CALL_LOG_TAG, "call: applying remote answer failed: ${e.message}", e)
+                    failOneToOneCall("Could not apply the other phone's call setup. Try again.")
+                    return
+                }
                 flushPendingCandidates()
             }
             override fun onRemoteCandidate(payloadJson: String) {
                 val engine = callEngine
                 if (engine == null) synchronized(pendingCandidates) { pendingCandidates.add(payloadJson) }
-                else try { engine.addRemoteCandidate(payloadJson) } catch (e: Exception) { }
+                // Non-terminal: a single candidate failure is logged by the
+                // engine (its owner); this guard only catches a throw
+                // escaping the engine. Terminal ICE failure ends/restarts
+                // via onMediaFailed, never from one candidate.
+                else try { engine.addRemoteCandidate(payloadJson) } catch (e: Exception) { android.util.Log.e(CALL_LOG_TAG, "call: adding remote ICE candidate failed: ${e.message}", e) }
             }
             override fun onMissedCall(peerMemberHex: String, callIdHex: String, isVideo: Boolean) {
                 markMissedCall(peerMemberHex, isVideo)
@@ -2673,10 +2684,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 val m = callMachine ?: return
                 if (m.snapshot.phase == CallPhase.IDLE) return
                 android.util.Log.i(CALL_LOG_TAG, "reconnecting: requesting ICE restart offer attempt=${m.snapshot.restartAttempts}")
+                // Non-terminal per attempt: the call machine owns bounded
+                // restart retries (MAX_RESTART_ATTEMPTS, then it ends the
+                // call as connection-lost). Failing the call here would
+                // break that owner; the failed attempt is logged instead.
                 try { callEngine?.createRestartOffer() } catch (e: Exception) { android.util.Log.e(CALL_LOG_TAG, "reconnecting: create restart offer failed: ${e.message}", e) }
             }
             override fun onRemoteRestart(sdp: String) {
                 android.util.Log.i(CALL_LOG_TAG, "reconnecting: remote restart offer received, applying and answering")
+                // Non-terminal per attempt for a synchronous throw here:
+                // async SDP failures inside the engine surface via
+                // onMediaFailure/failOneToOneCall, and the machine's
+                // reconnect grace bounds retries before ending the call.
                 try { callEngine?.setRemoteOfferAndAnswer(sdp) } catch (e: Exception) { android.util.Log.e(CALL_LOG_TAG, "reconnecting: applying restart offer failed: ${e.message}", e) }
             }
             override fun onSnapshot(snapshot: CallSnapshot) {
@@ -2793,10 +2812,24 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /**
+     * The one 1:1 terminal-failure surface: the session owner (call machine)
+     * ends the call and the UI renders [UiState.callError]. Every terminal
+     * ICE/SDP failure — engine async `onMediaFailure` or a synchronous throw
+     * applying remote SDP — routes here; no call site invents its own error
+     * state or string beyond the message the engine already chose.
+     */
+    private fun failOneToOneCall(message: String) {
+        _state.update { it.copy(callError = message) }
+        callMachine?.endCall()
+    }
+
     private fun flushPendingCandidates() {
         val engine = callEngine ?: return
         val queued = synchronized(pendingCandidates) { pendingCandidates.toList().also { pendingCandidates.clear() } }
-        queued.forEach { try { engine.addRemoteCandidate(it) } catch (e: Exception) { } }
+        // Non-terminal per candidate (see onRemoteCandidate): the engine
+        // logs candidate failures at the peer-connection owner.
+        queued.forEach { try { engine.addRemoteCandidate(it) } catch (e: Exception) { android.util.Log.e(CALL_LOG_TAG, "call: adding queued remote ICE candidate failed: ${e.message}", e) } }
     }
 
     private fun closeCallEngine() {
@@ -2804,18 +2837,25 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val engine = callEngine
         callEngine = null
         if (engine != null) {
-            try { engine.close() } catch (e: Exception) { }
+            // Teardown must never block hang-up; the engine logs each
+            // per-step close failure itself. This guard only catches a
+            // throw escaping close() wholesale.
+            try { engine.close() } catch (e: Exception) { android.util.Log.e(CALL_LOG_TAG, "call: closing call engine failed: ${e.message}", e) }
         }
         _state.update { it.copy(callMuted = false, callCameraOn = true, callSpeakerOn = false) }
     }
 
     /** Bind the overlay's renderers to the live engine (called by the call UI). */
     fun bindCallLocalRenderer(local: org.webrtc.SurfaceViewRenderer?) {
-        try { callEngine?.setLocalRenderer(local) } catch (e: Exception) { }
+        // Non-terminal: a failed attach leaves audio-only video; the UI
+        // rebinds when either side appears, and the engine logs sink
+        // removal failures at its owner.
+        try { callEngine?.setLocalRenderer(local) } catch (e: Exception) { android.util.Log.e(CALL_LOG_TAG, "call: binding local renderer failed: ${e.message}", e) }
     }
 
     fun bindCallRemoteRenderer(remote: org.webrtc.SurfaceViewRenderer?) {
-        try { callEngine?.setRemoteRenderer(remote) } catch (e: Exception) { }
+        // Non-terminal, same ownership as bindCallLocalRenderer above.
+        try { callEngine?.setRemoteRenderer(remote) } catch (e: Exception) { android.util.Log.e(CALL_LOG_TAG, "call: binding remote renderer failed: ${e.message}", e) }
     }
 
     fun callEngineEglContext(): org.webrtc.EglBase.Context? = callEngine?.eglContext
@@ -2834,8 +2874,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 callMachine?.onMediaFailed(System.currentTimeMillis() / 1000)
             }
             override fun onMediaFailure(message: String) {
-                _state.update { it.copy(callError = message) }
-                callMachine?.endCall()
+                failOneToOneCall(message)
             }
         })
         callEngine = engine
@@ -3055,9 +3094,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                             if (row.createdAt > callSince) callSince = row.createdAt
                         }
                         machine.tick(now)
-                        groupPairs.values.forEach { pair -> try { pair.machine.tick(now) } catch (e: Exception) { } }
+                        // Non-terminal: a throwing pair tick must not kill the
+                        // shared call poll; the next tick retries the machine.
+                        groupPairs.values.forEach { pair -> try { pair.machine.tick(now) } catch (e: Exception) { android.util.Log.e(CALL_LOG_TAG, "group call: pair tick failed peer=${pair.peerMemberHex}: ${e.message}", e) } }
                     }
-                    try { refreshGroupCallNotesSuspending() } catch (e: FamilyStoreOpenException) { throw e } catch (e: Exception) { }
+                    // Non-terminal: group-call notes refresh retries on the next poll tick.
+                    try { refreshGroupCallNotesSuspending() } catch (e: FamilyStoreOpenException) { throw e } catch (e: Exception) { android.util.Log.w(CALL_LOG_TAG, "group call: refreshing call notes failed, will retry on next poll: ${e.message}") }
                     val myGroup = myGroupCallGroupHex
                     if (_state.value.inGroupCall && myGroup != null) {
                         val roster = groupRosters[myGroup.lowercase()]
@@ -3294,7 +3336,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(groupCallError = null) }
         viewModelScope.launch {
             try {
-                try { refreshGroupCallNotesSuspending() } catch (e: Exception) { }
+                // Non-terminal: notes refresh retries on the call poll; joining proceeds on the roster read below.
+                try { refreshGroupCallNotesSuspending() } catch (e: Exception) { android.util.Log.w(CALL_LOG_TAG, "group call: refreshing call notes on join failed, will retry on poll: ${e.message}") }
                 val roster = rosterFor(group.groupIdHex)
                 when (roster.joinCheck(id.memberHex())) {
                     GroupCallJoinCheck.FULL -> { _state.update { it.copy(groupCallError = GroupCalls.FULL_MESSAGE) }; return@launch }
@@ -3377,8 +3420,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         groupPairs.clear()
         groupPairPeerByCallId.clear()
         for (pair in pairs) {
-            try { pair.machine.endCall() } catch (e: Exception) { }
-            try { pair.engine?.close() } catch (e: Exception) { }
+            // Teardown guards: leaving must end every pair locally even if
+            // one machine/engine throws; failures are logged per pair.
+            try { pair.machine.endCall() } catch (e: Exception) { android.util.Log.e(CALL_LOG_TAG, "group call: ending pair on leave failed peer=${pair.peerMemberHex}: ${e.message}", e) }
+            try { pair.engine?.close() } catch (e: Exception) { android.util.Log.e(CALL_LOG_TAG, "group call: closing pair engine on leave failed peer=${pair.peerMemberHex}: ${e.message}", e) }
         }
         myGroupCallGroupHex = null
         groupPairEndedPeers.clear()
@@ -3403,11 +3448,40 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         updateGroupCallTiles()
     }
 
+    /**
+     * The one group-pair terminal-failure surface: the pair machine (session
+     * owner) ends via [CallStateMachine.endCall] — its `onCallEnded` removes
+     * the pair and closes the engine — and the UI renders [UiState.groupCallError].
+     * Engine async `onMediaFailure` and synchronous remote-SDP throws both
+     * route here; no pair call site invents its own error state.
+     */
+    private fun failGroupPair(pair: GroupPair, message: String) {
+        android.util.Log.w(CALL_LOG_TAG, "group call media failure: $message")
+        _state.update { it.copy(groupCallError = message) }
+        // The pair machine stays the owner of ending: endCall on an active
+        // pair publishes IDLE and fires onCallEnded (pair removal + engine
+        // close). A throw here is logged, not swallowed — the pair tile
+        // refresh still runs so the UI never spins on a stale pair.
+        try { pair.machine.endCall() } catch (e: Exception) { android.util.Log.e(CALL_LOG_TAG, "group call: ending failed pair failed peer=${pair.peerMemberHex}: ${e.message}", e); updateGroupCallTiles() }
+        if (groupPairs[pair.peerMemberHex] === pair) {
+            // endCall on an active pair fires onCallEnded (removal above).
+            // An INCOMING pair declines without onCallEnded and a
+            // never-activated pair has nothing to end, so both still sit in
+            // the map here: remove them through the same teardown owner
+            // (disconnectGroupPair) and record the peer as ended so mesh
+            // reconcile does not spin reconnecting a dead engine.
+            groupPairEndedPeers.add(pair.peerMemberHex)
+            disconnectGroupPair(pair.peerMemberHex)
+        }
+    }
+
     private fun disconnectGroupPair(peerHex: String) {
         val pair = groupPairs.remove(peerHex.lowercase()) ?: return
         groupPairPeerByCallId.entries.removeAll { it.value == peerHex.lowercase() }
-        try { pair.machine.endCall() } catch (e: Exception) { }
-        try { pair.engine?.close() } catch (e: Exception) { }
+        // Teardown guards: ending/closing a departing pair must never block
+        // mesh reconcile; the engine logs per-step close failures itself.
+        try { pair.machine.endCall() } catch (e: Exception) { android.util.Log.e(CALL_LOG_TAG, "group call: ending departing pair failed peer=${pair.peerMemberHex}: ${e.message}", e) }
+        try { pair.engine?.close() } catch (e: Exception) { android.util.Log.e(CALL_LOG_TAG, "group call: closing departing pair engine failed peer=${pair.peerMemberHex}: ${e.message}", e) }
         updateGroupCallTiles()
     }
 
@@ -3440,14 +3514,22 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
             override fun onRemoteAnswer(sdp: String) {
                 val pair = groupPairs[plan.peerMemberHex] ?: return
-                try { pair.engine?.setRemoteAnswer(sdp) } catch (e: Exception) { }
+                try { pair.engine?.setRemoteAnswer(sdp) } catch (e: Exception) {
+                    // Terminal SDP failure (synchronous throw): same single
+                    // owner surface as engine onMediaFailure — failGroupPair.
+                    android.util.Log.e(CALL_LOG_TAG, "group call: applying remote answer failed peer=${plan.peerMemberHex}: ${e.message}", e)
+                    failGroupPair(pair, "Could not apply the other phone's call setup. Try again.")
+                    return
+                }
                 flushGroupPairCandidates(pair)
             }
             override fun onRemoteCandidate(payloadJson: String) {
                 val pair = groupPairs[plan.peerMemberHex] ?: return
                 val engine = pair.engine
                 if (engine == null) synchronized(pair.pendingCandidates) { pair.pendingCandidates.add(payloadJson) }
-                else try { engine.addRemoteCandidate(payloadJson) } catch (e: Exception) { }
+                // Non-terminal per candidate (see 1:1 onRemoteCandidate):
+                // the engine logs candidate failures at its owner.
+                else try { engine.addRemoteCandidate(payloadJson) } catch (e: Exception) { android.util.Log.e(CALL_LOG_TAG, "group call: adding remote ICE candidate failed peer=${plan.peerMemberHex}: ${e.message}", e) }
             }
             override fun onMissedCall(peerMemberHex: String, callIdHex: String, isVideo: Boolean) {
                 // No missed-call notes for group calls: the room summary is the record.
@@ -3456,16 +3538,22 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 val pair = groupPairs.remove(plan.peerMemberHex) ?: return
                 groupPairEndedPeers.add(plan.peerMemberHex)
                 groupPairPeerByCallId.entries.removeAll { it.value == plan.peerMemberHex }
-                try { pair.engine?.close() } catch (e: Exception) { }
+                // Teardown guard: the pair is already removed above; a close
+                // failure is logged and never blocks tile refresh.
+                try { pair.engine?.close() } catch (e: Exception) { android.util.Log.e(CALL_LOG_TAG, "group call: closing ended pair engine failed peer=${plan.peerMemberHex}: ${e.message}", e) }
                 updateGroupCallTiles()
             }
             override fun onRequestRestart() {
                 val pair = groupPairs[plan.peerMemberHex] ?: return
-                try { pair.engine?.createRestartOffer() } catch (e: Exception) { }
+                // Non-terminal per attempt (see 1:1 onRequestRestart): the
+                // pair machine owns bounded restart retries and ending.
+                try { pair.engine?.createRestartOffer() } catch (e: Exception) { android.util.Log.e(CALL_LOG_TAG, "group call: create restart offer failed peer=${plan.peerMemberHex}: ${e.message}", e) }
             }
             override fun onRemoteRestart(sdp: String) {
                 val pair = groupPairs[plan.peerMemberHex] ?: return
-                try { pair.engine?.setRemoteOfferAndAnswer(sdp) } catch (e: Exception) { }
+                // Non-terminal per attempt for a synchronous throw (see 1:1
+                // onRemoteRestart): async failures surface via failGroupPair.
+                try { pair.engine?.setRemoteOfferAndAnswer(sdp) } catch (e: Exception) { android.util.Log.e(CALL_LOG_TAG, "group call: applying restart offer failed peer=${plan.peerMemberHex}: ${e.message}", e) }
             }
             override fun onSnapshot(snapshot: CallSnapshot) { updateGroupCallTiles() }
         }, logger = { msg -> android.util.Log.i(CALL_LOG_TAG, msg) })
@@ -3502,7 +3590,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 // Non-initiators wait for the pair invite and auto-answer it.
             } catch (e: Exception) {
-                android.util.Log.w(CALL_LOG_TAG, "group call pair connect failed: ${e.message}")
+                // Terminal pair setup failure: surface through the one
+                // group-pair owner (failGroupPair) instead of stranding a
+                // registered pair on a dead engine that reconcile never retries.
+                android.util.Log.e(CALL_LOG_TAG, "group call: pair connect failed peer=${plan.peerMemberHex}: ${e.message}", e)
+                failGroupPair(pair, "Could not start voice with someone in the group call.")
             }
         }
     }
@@ -3527,13 +3619,19 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 applyGroupCallToggles(pair)
                 engine.setRemoteOfferAndAnswer(remoteSdp)
             } catch (e: Exception) {
-                android.util.Log.w(CALL_LOG_TAG, "group call pair answer failed: ${e.message}")
+                // Terminal pair answer failure: same single owner surface
+                // (failGroupPair) — the ringing pair ends/declines and the
+                // error renders instead of the pair spinning in INCOMING.
+                android.util.Log.e(CALL_LOG_TAG, "group call: pair answer failed peer=${pair.peerMemberHex}: ${e.message}", e)
+                failGroupPair(pair, "Could not answer voice with someone in the group call.")
             }
         }
     }
 
     private fun newGroupPairEngine(pair: GroupPair, onLocal: (sdp: String, isOffer: Boolean) -> Unit): WebRtcCallEngine {
-        try { pair.engine?.close() } catch (e: Exception) { }
+        // Teardown guard: replacing a pair engine must not fail because the
+        // old engine's close threw; the engine logs per-step failures.
+        try { pair.engine?.close() } catch (e: Exception) { android.util.Log.e(CALL_LOG_TAG, "group call: closing replaced pair engine failed peer=${pair.peerMemberHex}: ${e.message}", e) }
         val engine = WebRtcCallEngine(getApplication(), object : WebRtcCallEngine.Listener {
             override fun onLocalDescription(sdp: String, isOffer: Boolean) = onLocal(sdp, isOffer)
             override fun onLocalCandidate(payloadJson: String) { pair.machine.onLocalCandidate(payloadJson) }
@@ -3541,8 +3639,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             override fun onMediaDisconnected() { pair.machine.onMediaDisconnected(System.currentTimeMillis() / 1000) }
             override fun onMediaFailed() { pair.machine.onMediaFailed(System.currentTimeMillis() / 1000) }
             override fun onMediaFailure(message: String) {
-                android.util.Log.w(CALL_LOG_TAG, "group call media failure: $message")
-                try { pair.machine.endCall() } catch (e: Exception) { }
+                failGroupPair(pair, message)
             }
         })
         pair.engine = engine
@@ -3552,11 +3649,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private fun flushGroupPairCandidates(pair: GroupPair) {
         val engine = pair.engine ?: return
         val queued = synchronized(pair.pendingCandidates) { pair.pendingCandidates.toList().also { pair.pendingCandidates.clear() } }
-        queued.forEach { try { engine.addRemoteCandidate(it) } catch (e: Exception) { } }
+        // Non-terminal per candidate (see 1:1 onRemoteCandidate): the engine
+        // logs candidate failures at the peer-connection owner.
+        queued.forEach { try { engine.addRemoteCandidate(it) } catch (e: Exception) { android.util.Log.e(CALL_LOG_TAG, "group call: adding queued remote ICE candidate failed peer=${pair.peerMemberHex}: ${e.message}", e) } }
     }
 
     private fun applyGroupCallToggles(pair: GroupPair) {
-        try { pair.engine?.setMuted(_state.value.callMuted) } catch (e: Exception) { }
+        // Non-terminal: mute is re-applied on every toggle and engine start;
+        // the engine logs track failures at its owner.
+        try { pair.engine?.setMuted(_state.value.callMuted) } catch (e: Exception) { android.util.Log.e(CALL_LOG_TAG, "group call: applying mute to pair failed peer=${pair.peerMemberHex}: ${e.message}", e) }
     }
 
     /** Route one polled signal row to a group pair. True when it was a group-call signal. */
@@ -3650,7 +3751,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Leave the voice lobby: posts the 177 leave record and tears down the mesh. */
     fun leaveLobby() {
         viewModelScope.launch {
-            try { lobbySession.leave() } catch (e: Exception) { }
+            // Teardown guard: leaving must reset lobby UI state even if
+            // leave() throws past its own record-failure handling. The
+            // failure is logged; LobbySession surfaces record failures via
+            // lobbyError at its owner before any throw escapes.
+            try { lobbySession.leave() } catch (e: Exception) { android.util.Log.e(CALL_LOG_TAG, "lobby: leave failed: ${e.message}", e) }
             _state.update { it.copy(inLobby = false, lobbyMuted = false, lobbyAudioRoute = CallAudioPolicy.LOBBY_DEFAULT_ROUTE) }
             refreshLobbyPresence()
         }
@@ -3658,7 +3763,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setLobbyMuted(muted: Boolean) {
         _state.update { it.copy(lobbyMuted = muted) }
-        try { lobbySession.setMuted(muted) } catch (e: Exception) { }
+        // Non-terminal: LobbySession logs per-peer failures at its owner;
+        // mute re-applies on the next toggle. This guard never surfaces a
+        // second lobby error for a toggle.
+        try { lobbySession.setMuted(muted) } catch (e: Exception) { android.util.Log.e(CALL_LOG_TAG, "lobby: setting mute=$muted failed: ${e.message}", e) }
     }
 
     /** Who is in the game-room voice lobby right now; drives the occupant line and, while joined, the mesh. */
@@ -3682,27 +3790,35 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Change where lobby audio plays; applies to every live lobby engine at once. */
     fun setLobbyAudioRoute(route: CallAudioPolicy.LobbyAudioRoute) {
         _state.update { it.copy(lobbyAudioRoute = route) }
-        try { lobbySession.setAudioRoute(route) } catch (e: Exception) { }
+        // Non-terminal: route re-applies on the next change/engine start;
+        // LobbySession logs per-peer failures at its owner.
+        try { lobbySession.setAudioRoute(route) } catch (e: Exception) { android.util.Log.e(CALL_LOG_TAG, "lobby: setting audio route=$route failed: ${e.message}", e) }
     }
 
     /** Mute for the group call: flips my audio track on every pair; remote audio is never degraded. */
     fun setGroupCallMuted(muted: Boolean) {
         _state.update { it.copy(callMuted = muted) }
-        groupPairs.values.forEach { try { it.engine?.setMuted(muted) } catch (e: Exception) { } }
+        // Non-terminal per pair: engines log track failures at their owner;
+        // one pair must not block muting the rest.
+        groupPairs.values.forEach { pair -> try { pair.engine?.setMuted(muted) } catch (e: Exception) { android.util.Log.e(CALL_LOG_TAG, "group call: setting mute=$muted failed peer=${pair.peerMemberHex}: ${e.message}", e) } }
     }
 
     fun setGroupCallCameraOn(on: Boolean) {
         _state.update { it.copy(callCameraOn = on) }
-        groupPairs.values.forEach { try { it.engine?.setCameraOn(on) } catch (e: Exception) { } }
+        // Non-terminal per pair, same ownership as setGroupCallMuted above.
+        groupPairs.values.forEach { pair -> try { pair.engine?.setCameraOn(on) } catch (e: Exception) { android.util.Log.e(CALL_LOG_TAG, "group call: setting camera on=$on failed peer=${pair.peerMemberHex}: ${e.message}", e) } }
     }
 
     fun bindGroupCallRemoteRenderer(memberHex: String, renderer: org.webrtc.SurfaceViewRenderer?) {
-        try { groupPairs[memberHex.lowercase()]?.engine?.setRemoteRenderer(renderer) } catch (e: Exception) { }
+        // Non-terminal: a failed attach leaves that tile audio-only; the UI
+        // rebinds when the pair engine appears.
+        try { groupPairs[memberHex.lowercase()]?.engine?.setRemoteRenderer(renderer) } catch (e: Exception) { android.util.Log.e(CALL_LOG_TAG, "group call: binding remote renderer failed peer=${memberHex.lowercase()}: ${e.message}", e) }
     }
 
     fun bindGroupCallLocalRenderer(renderer: org.webrtc.SurfaceViewRenderer?) {
         // One local preview, bound to the first pair engine that has local video.
-        try { groupPairs.values.firstOrNull()?.engine?.setLocalRenderer(renderer) } catch (e: Exception) { }
+        // Non-terminal: a failed attach loses only the preview; rebinds retry.
+        try { groupPairs.values.firstOrNull()?.engine?.setLocalRenderer(renderer) } catch (e: Exception) { android.util.Log.e(CALL_LOG_TAG, "group call: binding local renderer failed: ${e.message}", e) }
     }
 
     fun groupCallEglContext(): org.webrtc.EglBase.Context? =
