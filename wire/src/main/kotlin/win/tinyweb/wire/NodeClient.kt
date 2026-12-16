@@ -1114,25 +1114,43 @@ class NodeClient(
         conn.readTimeout = 120_000
         conn.doInput = true
         conn.doOutput = true
+        var pinning: NodeTlsPin.PinningTrustManager? = null
+        if (conn is HttpsURLConnection && usesHttps()) {
+            pinning = NodeTlsPin.apply(conn, tlsCertSha256)
+        }
         applyApiKey(conn)
         val now = System.currentTimeMillis() / 1000
         for ((k, v) in identity.signedHeaders("PUT", "/blobs/$blobIdHex", "", now, bytes)) conn.setRequestProperty(k, v)
         conn.setRequestProperty("Content-Type", "application/octet-stream")
         conn.setFixedLengthStreamingMode(bytes.size)
-        conn.outputStream.use { out ->
-            var sent = 0L
-            var off = 0
-            while (off < bytes.size) {
-                val n = minOf(64 * 1024, bytes.size - off)
-                out.write(bytes, off, n)
-                off += n; sent += n
-                onProgress?.invoke(sent, bytes.size.toLong())
+        try {
+            conn.outputStream.use { out ->
+                var sent = 0L
+                var off = 0
+                while (off < bytes.size) {
+                    val n = minOf(64 * 1024, bytes.size - off)
+                    out.write(bytes, off, n)
+                    off += n; sent += n
+                    onProgress?.invoke(sent, bytes.size.toLong())
+                }
+                if (bytes.isEmpty()) onProgress?.invoke(0L, 0L)
             }
-            if (bytes.isEmpty()) onProgress?.invoke(0L, 0L)
+            val code = conn.responseCode
+            val resp = try { (if (code in 200..299) conn.inputStream else conn.errorStream)?.readBytes() ?: ByteArray(0) } catch (e: Exception) { ByteArray(0) }
+            if (!(code in 200..299)) throw httpFailure("blob upload", resp, code)
+        } catch (e: TlsPinException) {
+            throw e
+        } catch (e: Exception) {
+            var cur: Throwable? = e
+            val seen = mutableSetOf<Throwable>()
+            while (cur != null && seen.add(cur)) {
+                if (cur is TlsPinException) throw cur
+                cur = cur.cause
+            }
+            throw e
+        } finally {
+            pinning?.observedPin?.let { lastObservedTlsCertSha256 = it }
         }
-        val code = conn.responseCode
-        val resp = try { (if (code in 200..299) conn.inputStream else conn.errorStream)?.readBytes() ?: ByteArray(0) } catch (e: Exception) { ByteArray(0) }
-        if (!(code in 200..299)) throw httpFailure("blob upload", resp, code)
     }
 
     /** GET /blobs/:id (signed): the raw bytes, e.g. a poster image. */
@@ -1151,11 +1169,29 @@ class NodeClient(
         conn.requestMethod = "GET"
         conn.connectTimeout = 10_000
         conn.readTimeout = 15_000
+        var pinning: NodeTlsPin.PinningTrustManager? = null
+        if (conn is HttpsURLConnection && usesHttps()) {
+            pinning = NodeTlsPin.apply(conn, tlsCertSha256)
+        }
         applyApiKey(conn)
         conn.setRequestProperty("Range", rangeHeader)
-        val code = conn.responseCode
-        val bytes = try { (if (code in 200..299) conn.inputStream else conn.errorStream)?.readBytes() ?: ByteArray(0) } catch (e: Exception) { ByteArray(0) }
-        return RangedResult(code, bytes, conn.getHeaderField("Content-Range"), conn.getHeaderField("Content-Type"))
+        try {
+            val code = conn.responseCode
+            val bytes = try { (if (code in 200..299) conn.inputStream else conn.errorStream)?.readBytes() ?: ByteArray(0) } catch (e: Exception) { ByteArray(0) }
+            return RangedResult(code, bytes, conn.getHeaderField("Content-Range"), conn.getHeaderField("Content-Type"))
+        } catch (e: TlsPinException) {
+            throw e
+        } catch (e: Exception) {
+            var cur: Throwable? = e
+            val seen = mutableSetOf<Throwable>()
+            while (cur != null && seen.add(cur)) {
+                if (cur is TlsPinException) throw cur
+                cur = cur.cause
+            }
+            throw e
+        } finally {
+            pinning?.observedPin?.let { lastObservedTlsCertSha256 = it }
+        }
     }
 
     // ---- Watch Together (K6): TV state, couch seats, couch chat ----
