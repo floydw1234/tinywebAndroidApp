@@ -192,6 +192,36 @@ class RemoteInviteTest {
     }
 
     @Test
+    fun prepareInviteRefusesBadPicksViaEnrollApproval() {
+        // CL-4: sponsorless/helper fledglings are refused by the one wire
+        // validator, before any invite is sealed or signed.
+        val founder = Identity.generate("Founder")
+        try {
+            RemoteInvite.prepareInvite(
+                founder, "fledgling", "resident", null, founder.memberHex(),
+                "https://box.example/api", nowSeconds = 1_700_000_000L,
+                words = listOf("apple", "banana", "cherry"),
+            )
+            fail("sponsorless fledgling invite must throw")
+        } catch (e: IllegalArgumentException) {
+            assertEquals("A fledgling needs a sponsor: pick a sponsor first.", e.message)
+        }
+        try {
+            RemoteInvite.prepareInvite(
+                founder, "fledgling", "helper", "ee".repeat(32), founder.memberHex(),
+                "https://box.example/api", nowSeconds = 1_700_000_000L,
+                words = listOf("apple", "banana", "cherry"),
+            )
+            fail("helper fledgling invite must throw")
+        } catch (e: IllegalArgumentException) {
+            assertEquals("Helper members cannot be fledglings.", e.message)
+        }
+        // roleByte/kindByte delegate to EnrollApproval (unknown now throws).
+        assertEquals(EnrollApproval.roleByte("super_user").toInt(), RemoteInvite.roleByte("super_user"))
+        assertEquals(EnrollApproval.kindByte("helper").toInt(), RemoteInvite.kindByte("helper"))
+    }
+
+    @Test
     fun prepareInviteSignsVerifiableDigest() {
         val founder = Identity.generate("Founder")
         val prepared = RemoteInvite.prepareInvite(

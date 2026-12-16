@@ -199,14 +199,10 @@ object RemoteInvite {
     }
 
     /** user/founder=0, super_user=1, fledgling=2 (identity.rs ENROLL_ROLE_BYTE_*). */
-    fun roleByte(forRole: String): Int = when (forRole.trim().lowercase()) {
-        "super_user" -> 1
-        "fledgling" -> 2
-        else -> 0
-    }
+    fun roleByte(forRole: String): Int = EnrollApproval.roleByte(forRole).toInt()
 
     /** resident=0, helper=1 (identity.rs ENROLL_KIND_BYTE_*). */
-    fun kindByte(forKind: String): Int = if (forKind.trim().lowercase() == "helper") 1 else 0
+    fun kindByte(forKind: String): Int = EnrollApproval.kindByte(forKind).toInt()
 
     /**
      * Founder digest signed with the MEMBER key:
@@ -461,9 +457,7 @@ object RemoteInvite {
         require(words.size == 3) { "The word list is missing. Reinstall the app and try again." }
         val normalizedRole = role.trim().lowercase()
         val normalizedKind = kind.trim().lowercase()
-        require(normalizedRole != "fledgling" || !sponsorHex.isNullOrBlank()) {
-            "Pick a sponsor for the fledgling first."
-        }
+        EnrollApproval.validate(normalizedRole, normalizedKind, sponsorHex)
         val sponsor = if (normalizedRole == "fledgling") sponsorHex!!.trim().lowercase() else founder.memberHex()
         val sponsorBytes = try { Hex.decode(sponsor) } catch (e: Exception) {
             throw IllegalArgumentException("The sponsor is not valid. Pick a sponsor from the list.")

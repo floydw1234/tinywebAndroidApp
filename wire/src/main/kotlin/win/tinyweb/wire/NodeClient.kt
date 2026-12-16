@@ -493,11 +493,9 @@ class NodeClient(
             if (!inviteId.isNullOrBlank()) append(",\"invite_id\":\"${jsonEscapeValue(inviteId.trim())}\"")
             val normalizedRole = role?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
             if (normalizedRole == EnrollApproval.ROLE_FLEDGLING) {
-                require(!fledglingSponsorMemberPubkey.isNullOrBlank()) {
-                    "A fledgling needs a sponsor: pick a sponsor first."
-                }
+                EnrollApproval.validate(normalizedRole, EnrollApproval.KIND_RESIDENT, fledglingSponsorMemberPubkey)
                 append(",\"is_fledgling\":true")
-                append(",\"fledgling_sponsor_member_pubkey\":\"${jsonEscapeValue(fledglingSponsorMemberPubkey.trim().lowercase())}\"")
+                append(",\"fledgling_sponsor_member_pubkey\":\"${jsonEscapeValue(fledglingSponsorMemberPubkey!!.trim().lowercase())}\"")
             } else if (normalizedRole != null) {
                 append(",\"is_fledgling\":false")
             }

@@ -50,7 +50,7 @@ class FamilyAdminUiTest {
         val vm = source("AppViewModel.kt")
         assertTrue(vm.contains("fun setFamilyRole("))
         assertTrue(vm.contains("canManagePerson(target)"))
-        assertTrue(vm.contains("A fledgling needs a sponsor"))
+        assertTrue(vm.contains("EnrollApproval.pickError(role, null, sponsorHex"))
         assertTrue(vm.contains("fun removeFamilyMember("))
         assertTrue(vm.contains("canRemovePerson(target)"))
         assertTrue(vm.contains("fun setFamilyMonitoring("))

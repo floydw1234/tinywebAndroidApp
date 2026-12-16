@@ -111,6 +111,7 @@ object FamilyAdmin {
     fun familyRoleSetBody(
         memberHex: String, role: String, sponsorHex: String? = null, membershipKind: String? = null,
     ): String = buildString {
+        EnrollApproval.validate(role, membershipKind, sponsorHex)
         append("{")
         append("\"member_pubkey\":\"${memberHex.trim().lowercase()}\"")
         append(",\"role\":\"${NodeClient.jsonEscapeValue(role.trim().lowercase())}\"")

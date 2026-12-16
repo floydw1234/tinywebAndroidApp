@@ -163,9 +163,9 @@ data class NearbyJoinerUi(
     /** The sponsor the pending began with, when it is a fledgling. */
     val fledglingSponsorMemberPubkey: String? = null,
     /** Role the approver picks/confirms for this enrollment. */
-    val selectedRole: String = "user",
+    val selectedRole: String = win.tinyweb.wire.EnrollApproval.ROLE_USER,
     /** Kind the approver picks: `resident` or `helper` (helper forces a v3 approval). */
-    val selectedMembershipKind: String = "resident",
+    val selectedMembershipKind: String = win.tinyweb.wire.EnrollApproval.KIND_RESIDENT,
     /** Sponsor the approver picks when the role is fledgling. */
     val selectedSponsorHex: String? = null,
     /** The pending's joining member pubkey, when known. */
@@ -1197,7 +1197,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 isFledgling = info.isFledgling,
                 fledglingSponsorMemberPubkey = info.fledglingSponsorMemberPubkey,
                 selectedRole = previous?.selectedRole ?: win.tinyweb.wire.EnrollApproval.defaultRoleFor(info),
-                selectedMembershipKind = previous?.selectedMembershipKind ?: "resident",
+                selectedMembershipKind = previous?.selectedMembershipKind ?: win.tinyweb.wire.EnrollApproval.KIND_RESIDENT,
                 selectedSponsorHex = previous?.selectedSponsorHex
                     ?: win.tinyweb.wire.EnrollApproval.defaultSponsorFor(info),
                 memberHex = info.memberHex,
@@ -1236,7 +1236,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (_state.value.isPresenceApproving) { android.util.Log.i(BLE_LOG_TAG, "join flow: approve ignored, another approval is already running address=$address"); return }
         val nearby = _state.value.nearbyJoiners.firstOrNull { it.address == address }
         if (nearby == null) { android.util.Log.e(BLE_LOG_TAG, "join flow: approve failed, no nearby joiner row for address=$address (row already gone)"); return }
-        val pickError = approvalPickError(nearby, isFamilyFounder())
+        val pickError = win.tinyweb.wire.EnrollApproval.pickError(
+            nearby.selectedRole, nearby.selectedMembershipKind, nearby.selectedSponsorHex, isFamilyFounder(),
+        )
         if (pickError != null) {
             _state.update { it.copy(nearbyJoiners = it.nearbyJoiners.withApprovalError(address, pickError)) }
             return
@@ -5359,8 +5361,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             _state.update { it.copy(remoteInviteError = "Only the founder may issue a remote invite") }
             return
         }
-        if (role == "fledgling" && sponsorHex.isNullOrBlank()) {
-            _state.update { it.copy(remoteInviteError = "Pick a sponsor for the fledgling first.") }
+        val pickError = win.tinyweb.wire.EnrollApproval.pickError(role, kind, sponsorHex, isFamilyFounder())
+        if (pickError != null) {
+            _state.update { it.copy(remoteInviteError = pickError) }
             return
         }
         val id = identity() ?: return
@@ -5836,8 +5839,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             _state.update { it.copy(familyPermissionsError = "You cannot change this person's role.") }
             return
         }
-        if (role == "fledgling" && sponsorHex.isNullOrBlank()) {
-            _state.update { it.copy(familyPermissionsError = "A fledgling needs a sponsor: pick a sponsor first.") }
+        val pickError = win.tinyweb.wire.EnrollApproval.pickError(role, null, sponsorHex, isFamilyFounder())
+        if (pickError != null) {
+            _state.update { it.copy(familyPermissionsError = pickError) }
             return
         }
         val id = identity() ?: return
