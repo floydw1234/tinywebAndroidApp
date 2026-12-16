@@ -11,8 +11,7 @@ package win.tinyweb.wire
  */
 object Chat {
 
-    /** Build a signed legacy 1:1 Message from [sender] to [recipientMember]. */
-    fun buildDirectMessage(sender: Identity, recipientMember: ByteArray, text: String, nowSeconds: Long): TinyMessage {
+    private fun buildDirect(sender: Identity, recipientMember: ByteArray, plaintext: ByteArray, nowSeconds: Long): TinyMessage {
         val recipients = mutableListOf<ByteArray>()
         recipients.add(recipientMember)
         if (!recipientMember.contentEquals(sender.memberPubkey)) recipients.add(sender.memberPubkey)
@@ -23,7 +22,7 @@ object Chat {
             recipientsPubkey = recipients,
             groupId = ByteArray(0),
         )
-        val enc = PayloadCrypto.encryptPayload(text.toByteArray(Charsets.UTF_8), recipients)
+        val enc = PayloadCrypto.encryptPayload(plaintext, recipients)
         val digest = Digests.messageDigest(header, enc.ciphertext)
         val signature = Crypto.ed25519Sign(digest, sender.memberSecret)
         return TinyMessage(
@@ -34,6 +33,51 @@ object Chat {
             keywraps = enc.keywraps.map { MessageRecipientKeyWrap(it.recipientPubkey, it.keyNonce, it.wrappedKey) },
             signature = signature,
         )
+    }
+
+    /** Build a signed legacy 1:1 Message from [sender] to [recipientMember]. */
+    fun buildDirectMessage(sender: Identity, recipientMember: ByteArray, text: String, nowSeconds: Long): TinyMessage =
+        buildDirect(sender, recipientMember, text.toByteArray(Charsets.UTF_8), nowSeconds)
+
+    /**
+     * A direct message carrying chat media: the sealed payload is a
+     * DirectMessage protobuf (caption text + media_ref = the 32-byte
+     * blob id), mirroring the bench createDirectMessageWithPayload
+     * path. The blob must already be announced + PUT before this is
+     * submitted.
+     */
+    fun buildDirectMessageWithMedia(
+        sender: Identity, recipientMember: ByteArray, caption: String, mediaRef: ByteArray, nowSeconds: Long,
+    ): TinyMessage =
+        buildDirect(sender, recipientMember, DirectMessage(caption, mediaRef, 0L).serialize(), nowSeconds)
+
+    /** Decrypt a 1:1 message's raw plaintext bytes, or null when undecryptable. */
+    fun decryptDirectPlaintext(message: TinyMessage, me: Identity): ByteArray? {
+        if (message.sessionId.isNotEmpty()) return null
+        return try {
+            PayloadCrypto.decryptPayload(
+                message.payloadNonce, message.ephemeralPubkey, message.payloadCiphertext,
+                message.keywraps.map { RecipientKeyWrap(it.recipientPubkey, it.keyNonce, it.wrappedKey) },
+                me.memberPubkey, me.memberSecret,
+            )
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    data class DecodedDirect(val text: String?, val mediaRef: ByteArray?, val replyTo: String?, val isMedia: Boolean)
+
+    /**
+     * Decode one direct message for display: media payloads keep
+     * their caption + blob id; legacy payloads go through PayloadV2.
+     * Undecryptable messages give all-null fields (never an error string).
+     */
+    fun decodeDirect(message: TinyMessage, me: Identity): DecodedDirect {
+        val plaintext = decryptDirectPlaintext(message, me) ?: return DecodedDirect(null, null, null, false)
+        val decoded = ChatMedia.decodeChatPayload(plaintext)
+        if (decoded.isMedia) return DecodedDirect(decoded.text, decoded.mediaRef, null, true)
+        val parsed = PayloadV2.parse(decoded.text)
+        return DecodedDirect(parsed.text, null, parsed.replyTo, false)
     }
 
     /** Decrypt a legacy message as [me]; returns null when undecryptable. */

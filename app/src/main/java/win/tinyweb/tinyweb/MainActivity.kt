@@ -154,6 +154,8 @@ import win.tinyweb.tinyweb.ui.theme.PlayerBackground
 import win.tinyweb.tinyweb.ui.theme.PlayerOnBackground
 import win.tinyweb.tinyweb.ui.theme.TinyWebTheme
 import win.tinyweb.wire.Records
+import win.tinyweb.wire.ChatMedia
+import win.tinyweb.wire.ChatMediaState
 import win.tinyweb.wire.CallPhase
 import win.tinyweb.wire.ChoreRepeat
 import win.tinyweb.wire.EventRsvps
@@ -2810,6 +2812,63 @@ private fun MonitoringThreadScreen(vm: AppViewModel, s: UiState) {
 }
 
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+/** One picked chat attachment, loaded from the system picker (mirrors iOS ChatAttachment). */
+private data class ChatPick(
+    val data: ByteArray, val mimeType: String, val filename: String, val videoDurationSeconds: Double?,
+)
+
+/** Inline chat media for one blob: image, video player, or one of the bench placeholder/removed/failed states with Retry. */
+@Composable
+private fun ChatMediaBubble(vm: AppViewModel, s: UiState, blobIdHex: String) {
+    val blobId = blobIdHex.lowercase()
+    val resolution = s.chatMediaByBlob[blobId] ?: ChatMediaResolutionUi(ChatMediaState.PENDING)
+    LaunchedEffect(blobId) { vm.resolveChatMedia(blobId) }
+    when (resolution.state) {
+        ChatMediaState.READY -> {
+            if (resolution.kind == "video") {
+                val uriString = s.chatMediaVideoUris[blobId]
+                if (uriString != null) {
+                    val context = androidx.compose.ui.platform.LocalContext.current
+                    val player = remember(blobId) {
+                        androidx.media3.exoplayer.ExoPlayer.Builder(context).build().apply {
+                            setMediaItem(androidx.media3.common.MediaItem.fromUri(uriString))
+                            prepare()
+                        }
+                    }
+                    androidx.compose.runtime.DisposableEffect(player) {
+                        onDispose { player.release() }
+                    }
+                    androidx.compose.ui.viewinterop.AndroidView(
+                        factory = { ctx -> androidx.media3.ui.PlayerView(ctx).apply { this.player = player } },
+                        modifier = Modifier.size(width = 240.dp, height = 180.dp).clip(RoundedCornerShape(12.dp)),
+                    )
+                } else {
+                    Text("Media could not be decrypted.", style = MaterialTheme.typography.bodySmall)
+                }
+            } else {
+                val bmp = s.chatMediaImages[blobId]
+                if (bmp != null) {
+                    Image(
+                        bmp.asImageBitmap(), contentDescription = null,
+                        modifier = Modifier.widthIn(max = 240.dp).clip(RoundedCornerShape(12.dp)),
+                    )
+                } else {
+                    Text("Media could not be decrypted.", style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        }
+        ChatMediaState.REMOVED -> Text("Media removed", style = MaterialTheme.typography.bodySmall)
+        ChatMediaState.DECRYPT_FAILED -> Text(
+            "Media could not be decrypted." + (resolution.errorMessage?.let { " $it" } ?: ""),
+            style = MaterialTheme.typography.bodySmall,
+        )
+        ChatMediaState.PENDING -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(ChatMedia.stateLabel(ChatMediaState.PENDING), style = MaterialTheme.typography.bodySmall)
+            TextButton(onClick = { vm.resolveChatMedia(blobId) }) { Text("Retry") }
+        }
+    }
+}
+
 @Composable
 private fun ChatScreen(vm: AppViewModel, s: UiState) {
     var showGroupMembers by remember(s.chatContext) { mutableStateOf(false) }
@@ -2819,7 +2878,44 @@ private fun ChatScreen(vm: AppViewModel, s: UiState) {
     val chatListState = rememberLazyListState()
     var wasAtBottom by remember(s.chatContext) { mutableStateOf(true) }
     var menuFor by remember { mutableStateOf<ChatLine?>(null) }
+    // Chat media (direct threads only): one picked attachment rides the composer until sent.
+    var chatAttachment by remember(s.chatContext) { mutableStateOf<ChatPick?>(null) }
     val chatContextForCall = androidx.compose.ui.platform.LocalContext.current
+    val chatMediaPicker = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.GetContent(),
+    ) { uri ->
+        if (uri != null) {
+            try {
+                val data = chatContextForCall.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                if (data == null || data.isEmpty()) {
+                    vm.noteChatAttachmentLoadFailed()
+                } else {
+                    val mimeType = chatContextForCall.contentResolver.getType(uri) ?: ""
+                    val displayName = chatContextForCall.contentResolver.query(uri, null, null, null, null)?.use { c ->
+                        val idx = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                        if (idx >= 0 && c.moveToFirst()) c.getString(idx) else null
+                    }
+                    var duration: Double? = null
+                    if (mimeType.startsWith("video/")) {
+                        val retriever = android.media.MediaMetadataRetriever()
+                        try {
+                            retriever.setDataSource(chatContextForCall, uri)
+                            duration = retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)
+                                ?.toLongOrNull()?.div(1000.0)
+                        } catch (e: Exception) {
+                            duration = null
+                        } finally {
+                            try { retriever.release() } catch (e: Exception) { }
+                        }
+                    }
+                    val fallbackName = if (mimeType.startsWith("video/")) "video.mp4" else "photo.jpg"
+                    chatAttachment = ChatPick(data, mimeType, displayName?.takeIf { it.isNotBlank() } ?: fallbackName, duration)
+                }
+            } catch (e: Exception) {
+                vm.noteChatAttachmentLoadFailed()
+            }
+        }
+    }
     var pendingChatCallVideo by remember { mutableStateOf<Boolean?>(null) }
     val chatCallLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions()
@@ -2913,7 +3009,13 @@ private fun ChatScreen(vm: AppViewModel, s: UiState) {
                                 if (showTimes) Text(fmtTime(line.timestamp), style = MaterialTheme.typography.bodySmall, color = bubbleSecondary)
                             }
                             line.replyPreview?.let { Text("↪ $it", style = MaterialTheme.typography.bodySmall, color = if (line.mine) Color.White else MaterialTheme.colorScheme.primary) }
-                            Text(if (line.undecryptable) "[could not decrypt]" else line.text ?: "", color = bubbleText)
+                            line.mediaRefHex?.let { blobHex -> ChatMediaBubble(vm, s, blobHex) }
+                            if (line.mediaRefHex != null) {
+                                val caption = line.text ?: ""
+                                if (caption.isNotEmpty()) Text(caption, color = bubbleText)
+                            } else {
+                                Text(if (line.undecryptable) "[could not decrypt]" else line.text ?: "", color = bubbleText)
+                            }
                             if (line.reactions.isNotEmpty()) Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 line.reactions.forEach { b ->
                                     Surface(
@@ -2982,9 +3084,37 @@ private fun ChatScreen(vm: AppViewModel, s: UiState) {
                     IconButton(onClick = { vm.setReply(null) }) { Icon(Icons.Filled.Close, contentDescription = "Cancel reply") }
                 }
             }
+            chatAttachment?.let { pick ->
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(pick.filename, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                    IconButton(onClick = { chatAttachment = null }) { Icon(Icons.Filled.Close, contentDescription = "Remove attachment") }
+                }
+            }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(draft, { draft = it }, label = { Text("Message") }, modifier = Modifier.weight(1f), shape = RoundedCornerShape(24.dp))
-                FilledIconButton(onClick = { vm.sendMessage(draft); draft = "" }, enabled = !s.busy && draft.isNotBlank(), shape = CircleShape) {
+                if (s.chatGroup == null) {
+                    IconButton(onClick = { chatMediaPicker.launch("*/*") }, enabled = !s.isSendingChatMedia) {
+                        Icon(Icons.Filled.Add, contentDescription = "Attach photo or video")
+                    }
+                }
+                OutlinedTextField(
+                    draft, { draft = it },
+                    label = { Text(if (chatAttachment != null) "Add a caption" else "Message") },
+                    modifier = Modifier.weight(1f), shape = RoundedCornerShape(24.dp),
+                )
+                FilledIconButton(
+                    onClick = {
+                        val pick = chatAttachment
+                        if (pick != null) {
+                            vm.sendDirectMedia(pick.data, pick.mimeType, pick.filename, draft, pick.videoDurationSeconds) {
+                                draft = ""; chatAttachment = null
+                            }
+                        } else {
+                            vm.sendMessage(draft); draft = ""
+                        }
+                    },
+                    enabled = !s.busy && !s.isSendingChatMedia && (draft.isNotBlank() || chatAttachment != null),
+                    shape = CircleShape,
+                ) {
                     Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send")
                 }
             }
