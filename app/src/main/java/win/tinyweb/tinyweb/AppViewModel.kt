@@ -704,7 +704,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Blocks the app on a store-open failure: no screen, poller, or wire proceeds on an assumed store. */
     private fun enterStoreFatal(e: FamilyStoreOpenException) {
         android.util.Log.e("TinyWeb", "family store could not be opened; blocking: ${e.cause?.message ?: e.message}", e)
-        pollJob?.cancel(); pollJob = null
+        // The one gate stops every foreground producer through its own
+        // owner: both pollers and the while-using location listener.
+        stopPolling()
+        stopCallPolling()
+        unregisterWhileListener()
         _state.update {
             it.copy(
                 storeFatalMessage = FamilyStoreOpenException.BLOCKING_MESSAGE,
@@ -890,7 +894,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         pollJob = viewModelScope.launch {
             while (true) {
                 kotlinx.coroutines.delay(2000)
-                try { withContext(Dispatchers.IO) { pollEnrollmentInternal() } } catch (e: Exception) { android.util.Log.e(BLE_LOG_TAG, "join flow: pending poll tick failed, will retry on the next tick: ${e.message}", e) /* next tick retries; Check now surfaces errors */ }
+                try { withContext(Dispatchers.IO) { pollEnrollmentInternal() } } catch (e: FamilyStoreOpenException) { enterStoreFatal(e); break } catch (e: Exception) { android.util.Log.e(BLE_LOG_TAG, "join flow: pending poll tick failed, will retry on the next tick: ${e.message}", e) /* next tick retries; Check now surfaces errors */ }
                 if (_state.value.identity?.enrolled == true) break
             }
         }
@@ -2957,14 +2961,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         machine.tick(now)
                         groupPairs.values.forEach { pair -> try { pair.machine.tick(now) } catch (e: Exception) { } }
                     }
-                    try { refreshGroupCallNotesSuspending() } catch (e: Exception) { }
+                    try { refreshGroupCallNotesSuspending() } catch (e: FamilyStoreOpenException) { throw e } catch (e: Exception) { }
                     val myGroup = myGroupCallGroupHex
                     if (_state.value.inGroupCall && myGroup != null) {
                         val roster = groupRosters[myGroup.lowercase()]
                         if (roster != null && (roster.ended || !roster.isLive)) teardownGroupCallLocal()
                         else if (roster != null) reconcileGroupMesh()
                     }
-                } catch (e: Exception) { /* next tick retries; calls are best-effort while open */ }
+                } catch (e: FamilyStoreOpenException) { enterStoreFatal(e); break } catch (e: Exception) { /* next tick retries; calls are best-effort while open */ }
                 kotlinx.coroutines.delay(2000)
             }
         }

@@ -81,16 +81,16 @@ class LocationPublisher(context: Context) {
     /** Best-effort tombstone for one family; returns its new state on success, null otherwise. */
     fun publishTombstone(family: Family): Family? {
         val now = System.currentTimeMillis() / 1000
-        val updated = publish(family, 0.0, 0.0, 0.0, sharingOff = true, now) ?: return null
+        // Load first, exactly as onFix: on an unreadable store nothing is
+        // published and nothing is persisted over the unreadable record.
         val families = try {
-            store.loadAll().map { if (it.id == family.id) updated else it }
+            store.loadAll()
         } catch (e: FamilyStoreOpenException) {
-            // Unreadable store: the tombstone went out, but no state is
-            // persisted over a record we could not open.
-            Log.e("TinyWebLocation", "family store could not be opened; tombstone state not saved: ${e.cause?.message ?: e.message}", e)
+            Log.e("TinyWebLocation", "family store could not be opened; tombstone publish refused: ${e.cause?.message ?: e.message}", e)
             return null
         }
-        store.saveAll(families, store.activeIndex())
+        val updated = publish(family, 0.0, 0.0, 0.0, sharingOff = true, now) ?: return null
+        store.saveAll(families.map { if (it.id == family.id) updated else it }, store.activeIndex())
         return updated
     }
 
