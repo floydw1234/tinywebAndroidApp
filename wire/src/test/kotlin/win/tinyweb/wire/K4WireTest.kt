@@ -90,16 +90,58 @@ class K4WireTest {
 
         for ((lat, lon) in listOf(39.7392 to -104.9903, -33.8688 to 151.2093, 0.5 to -0.5, 60.1 to 10.2)) {
             val (rLat, rLon) = Approximate.round(lat, lon)
-            // Result lies at a grid origin and stays inside the input's cell.
+            // Nearest contract (iOS rule, row 26): result lies on the grid
+            // (lon step derived from the rounded latitude) within half a
+            // step of the input on each axis — floor could be a full step.
             assertEquals(0.0, abs(rLat / Approximate.LAT_STEP - Math.round(rLat / Approximate.LAT_STEP)).let { if (it < 1e-6) 0.0 else it }, 1e-6)
-            assertTrue("lat cell: $lat -> $rLat", rLat <= lat && lat - rLat < Approximate.LAT_STEP + 1e-12)
+            assertTrue("lat nearest: $lat -> $rLat", abs(rLat - lat) <= Approximate.LAT_STEP / 2 + 1e-12)
             val lonStep = Approximate.lonStep(rLat)
-            assertTrue("lon cell: $lon -> $rLon (step $lonStep)", rLon <= lon && lon - rLon < lonStep + 1e-12)
+            assertEquals(0.0, abs(rLon / lonStep - Math.round(rLon / lonStep)).let { if (it < 1e-6) 0.0 else it }, 1e-6)
+            assertTrue("lon nearest: $lon -> $rLon (step $lonStep)", abs(rLon - lon) <= lonStep / 2 + 1e-12)
             assertTrue(rLat >= -90.0 && rLat <= 90.0)
         }
         // Approximate never equals the precise fix for an off-grid point.
         val (rLat, rLon) = Approximate.round(39.7392, -104.9903)
         assertFalse(rLat == 39.7392 && rLon == -104.9903)
+    }
+
+    @Test fun approximateRoundingSnapsToNearestLikeIos() {
+        val step = Approximate.LAT_STEP
+        // Row-26 proof fixture (partials-row26-proof-report.md): this fix sits
+        // in the upper half of its cell, so floor and nearest disagree by a
+        // full step. Android must now produce the iOS pin box-verbatim.
+        val (pLat, pLon) = Approximate.round(39.7392, -104.9903)
+        assertEquals(39.741286381602585, pLat, 1e-9)
+        assertEquals(-104.9904062037454, pLon, 1e-9)
+        assertTrue("nearest snaps up here, floor snapped down", pLat > 39.7392)
+        // Southern/eastern fixture, independently transcribed iOS values.
+        val (sLat, sLon) = Approximate.round(-33.8688, 151.2093)
+        assertEquals(-33.86633129716134, sLat, 1e-9)
+        assertEquals(151.21151535099386, sLon, 1e-9)
+        // Just below the half-step rounds down; just above rounds up (floor
+        // rounds both down). Checked on lat and, at the equator where the
+        // lon step equals the lat step, on lon.
+        assertEquals(0.0, Approximate.round(0.49 * step, 0.0).first, 0.0)
+        assertEquals(step, Approximate.round(0.51 * step, 0.0).first, 0.0)
+        assertEquals(-step, Approximate.round(-0.51 * step, 0.0).first, 0.0)
+        assertEquals(0.0, Approximate.round(0.0, -0.49 * step).second, 0.0)
+        assertEquals(-step, Approximate.round(0.0, -0.51 * step).second, 0.0)
+        // Exact half-step ties go away from zero (Swift rounded()), on both
+        // signs — half-even and half-up-toward-+inf disagree with iOS here.
+        assertEquals(step, Approximate.round(0.5 * step, 0.0).first, 0.0)
+        assertEquals(3 * step, Approximate.round(2.5 * step, 0.0).first, 0.0)
+        assertEquals(-step, Approximate.round(-0.5 * step, 0.0).first, 0.0)
+        assertEquals(-3 * step, Approximate.round(-2.5 * step, 0.0).first, 0.0)
+        assertEquals(step, Approximate.round(0.0, 0.5 * step).second, 0.0)
+        assertEquals(-step, Approximate.round(0.0, -0.5 * step).second, 0.0)
+        // Idempotent: the lon step derives from the rounded latitude, so
+        // rounding an already-rounded fix changes nothing.
+        for ((lat, lon) in listOf(39.7392 to -104.9903, -33.8688 to 151.2093, 0.5 to -0.5)) {
+            val once = Approximate.round(lat, lon)
+            val twice = Approximate.round(once.first, once.second)
+            assertEquals(once.first, twice.first, 0.0)
+            assertEquals(once.second, twice.second, 0.0)
+        }
     }
 
     @Test fun monotonicStamperIsStrictlyIncreasing() {
