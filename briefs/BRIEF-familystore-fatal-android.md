@@ -138,3 +138,34 @@ ticking behind `client()`'s refusal. Files touched by this addendum:
 `FamilyStore.kt` (`FamilyLineCodec.decode` strict present-field parsing),
 `MissedCallNotesCodec.kt` (video-flag domain), and
 `FamilyStoreFatalTest.kt` (note 1 + note 2 coverage).
+
+## Addendum — lobby refresh propagates the fatal to the one gate
+
+Follow-up to the notes-fix review (MERGE-WITH-NOTES): the game loop's
+lobby step already routes `FamilyStoreOpenException` to the gate, but
+`refreshLobbyPresenceSuspending` caught generic `Exception` around its
+`client()` call, so a fatal arising inside that refresh was swallowed
+(log + `lobbyError`) before it could reach the loop's catch.
+
+**Hierarchy fit and state owner.** `refreshLobbyPresenceSuspending` is
+the lobby-refresh owner inside `AppViewModel`; it borrows the gated
+`client()` and `lobbySession` and owns only the non-fatal outcome
+(`lobbyOccupants` on success, log + `lobbyError` on ordinary failure).
+The fatal consequence stays owned solely by the one gate,
+`enterStoreFatal` (`UiState.storeFatalMessage`, families cleared);
+no new state and no second writer is introduced. The fix applies the
+one existing rule at this owner — an internal refresh step never
+swallows `FamilyStoreOpenException`; it rethrows before its generic
+catch, exactly as the call poll's nested rethrow already does for
+group-notes — so the game loop's lobby catch (and the one-shot
+`refreshLobbyPresence()` wrapper, which routes the same fatal to the
+same gate) becomes live with no per-loop special case and no other
+behavior change.
+
+### ROUTES (lobby-fix addendum)
+
+No server or wire HTTP route is touched. `pub fn route` in
+`~/TinywebRust/rust/src/api.rs` has no added, removed, or altered row,
+and no client request changes — the lobby-presence request itself is
+unchanged; only the fatal's propagation inside the client changes so
+it reaches the existing gate.
