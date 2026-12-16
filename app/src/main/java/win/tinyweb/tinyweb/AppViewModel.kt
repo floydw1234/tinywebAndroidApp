@@ -3493,6 +3493,46 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         refreshGamesInternal()
     }
 
+    // MARK: - Yahtzee
+
+    /** Yahtzee seats 2–6 — me plus the picked players,
+     *  in pick order. Dice arrive in the records; this
+     *  phone only claims rolls and categories. */
+    fun setOutYahtzee(opponents: List<NodeUser>) = runSetOut("Yahtzee") {
+        if (opponents.size + 1 < 2) return@runSetOut
+        if (opponents.size + 1 > 6) return@runSetOut
+        val id = identity() ?: return@runSetOut
+        val gameId = win.tinyweb.wire.Crypto.randomBytes(16)
+        val record = GameRecord(
+            gameId = gameId,
+            seq = 0L,
+            kind = "setout",
+            gameKind = win.tinyweb.wire.Yahtzee.GAME_KIND,
+            players = listOf(id.memberPubkey) + opponents.map { Hex.decode(it.pubkeyHex) },
+            createdAt = System.currentTimeMillis() / 1000,
+        )
+        client().submitContent(id, Games.buildRecordEnvelope(id, record))
+        _state.update { it.copy(openGameIdHex = Hex.encode(gameId), screen = Screen.GAME_MATCH) }
+        startGamePolling()
+        refreshGamesInternal()
+    }
+
+    fun rollYahtzee(game: win.tinyweb.wire.FoldedGame, dice: List<Int>, holdMask: Int) = run {
+        val y = game.yahtzee ?: return@run
+        if (y.status != win.tinyweb.wire.YahtzeeStatus.PLAYING) return@run
+        val payload = win.tinyweb.wire.Yahtzee.encodeRoll(dice, holdMask) ?: return@run
+        postGameRecord(game, "move", payload)
+        refreshGamesInternal()
+    }
+
+    fun scoreYahtzee(game: win.tinyweb.wire.FoldedGame, category: Int) = run {
+        val y = game.yahtzee ?: return@run
+        if (y.status != win.tinyweb.wire.YahtzeeStatus.PLAYING) return@run
+        val payload = win.tinyweb.wire.Yahtzee.encodeScore(category) ?: return@run
+        postGameRecord(game, "move", payload)
+        refreshGamesInternal()
+    }
+
     /** The prompt games seat 3–6 — me plus the picked
      *  players, in pick order. Played live in the lobby. */
     fun setOutPromptGame(kind: String, opponents: List<NodeUser>) = runSetOut(gameKindTitle(kind)) {
