@@ -1997,22 +1997,24 @@ private fun InviteSomeoneSection(vm: AppViewModel, s: UiState) {
                             }
                         }
                         if (!vm.isFamilyFounder()) {
-                            Text("Only the founder can add a super user.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            win.tinyweb.wire.EnrollApproval.pickError(
+                                win.tinyweb.wire.EnrollApproval.ROLE_SUPER_USER, null, null, approverIsFounder = false,
+                            )?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                         }
-                        if (nearby.selectedRole != "fledgling") {
+                        if (nearby.selectedRole != win.tinyweb.wire.EnrollApproval.ROLE_FLEDGLING) {
                             Text("Kind", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            listOf("resident" to "Resident", "helper" to "Helper").forEach { (kind, label) ->
+                            win.tinyweb.wire.EnrollApproval.offeredKinds.forEach { kind ->
                                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                     RadioButton(
                                         selected = nearby.selectedMembershipKind == kind,
                                         onClick = { vm.selectApprovalKind(nearby.address, kind) },
                                         enabled = !s.isPresenceApproving,
                                     )
-                                    Text(label)
+                                    Text(membershipKindDisplayName(kind))
                                 }
                             }
                         }
-                        if (nearby.selectedRole == "fledgling") {
+                        if (nearby.selectedRole == win.tinyweb.wire.EnrollApproval.ROLE_FLEDGLING) {
                             Text("Sponsor", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             s.familyRoles.filter { !it.memberHex.equals(nearby.memberHex ?: "", ignoreCase = true) }.forEach { sponsor ->
                                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -2024,14 +2026,16 @@ private fun InviteSomeoneSection(vm: AppViewModel, s: UiState) {
                                     Text(vm.memberDisplayName(sponsor.memberHex))
                                 }
                             }
-                            if (nearby.selectedSponsorHex.isNullOrBlank()) {
-                                Text("Pick a sponsor first.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
+                            win.tinyweb.wire.EnrollApproval.pickError(
+                                nearby.selectedRole, nearby.selectedMembershipKind, nearby.selectedSponsorHex, vm.isFamilyFounder(),
+                            )?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                         }
                         nearby.approvalError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                         Button(
                             onClick = { vm.approveNearby(nearby.address) },
-                            enabled = !s.isPresenceApproving && approvalPickError(nearby, vm.isFamilyFounder()) == null,
+                            enabled = !s.isPresenceApproving && win.tinyweb.wire.EnrollApproval.pickError(
+                                nearby.selectedRole, nearby.selectedMembershipKind, nearby.selectedSponsorHex, vm.isFamilyFounder(),
+                            ) == null,
                             modifier = Modifier.fillMaxWidth(),
                         ) { IconText(Icons.Filled.PersonAdd, allowButtonLabel(nearby.displayName)) }
                     }
@@ -2338,8 +2342,8 @@ private fun SetUpFamilyCard(vm: AppViewModel) {
 /** Founder card on the Front Door: remote-add switch, create form, one-time words, and the waiting card. Founders only. */
 @Composable
 private fun RemoteInviteFounderCard(vm: AppViewModel, s: UiState) {
-    var role by remember { mutableStateOf("user") }
-    var kind by remember { mutableStateOf("resident") }
+    var role by remember { mutableStateOf(win.tinyweb.wire.EnrollApproval.ROLE_USER) }
+    var kind by remember { mutableStateOf(win.tinyweb.wire.EnrollApproval.KIND_RESIDENT) }
     var sponsorHex by remember { mutableStateOf("") }
     val context = androidx.compose.ui.platform.LocalContext.current
     LaunchedEffect(s.activeFamily) { vm.loadRemoteInviteState() }
@@ -2413,19 +2417,19 @@ private fun RemoteInviteFounderCard(vm: AppViewModel, s: UiState) {
                 )
                 if (s.remoteAddEnabled == true) {
                     Text("Who are you inviting?", fontWeight = FontWeight.SemiBold)
-                    listOf("user" to "Member", "super_user" to "Super user", "fledgling" to "Fledgling").forEach { (value, label) ->
+                    win.tinyweb.wire.EnrollApproval.offeredRoles.forEach { value ->
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             RadioButton(selected = role == value, onClick = { role = value }, enabled = !s.isRemoteInviteBusy)
-                            Text(label)
+                            Text(familyRoleDisplayName(value))
                         }
                     }
-                    listOf("resident" to "Resident", "helper" to "Helper").forEach { (value, label) ->
+                    win.tinyweb.wire.EnrollApproval.offeredKinds.forEach { value ->
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             RadioButton(selected = kind == value, onClick = { kind = value }, enabled = !s.isRemoteInviteBusy)
-                            Text(label)
+                            Text(membershipKindDisplayName(value))
                         }
                     }
-                    if (role == "fledgling") {
+                    if (role == win.tinyweb.wire.EnrollApproval.ROLE_FLEDGLING) {
                         Text("Sponsor", fontWeight = FontWeight.SemiBold)
                         if (sponsorHex.isEmpty()) Text("Pick a sponsor", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         vm.remoteInviteSponsors().forEach { entry ->
@@ -2441,7 +2445,9 @@ private fun RemoteInviteFounderCard(vm: AppViewModel, s: UiState) {
                     }
                     Button(
                         onClick = { vm.createRemoteInvite(role, kind, sponsorHex.ifEmpty { null }) },
-                        enabled = !s.isRemoteInviteBusy && (role != "fledgling" || sponsorHex.isNotEmpty()),
+                        enabled = !s.isRemoteInviteBusy && win.tinyweb.wire.EnrollApproval.pickError(
+                            role, kind, sponsorHex.ifEmpty { null }, vm.isFamilyFounder(),
+                        ) == null,
                         modifier = Modifier.fillMaxWidth(),
                     ) { Text("Create invite") }
                 }

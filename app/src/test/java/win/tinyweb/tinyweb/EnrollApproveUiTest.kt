@@ -1,6 +1,7 @@
 package win.tinyweb.tinyweb
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -47,18 +48,27 @@ class EnrollApproveUiTest {
 
     @Test
     fun pickErrorsMirrorTheBoxAndIos() {
-        assertEquals("Only the founder can add a super user.", approvalPickError(row("A", role = "super_user"), approverIsFounder = false))
-        assertNull(approvalPickError(row("A", role = "super_user"), approverIsFounder = true))
+        // CL-4: the refusal cases live in the wire validator now; the UI
+        // passes its pick in and owns no copy (JoinFlow.approvalPickError
+        // is deleted, proven by source here and behaviorally in wire tests).
+        assertEquals(
+            "Only the founder can add a super user.",
+            win.tinyweb.wire.EnrollApproval.pickError("super_user", "resident", null, approverIsFounder = false),
+        )
+        assertNull(win.tinyweb.wire.EnrollApproval.pickError("super_user", "resident", null, approverIsFounder = true))
         assertEquals(
             "Helper members cannot be fledglings.",
-            approvalPickError(row("A", role = "fledgling", kind = "helper", sponsor = "cd".repeat(32)), approverIsFounder = true),
+            win.tinyweb.wire.EnrollApproval.pickError("fledgling", "helper", "cd".repeat(32), approverIsFounder = true),
         )
         assertEquals(
             "A fledgling needs a sponsor: pick a sponsor first.",
-            approvalPickError(row("A", role = "fledgling"), approverIsFounder = true),
+            win.tinyweb.wire.EnrollApproval.pickError("fledgling", "resident", null, approverIsFounder = true),
         )
-        assertNull(approvalPickError(row("A", role = "fledgling", sponsor = "cd".repeat(32)), approverIsFounder = false))
-        assertNull(approvalPickError(row("A", kind = "helper"), approverIsFounder = false))
+        assertNull(win.tinyweb.wire.EnrollApproval.pickError("fledgling", "resident", "cd".repeat(32), approverIsFounder = false))
+        assertNull(win.tinyweb.wire.EnrollApproval.pickError("user", "helper", null, approverIsFounder = false))
+        val joinFlow = source("JoinFlow.kt")
+        assertFalse(joinFlow.contains("fun approvalPickError"))
+        assertFalse(joinFlow.contains("Only the founder can add a super user."))
     }
 
     @Test
@@ -68,10 +78,11 @@ class EnrollApproveUiTest {
         assertTrue(invite.contains("EnrollApproval.offeredRoles"))
         assertTrue(invite.contains("vm.selectApprovalRole(nearby.address, role)"))
         assertTrue(invite.contains("vm.selectApprovalKind(nearby.address, kind)"))
-        assertTrue(invite.contains("\"helper\" to \"Helper\""))
+        assertTrue(invite.contains("EnrollApproval.offeredKinds"))
         assertTrue(invite.contains("vm.selectApprovalSponsor(nearby.address, sponsor.memberHex)"))
-        assertTrue(invite.contains("Only the founder can add a super user."))
-        assertTrue(invite.contains("approvalPickError(nearby, vm.isFamilyFounder()) == null"))
+        assertTrue(invite.contains("EnrollApproval.pickError("))
+        assertTrue(invite.contains("nearby.selectedRole, nearby.selectedMembershipKind, nearby.selectedSponsorHex, vm.isFamilyFounder()"))
+        assertFalse(invite.contains("fun approvalPickError"))
     }
 
     @Test
@@ -82,7 +93,9 @@ class EnrollApproveUiTest {
         assertTrue(vm.contains("role = nearby.selectedRole"))
         assertTrue(vm.contains("membershipKind = nearby.selectedMembershipKind"))
         assertTrue(vm.contains("fledglingSponsorMemberPubkey = nearby.selectedSponsorHex ?: info.fledglingSponsorMemberPubkey"))
-        assertTrue(vm.contains("approvalPickError(nearby, isFamilyFounder())"))
+        assertTrue(vm.contains("EnrollApproval.pickError("))
+        assertTrue(vm.contains("nearby.selectedRole, nearby.selectedMembershipKind, nearby.selectedSponsorHex, isFamilyFounder()"))
+        assertFalse(vm.contains("fun approvalPickError"))
         // Begin no longer forwards a scanned join code as the box-ignored invite_code.
         assertTrue(vm.contains("c.enrollBegin(id, inviteId = inviteId)"))
     }

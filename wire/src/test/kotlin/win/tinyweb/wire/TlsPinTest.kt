@@ -25,14 +25,39 @@ class TlsPinTest {
         assertEquals(pinA, NodeTlsPin.resolvePin(pinA, null, null))
     }
 
-    @Test fun publishedObservedMismatchDoesNotFailOnPublicRoute() {
+    @Test fun verifiedRotationOnPublicRouteTracksObservedPin() {
+        // System-trusted rotation: the observed leaf replaces the stale pin.
         assertEquals(
-            pinA,
+            pinB,
             NodeTlsPin.pinAfterTlsResponse(pinA, pinB, pinB, systemTrustPassed = true),
         )
         assertEquals(
             pinB,
             NodeTlsPin.pinAfterTlsResponse(null, pinB, pinA, systemTrustPassed = true),
+        )
+    }
+
+    @Test fun verifiedRotationPinOnlyTracksSystemVerifiedChange() {
+        assertEquals(pinB, NodeTlsPin.verifiedRotationPin(pinA, pinB, systemTrustPassed = true))
+        assertEquals(pinB, NodeTlsPin.verifiedRotationPin(null, pinB, systemTrustPassed = true))
+        assertNull(NodeTlsPin.verifiedRotationPin(pinA, pinA, systemTrustPassed = true))
+        assertNull(NodeTlsPin.verifiedRotationPin(pinA, null, systemTrustPassed = true))
+        assertNull(NodeTlsPin.verifiedRotationPin(pinA, "junk", systemTrustPassed = true))
+        // Unverified mismatch never yields a candidate (never fail open).
+        assertNull(NodeTlsPin.verifiedRotationPin(pinA, pinB, systemTrustPassed = false))
+        assertNull(NodeTlsPin.verifiedRotationPin(null, pinB, systemTrustPassed = false))
+    }
+
+    @Test fun replyPinNeverReplacesStoredPinOnPublicRoute() {
+        // Observed leaf absent: the published reply pin alone changes nothing.
+        assertEquals(
+            pinA,
+            NodeTlsPin.pinAfterTlsResponse(pinA, null, pinB, systemTrustPassed = true),
+        )
+        // Observed leaf present: it, not the reply pin, is the stored pin.
+        assertEquals(
+            pinB,
+            NodeTlsPin.pinAfterTlsResponse(pinA, pinB, pinA, systemTrustPassed = true),
         )
     }
 

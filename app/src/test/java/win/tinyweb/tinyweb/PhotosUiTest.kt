@@ -184,7 +184,8 @@ class PhotosUiTest {
     assertTrue(postFn.indexOf("submitContent(id, announcement)") < postFn.indexOf("client().putBlob"))
     assertTrue(vm.contains("Photos.buildPhotoPostEnvelope"))
     assertTrue(vm.contains("Photos.buildPhotoCommentEnvelope"))
-    assertTrue(vm.contains("photos.seen.v1."))
+    assertTrue(vm.contains("FamilyStateManifest.photoSeenKey"))
+    assertTrue(source("FamilyStateManifest.kt").contains("photos.seen.v1."))
     assertTrue(vm.contains("PhotoWallSeen.unseenCount"))
     assertTrue(vm.contains("HumanError.forThrowable(e)"))
     // Living Room entry refreshes photo posts, mirroring iOS.

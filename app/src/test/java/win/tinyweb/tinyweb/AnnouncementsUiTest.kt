@@ -147,7 +147,8 @@ class AnnouncementsUiTest {
     assertTrue(load.contains("Could not load announcements."))
     assertTrue(vmFunction(vm, "loadHouseInternal").contains("loadAnnouncementsInternal"))
     // Family switch clears the intercom state with the chores state.
-    val scoping = source("SettingsScoping.kt")
+    // Switch clearing is owned by FamilyStateManifest (was SettingsScoping).
+    val scoping = source("FamilyStateManifest.kt")
     assertTrue(scoping.contains("announcements = emptyList()"))
     assertTrue(scoping.contains("announcementsError = null"))
     assertTrue(scoping.contains("intercomNotice = null"))
@@ -168,7 +169,7 @@ class AnnouncementsUiTest {
     // Dismissed id lives on the Family record, appended at the end of its format.
     val store = source("FamilyStore.kt")
     assertTrue(store.contains("dismissedAnnouncementId"))
-    assertTrue(store.contains("p.getOrNull(25)"))
+    assertTrue(store.contains("optField(p, 25"))
   }
 
   @Test

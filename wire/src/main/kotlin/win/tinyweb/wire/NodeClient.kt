@@ -27,6 +27,22 @@ data class ShareRecipientSet(
     /** Every (member, device) share target: device shares first, then one per box reader. */
     val shareTargets: List<Pair<String, String>>
         get() = devices + boxReaderPubkeys.map { it to it }
+
+    /** Device shares plus box-reader shares the node expects for a new sender session. */
+    val attemptedShareCount: Int
+        get() = devices.size + boxReaderPubkeys.size
+
+    /**
+     * A new group session must hand the root key to someone. Zero targets means
+     * the box returned an empty B4 distribution — sending would encrypt for nobody.
+     */
+    fun requireNonEmptyCryptoAudience() {
+        if (attemptedShareCount == 0) {
+            throw IllegalStateException(
+                "The family box returned no one who can receive the group encryption key. The message was not sent.",
+            )
+        }
+    }
 }
 
 data class BeginResult(
@@ -102,6 +118,22 @@ class NodeClient(
     var lastSystemTrustPassed: Boolean = false
         private set
 
+    /**
+     * The pin record's owner registers here to learn a verified rotation:
+     * invoked with the new pin after a completed HTTPS exchange whose leaf
+     * passed system trust and differs from the construction pin (through
+     * [NodeTlsPin.verifiedRotationPin]). Never invoked for an unverified
+     * mismatch — that refusal throws before any exchange completes.
+     */
+    var onVerifiedPinRotation: ((String) -> Unit)? = null
+
+    private fun notifyVerifiedPinRotation() {
+        val candidate = NodeTlsPin.verifiedRotationPin(
+            tlsCertSha256, lastObservedTlsCertSha256, lastSystemTrustPassed,
+        ) ?: return
+        onVerifiedPinRotation?.invoke(candidate)
+    }
+
     private fun applyApiKey(conn: HttpURLConnection) {
         if (apiKey.isNotBlank()) conn.setRequestProperty("x-api-key", apiKey)
     }
@@ -145,8 +177,10 @@ class NodeClient(
         }
         val code: Int
         val bytes: ByteArray
+        var tlsExchangeCompleted = false
         try {
             code = conn.responseCode
+            tlsExchangeCompleted = true
             bytes = try {
                 (if (code in 200..299) conn.inputStream else conn.errorStream)?.readBytes() ?: ByteArray(0)
             } catch (e: Exception) {
@@ -167,6 +201,7 @@ class NodeClient(
                 it.observedPin?.let { observed -> lastObservedTlsCertSha256 = observed }
                 lastSystemTrustPassed = it.systemTrustPassed
             }
+            if (tlsExchangeCompleted && pinning != null) notifyVerifiedPinRotation()
         }
         return code to bytes
     }
@@ -477,11 +512,9 @@ class NodeClient(
             if (!inviteId.isNullOrBlank()) append(",\"invite_id\":\"${jsonEscapeValue(inviteId.trim())}\"")
             val normalizedRole = role?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
             if (normalizedRole == EnrollApproval.ROLE_FLEDGLING) {
-                require(!fledglingSponsorMemberPubkey.isNullOrBlank()) {
-                    "A fledgling needs a sponsor: pick a sponsor first."
-                }
+                EnrollApproval.validate(normalizedRole, EnrollApproval.KIND_RESIDENT, fledglingSponsorMemberPubkey)
                 append(",\"is_fledgling\":true")
-                append(",\"fledgling_sponsor_member_pubkey\":\"${jsonEscapeValue(fledglingSponsorMemberPubkey.trim().lowercase())}\"")
+                append(",\"fledgling_sponsor_member_pubkey\":\"${jsonEscapeValue(fledglingSponsorMemberPubkey!!.trim().lowercase())}\"")
             } else if (normalizedRole != null) {
                 append(",\"is_fledgling\":false")
             }
@@ -1133,6 +1166,7 @@ class NodeClient(
         for ((k, v) in identity.signedHeaders("PUT", "/blobs/$blobIdHex", "", now, bytes)) conn.setRequestProperty(k, v)
         conn.setRequestProperty("Content-Type", "application/octet-stream")
         conn.setFixedLengthStreamingMode(bytes.size)
+        var tlsExchangeCompleted = false
         try {
             conn.outputStream.use { out ->
                 var sent = 0L
@@ -1146,6 +1180,7 @@ class NodeClient(
                 if (bytes.isEmpty()) onProgress?.invoke(0L, 0L)
             }
             val code = conn.responseCode
+            tlsExchangeCompleted = true
             val resp = try { (if (code in 200..299) conn.inputStream else conn.errorStream)?.readBytes() ?: ByteArray(0) } catch (e: Exception) { ByteArray(0) }
             if (!(code in 200..299)) throw httpFailure("blob upload", resp, code)
         } catch (e: TlsPinException) {
@@ -1163,6 +1198,7 @@ class NodeClient(
                 it.observedPin?.let { observed -> lastObservedTlsCertSha256 = observed }
                 lastSystemTrustPassed = it.systemTrustPassed
             }
+            if (tlsExchangeCompleted && pinning != null) notifyVerifiedPinRotation()
         }
     }
 
@@ -1230,8 +1266,10 @@ class NodeClient(
         }
         applyApiKey(conn)
         conn.setRequestProperty("Range", rangeHeader)
+        var tlsExchangeCompleted = false
         try {
             val code = conn.responseCode
+            tlsExchangeCompleted = true
             val bytes = try { (if (code in 200..299) conn.inputStream else conn.errorStream)?.readBytes() ?: ByteArray(0) } catch (e: Exception) { ByteArray(0) }
             return RangedResult(code, bytes, conn.getHeaderField("Content-Range"), conn.getHeaderField("Content-Type"))
         } catch (e: TlsPinException) {
@@ -1249,6 +1287,7 @@ class NodeClient(
                 it.observedPin?.let { observed -> lastObservedTlsCertSha256 = observed }
                 lastSystemTrustPassed = it.systemTrustPassed
             }
+            if (tlsExchangeCompleted && pinning != null) notifyVerifiedPinRotation()
         }
     }
 

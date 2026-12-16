@@ -1,6 +1,7 @@
 package win.tinyweb.wire
 
 import kotlin.math.PI
+import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.floor
 import kotlin.math.sin
@@ -51,15 +52,24 @@ object Approximate {
     }
 
     /**
-     * Snap (lat, lon) down to the origin of its ~1 km grid cell.
-     * The result always lies within the same cell as the input, so
-     * |result - input| < step on each axis.
+     * Snap (lat, lon) to the nearest point of the ~1 km grid on each
+     * axis, ties away from zero — the iOS `Locations.approximate` rule
+     * (`(x / step).rounded() * step`). The longitude step comes from the
+     * already-rounded latitude, so |result - input| <= step / 2 per axis
+     * and rounding an already-rounded fix changes nothing.
      */
     fun round(latitude: Double, longitude: Double): Pair<Double, Double> {
-        val rLat = floor(latitude / LAT_STEP) * LAT_STEP
+        val rLat = snapToNearest(latitude, LAT_STEP)
         val step = lonStep(rLat)
-        val rLon = floor(longitude / step) * step
+        val rLon = snapToNearest(longitude, step)
         return rLat to rLon
+    }
+
+    /** Nearest multiple of [step]; exact halves go away from zero. */
+    private fun snapToNearest(value: Double, step: Double): Double {
+        val q = value / step
+        val nearest = if (q >= 0.0) floor(q + 0.5) else ceil(q - 0.5)
+        return nearest * step
     }
 }
 

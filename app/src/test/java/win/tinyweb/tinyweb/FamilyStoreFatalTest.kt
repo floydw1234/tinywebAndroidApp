@@ -144,7 +144,7 @@ class FamilyStoreFatalTest {
         val body = slice(source("LocationSharing.kt"), "fun publishTombstone", "private fun publish(")
         val load = body.indexOf("store.loadAll()")
         val publishCall = body.indexOf("publish(family,")
-        val save = body.indexOf("store.saveAll(")
+        val save = body.indexOf("store.enqueueSave(")
         assertTrue("tombstone must open the store", load >= 0)
         assertTrue("tombstone must still publish when the store opens", publishCall >= 0)
         assertTrue("store must open before any publish", load < publishCall)

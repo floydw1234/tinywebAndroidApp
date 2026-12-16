@@ -5,6 +5,9 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import java.security.KeyStore
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -23,9 +26,11 @@ import win.tinyweb.wire.Identity
  * This is fatal, never an empty store: the caller must show
  * [BLOCKING_MESSAGE] and must not write over the unreadable record or
  * act on an assumed identity. Technical detail stays in the log (cause).
+ * Subtype of [FamilyCodecException]: codec catches see it, gate catches
+ * distinguish it.
  */
 class FamilyStoreOpenException(message: String = BLOCKING_MESSAGE, cause: Throwable? = null) :
-    Exception(message, cause) {
+    FamilyCodecException(message, cause) {
     companion object {
         const val BLOCKING_MESSAGE: String =
             "TinyWeb can't open the saved families on this phone. Nothing was erased. " +
@@ -113,135 +118,284 @@ data class Family(
 }
 
 /**
+ * A family record that cannot be encoded, or a saved record that cannot be
+ * read back. Messages name the field, never its value: values include keys.
+ */
+open class FamilyCodecException(message: String, cause: Throwable? = null) :
+    IllegalArgumentException(message, cause)
+
+/**
+ * The one writer for the persisted family record: a FIFO queue on a single
+ * writer thread, shared process-wide by every [FamilyStore] instance. Tasks
+ * run in enqueue order and never concurrently, so a later save can never be
+ * overwritten by an older one that finished encrypting second. [flush] is
+ * the read barrier — [FamilyStore.loadAll] waits on it, giving
+ * read-your-writes — and it rethrows the first queued failure instead of
+ * letting the executor swallow it.
+ */
+class FamilyWriteQueue {
+    private val lock = Any()
+    private val pending = mutableListOf<Future<*>>()
+    @Volatile private var writerThread: Thread? = null
+    private val executor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "family-store-writer").apply {
+            isDaemon = true
+            writerThread = this
+        }
+    }
+
+    fun enqueue(task: () -> Unit) {
+        val future = executor.submit(task)
+        synchronized(lock) { pending.add(future) }
+    }
+
+    fun flush() {
+        if (Thread.currentThread() === writerThread) return
+        while (true) {
+            val batch = synchronized(lock) { pending.toList().also { pending.clear() } }
+            if (batch.isEmpty()) return
+            var failure: Throwable? = null
+            for (future in batch) {
+                try {
+                    future.get()
+                } catch (e: ExecutionException) {
+                    if (failure == null) failure = e.cause ?: e
+                } catch (e: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    throw FamilyCodecException("interrupted while waiting for the family store writer", e)
+                }
+            }
+            failure?.let { f ->
+                throw (f as? RuntimeException) ?: FamilyCodecException("family store write failed", f)
+            }
+        }
+    }
+
+    fun shutdown() {
+        executor.shutdown()
+    }
+}
+
+/**
  * One family's positional persisted line (fields joined by `|`, parsed by
- * index with defaults for trailing fields). Extracted from [FamilyStore] so
- * the format can be unit-tested without the Android Keystore; no field may
- * contain `|` or a newline. The dismissed announcement id owns index 25,
- * kind index 26 and the cached household name index 27: lines without
- * them load with the defaults, and saves always write all three.
- *
- * Absence tolerance is exactly one case: an index beyond the line (an
- * older build never wrote that field) loads with its default. A present
- * field must be in the domain [encode] writes — longs parse, coordinates
- * are finite doubles (empty still encodes null), booleans are `0`/`1`,
- * and every `lastEntered`/`ownTexts` sub-entry has both halves — or the
- * open fails with [FamilyStoreOpenException]. The one designed exception
- * is [FamilyKind], whose tolerant decode is its own tested contract.
+ * index). Extracted from [FamilyStore] so the format can be unit-tested
+ * without the Android Keystore. This object is the single owner of the
+ * format in both directions: [encode] never emits a line [decode] would
+ * reject, and [decode] throws [FamilyStoreOpenException] for the whole
+ * line — never a partial family — when a present field is malformed. Only absent trailing fields
+ * (legacy lines predating them) load with defaults. Decode also rejects
+ * separator characters in present free-text fields (after splitting, only
+ * `\r` can survive to that check), so a loaded family can always be
+ * re-encoded. The dismissed
+ * announcement id owns index 25, kind index 26 and the cached household
+ * name index 27: lines without them load with the defaults, and saves
+ * always write all three.
  */
 object FamilyLineCodec {
     private const val SEP = "|"
+    private const val FIELD_COUNT = 28
+    private val LOCATION_MODES = setOf(LocationModes.OFF, LocationModes.WHILE_USING, LocationModes.ALWAYS)
 
     fun encode(f: Family): String {
         val i = f.identity
         return listOf(
-            Hex.encode(i.memberPubkey), Hex.encode(i.memberSecret), Hex.encode(i.devicePubkey), Hex.encode(i.deviceSecret),
-            i.displayName, i.deviceLabel, if (i.enrolled) "1" else "0", i.nodeBaseUrl,
-            f.recoverySecretHex ?: "", f.lastEntered.entries.joinToString(",") { "${it.key}=${it.value}" },
-            f.ownTexts.entries.joinToString(",") { "${it.key}=${java.util.Base64.getEncoder().encodeToString(it.value.toByteArray(Charsets.UTF_8))}" },
-            f.pairingCode ?: "",
-            f.pairingCertHex ?: "",
-            f.locationMode,
+            keyHex("memberPubkey", i.memberPubkey), keyHex("memberSecret", i.memberSecret),
+            keyHex("devicePubkey", i.devicePubkey), keyHex("deviceSecret", i.deviceSecret),
+            text("displayName", i.displayName), text("deviceLabel", i.deviceLabel),
+            if (i.enrolled) "1" else "0", text("nodeBaseUrl", i.nodeBaseUrl),
+            optText("recoverySecretHex", f.recoverySecretHex),
+            f.lastEntered.entries.joinToString(",") { "${mapKey("lastEntered", it.key)}=${stamp("lastEntered", it.value)}" },
+            f.ownTexts.entries.joinToString(",") { "${mapKey("ownTexts", it.key)}=${java.util.Base64.getEncoder().encodeToString(it.value.toByteArray(Charsets.UTF_8))}" },
+            optText("pairingCode", f.pairingCode),
+            optText("pairingCertHex", f.pairingCertHex),
+            modeText(f.locationMode),
             if (f.locationPrecise) "1" else "0",
-            f.locationStamp.toString(),
-            f.locLastLat?.toString() ?: "",
-            f.locLastLon?.toString() ?: "",
-            f.locLastPublishedAt.toString(),
-            f.watchStamp.toString(),
-            f.parentInviteId ?: "",
-            f.parentInviteCreatedAt.toString(),
+            stamp("locationStamp", f.locationStamp),
+            coordText("locLastLat", f.locLastLat),
+            coordText("locLastLon", f.locLastLon),
+            stamp("locLastPublishedAt", f.locLastPublishedAt),
+            stamp("watchStamp", f.watchStamp),
+            optText("parentInviteId", f.parentInviteId),
+            stamp("parentInviteCreatedAt", f.parentInviteCreatedAt),
             MissedCallNotesCodec.encode(f.missedCalls),
-            f.tlsCertSha256 ?: "",
+            optText("tlsCertSha256", f.tlsCertSha256),
             if (f.hasJoinedLobbyOnce) "1" else "0",
-            f.dismissedAnnouncementId ?: "",
+            optText("dismissedAnnouncementId", f.dismissedAnnouncementId),
             f.kind.wire,
-            f.householdName ?: "",
+            optText("householdName", f.householdName),
         ).joinToString(SEP)
     }
 
-    fun decode(line: String): Family {
+    fun decode(line: String): Family = try {
+        decodeStrict(line)
+    } catch (e: FamilyStoreOpenException) {
+        throw e
+    } catch (e: FamilyCodecException) {
+        throw FamilyStoreOpenException(FamilyStoreOpenException.BLOCKING_MESSAGE, e)
+    }
+
+    private fun decodeStrict(line: String): Family {
         val p = line.split(SEP)
-        if (p.size < 10) throw FamilyStoreOpenException(
-            FamilyStoreOpenException.BLOCKING_MESSAGE,
-            IllegalArgumentException("family line has ${p.size} fields, expected at least 10"),
-        )
-        return try {
-        val identity = Identity(Hex.decode(p[0]), Hex.decode(p[1]), Hex.decode(p[2]), Hex.decode(p[3]), p[4], p[5], presentBool(p, 6, "enrolled", false), p[7])
-        val last = parseLastEntered(p[9])
-        val own = parseOwnTexts(p.getOrNull(10) ?: "")
-        return Family(
-            identity, p[8].takeIf { it.isNotEmpty() }, last, own,
-            p.getOrNull(11)?.takeIf { it.isNotEmpty() }, p.getOrNull(12)?.takeIf { it.isNotEmpty() },
-            locationMode = p.getOrNull(13)?.takeIf { it.isNotEmpty() } ?: LocationModes.OFF,
-            locationPrecise = presentBool(p, 14, "locationPrecise", true),
-            locationStamp = presentLong(p, 15, "locationStamp"),
-            locLastLat = presentDoubleOrNull(p, 16, "locLastLat"),
-            locLastLon = presentDoubleOrNull(p, 17, "locLastLon"),
-            locLastPublishedAt = presentLong(p, 18, "locLastPublishedAt"),
-            watchStamp = presentLong(p, 19, "watchStamp"),
-            parentInviteId = p.getOrNull(20)?.takeIf { it.isNotEmpty() },
-            parentInviteCreatedAt = presentLong(p, 21, "parentInviteCreatedAt"),
-            missedCalls = MissedCallNotesCodec.decode(p.getOrNull(22) ?: ""),
-            tlsCertSha256 = p.getOrNull(23)?.takeIf { it.isNotEmpty() },
-            hasJoinedLobbyOnce = presentBool(p, 24, "hasJoinedLobbyOnce", false),
-            dismissedAnnouncementId = p.getOrNull(25)?.takeIf { it.isNotEmpty() },
-            kind = FamilyKind.fromWire(p.getOrNull(26)),
-            householdName = p.getOrNull(27)?.takeIf { it.isNotEmpty() },
-        )
-        } catch (e: FamilyStoreOpenException) {
-            throw e
-        } catch (e: Exception) {
-            throw FamilyStoreOpenException(FamilyStoreOpenException.BLOCKING_MESSAGE, e)
+        if (p.size < 10 || p.size > FIELD_COUNT) {
+            malformed("record", "expected 10 to $FIELD_COUNT fields, found ${p.size}")
         }
+        val identity = Identity(
+            keyBytes("memberPubkey", p[0]), keyBytes("memberSecret", p[1]),
+            keyBytes("devicePubkey", p[2]), keyBytes("deviceSecret", p[3]),
+            textField("displayName", p[4]), textField("deviceLabel", p[5]),
+            boolField("enrolled", p[6]), textField("nodeBaseUrl", p[7]),
+        )
+        return Family(
+            identity, optField(p, 8, "recoverySecretHex"), lastEntered(p.getOrNull(9) ?: ""), ownTexts(p.getOrNull(10)),
+            optField(p, 11, "pairingCode"), optField(p, 12, "pairingCertHex"),
+            locationMode = modeField(p.getOrNull(13)),
+            locationPrecise = optBoolField("locationPrecise", p.getOrNull(14), true),
+            locationStamp = stampField("locationStamp", p.getOrNull(15)),
+            locLastLat = coordField("locLastLat", p.getOrNull(16)),
+            locLastLon = coordField("locLastLon", p.getOrNull(17)),
+            locLastPublishedAt = stampField("locLastPublishedAt", p.getOrNull(18)),
+            watchStamp = stampField("watchStamp", p.getOrNull(19)),
+            parentInviteId = optField(p, 20, "parentInviteId"),
+            parentInviteCreatedAt = stampField("parentInviteCreatedAt", p.getOrNull(21)),
+            missedCalls = p.getOrNull(22)?.let { MissedCallNotesCodec.decode(it) } ?: mutableMapOf(),
+            tlsCertSha256 = optField(p, 23, "tlsCertSha256"),
+            hasJoinedLobbyOnce = optBoolField("hasJoinedLobbyOnce", p.getOrNull(24), false),
+            dismissedAnnouncementId = optField(p, 25, "dismissedAnnouncementId"),
+            kind = kindField(p.getOrNull(26)),
+            householdName = optField(p, 27, "householdName"),
+        )
     }
 
-    /** A present-but-malformed field fails the open (wrapped as fatal by [decode]). */
-    private fun malformed(field: String, value: String): IllegalArgumentException =
-        IllegalArgumentException("malformed family line field $field: ${value.take(40)}")
+    private fun malformed(field: String, detail: String): Nothing =
+        throw FamilyCodecException("malformed family record field '$field': $detail")
 
-    /** Absent index (older line) loads 0; a present field must parse as a long. */
-    private fun presentLong(p: List<String>, index: Int, field: String): Long {
-        val raw = p.getOrNull(index) ?: return 0L
-        return raw.toLongOrNull() ?: throw malformed(field, raw)
-    }
+    /**
+     * The single owner of the free-text separator alphabet: `|` joins
+     * fields and newline joins lines. [text] and [textField] enforce it in
+     * both directions, and name ingress (see `householdNameAdmission` in
+     * AppViewModel) defers to it, so a name admitted at ingress can always
+     * be encoded and a decoded name can always be re-encoded.
+     */
+    fun isStorableText(value: String): Boolean =
+        value.none { it == '|' || it == '\n' || it == '\r' }
 
-    /** Absent index or empty (how [encode] writes null) loads null; a present value must be a finite double. */
-    private fun presentDoubleOrNull(p: List<String>, index: Int, field: String): Double? {
-        val raw = p.getOrNull(index) ?: return null
-        if (raw.isEmpty()) return null
-        val value = raw.toDoubleOrNull() ?: throw malformed(field, raw)
-        if (!value.isFinite()) throw malformed(field, raw)
+    private fun text(field: String, value: String): String {
+        if (!isStorableText(value)) {
+            malformed(field, "contains a separator character")
+        }
         return value
     }
 
-    /** Absent index loads [absentDefault]; a present field must be exactly `0` or `1`. */
-    private fun presentBool(p: List<String>, index: Int, field: String, absentDefault: Boolean): Boolean =
-        when (p.getOrNull(index)) {
-            null -> absentDefault
-            "0" -> false
-            "1" -> true
-            else -> throw malformed(field, p[index])
-        }
+    private fun textField(field: String, raw: String): String {
+        if (!isStorableText(raw)) malformed(field, "contains a separator character")
+        return raw
+    }
 
-    /** Every `key=long` entry must have both halves; no entry is skipped or defaulted. */
-    private fun parseLastEntered(raw: String): MutableMap<String, Long> {
+    private fun optText(field: String, value: String?): String =
+        value?.let { text(field, it) } ?: ""
+
+    private fun keyHex(field: String, bytes: ByteArray): String {
+        if (bytes.isEmpty()) malformed(field, "key material is empty")
+        return Hex.encode(bytes)
+    }
+
+    private fun stamp(field: String, value: Long): String {
+        if (value < 0) malformed(field, "negative stamps cannot be stored")
+        return value.toString()
+    }
+
+    private fun coordText(field: String, value: Double?): String {
+        if (value == null) return ""
+        if (!value.isFinite()) malformed(field, "non-finite coordinates cannot be stored")
+        return value.toString()
+    }
+
+    private fun modeText(mode: String): String {
+        if (mode !in LOCATION_MODES) malformed("locationMode", "unknown location mode")
+        return mode
+    }
+
+    private fun mapKey(field: String, key: String): String {
+        if (key.isEmpty() || key.any { it == ',' || it == '=' || it == '|' || it == '\n' || it == '\r' }) {
+            malformed(field, "map key cannot be stored in the family record")
+        }
+        return key
+    }
+
+    private fun optField(p: List<String>, index: Int, field: String): String? =
+        p.getOrNull(index)?.takeIf { it.isNotEmpty() }?.let { textField(field, it) }
+
+    private fun keyBytes(field: String, raw: String): ByteArray {
+        if (raw.isEmpty()) malformed(field, "key material is empty")
+        return try {
+            Hex.decode(raw)
+        } catch (e: IllegalArgumentException) {
+            malformed(field, "not valid hex")
+        }
+    }
+
+    private fun boolField(field: String, raw: String): Boolean = when (raw) {
+        "1" -> true
+        "0" -> false
+        else -> malformed(field, "expected 0 or 1")
+    }
+
+    private fun optBoolField(field: String, raw: String?, default: Boolean): Boolean =
+        if (raw == null) default else boolField(field, raw)
+
+    private fun stampField(field: String, raw: String?): Long {
+        if (raw == null) return 0L
+        val value = raw.toLongOrNull() ?: malformed(field, "not a valid long")
+        if (value < 0) malformed(field, "negative stamps are malformed")
+        return value
+    }
+
+    private fun coordField(field: String, raw: String?): Double? {
+        if (raw.isNullOrEmpty()) return null
+        val value = raw.toDoubleOrNull() ?: malformed(field, "not a valid number")
+        if (!value.isFinite()) malformed(field, "non-finite coordinates are malformed")
+        return value
+    }
+
+    private fun modeField(raw: String?): String {
+        if (raw == null) return LocationModes.OFF
+        if (raw !in LOCATION_MODES) malformed("locationMode", "unknown location mode")
+        return raw
+    }
+
+    private fun kindField(raw: String?): FamilyKind {
+        if (raw.isNullOrEmpty()) return FamilyKind.HOME
+        return FamilyKind.entries.firstOrNull { it.wire == raw }
+            ?: malformed("kind", "unknown family kind")
+    }
+
+    private fun lastEntered(raw: String): MutableMap<String, Long> {
         val out = mutableMapOf<String, Long>()
         if (raw.isEmpty()) return out
-        raw.split(",").forEach { entry ->
-            val parts = entry.split("=")
-            if (parts.size != 2 || parts[0].isEmpty()) throw malformed("lastEntered", entry)
-            out[parts[0]] = parts[1].toLongOrNull() ?: throw malformed("lastEntered", entry)
+        for (entry in raw.split(",")) {
+            val parts = entry.split("=", limit = 2)
+            if (parts.size != 2 || parts[0].isEmpty()) malformed("lastEntered", "malformed entry")
+            mapKey("lastEntered", parts[0])
+            val value = parts[1].toLongOrNull() ?: malformed("lastEntered", "entry value is not a valid long")
+            if (value < 0) malformed("lastEntered", "entry value is negative")
+            if (out.put(parts[0], value) != null) malformed("lastEntered", "duplicate entry key")
         }
         return out
     }
 
-    /** Every `key=base64` entry must have a key and valid Base64; no entry is skipped. */
-    private fun parseOwnTexts(raw: String): MutableMap<String, String> {
+    private fun ownTexts(raw: String?): MutableMap<String, String> {
         val out = mutableMapOf<String, String>()
-        if (raw.isEmpty()) return out
-        raw.split(",").forEach { entry ->
-            val eq = entry.indexOf('=')
-            if (eq <= 0) throw malformed("ownTexts", entry)
-            out[entry.substring(0, eq)] = String(java.util.Base64.getDecoder().decode(entry.substring(eq + 1)), Charsets.UTF_8)
+        if (raw.isNullOrEmpty()) return out
+        for (entry in raw.split(",")) {
+            val parts = entry.split("=", limit = 2)
+            if (parts.size != 2 || parts[0].isEmpty()) malformed("ownTexts", "malformed entry")
+            mapKey("ownTexts", parts[0])
+            val decoded = try {
+                String(java.util.Base64.getDecoder().decode(parts[1]), Charsets.UTF_8)
+            } catch (e: IllegalArgumentException) {
+                malformed("ownTexts", "entry value is not valid base64")
+            }
+            if (out.put(parts[0], decoded) != null) malformed("ownTexts", "duplicate entry key")
         }
         return out
     }
@@ -264,13 +418,16 @@ class FamilyStore(context: Context) {
      * and no empty/partial substitute is returned.
      */
     fun loadAll(): List<Family> {
+        // Read-your-writes barrier: every previously enqueued save is visible
+        // here, and a failed queued write surfaces instead of being lost.
+        WRITER.flush()
         val plain = decrypt() ?: run {
             // Migrate K1 single identity, if present. A present-but-corrupt
             // legacy identity throws from IdentityStore.load() instead of
             // masquerading as "no identity yet".
             val id = legacy.load() ?: return emptyList()
             val f = listOf(Family(id, legacy.recoverySecretHex()))
-            saveAll(f, 0); return f
+            enqueueSave(f, 0); return f
         }
         if (plain.isBlank()) return emptyList()
         return plain.split("\n").filter { it.isNotBlank() }.map { FamilyLineCodec.decode(it) }
@@ -278,15 +435,31 @@ class FamilyStore(context: Context) {
 
     fun activeIndex(): Int = prefs.getInt(KEY_ACTIVE, 0)
 
-    fun saveAll(families: List<Family>, active: Int) {
+    /**
+     * The only save path. The record is encoded (and thereby validated) on
+     * the caller's thread, capturing call-time state exactly as a direct
+     * save did; the encrypted blob is then written FIFO on the single
+     * writer thread shared by every [FamilyStore] instance.
+     */
+    fun enqueueSave(families: List<Family>, active: Int) {
         val plain = families.joinToString("\n") { FamilyLineCodec.encode(it) }
+        WRITER.enqueue { writePlainNow(plain, active) }
+    }
+
+    /** Queued behind every pending save, so a save can never resurrect a cleared store. */
+    fun clear() {
+        WRITER.enqueue {
+            prefs.edit().clear().apply()
+            legacy.clear()
+        }
+    }
+
+    private fun writePlainNow(plain: String, active: Int) {
         val cipher = Cipher.getInstance(TRANSFORMATION); cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
         prefs.edit().putString(KEY_IV, Base64.encodeToString(cipher.iv, Base64.NO_WRAP))
             .putString(KEY_CT, Base64.encodeToString(cipher.doFinal(plain.toByteArray(Charsets.UTF_8)), Base64.NO_WRAP))
             .putInt(KEY_ACTIVE, active).apply()
     }
-
-    fun clear() { prefs.edit().clear().apply(); legacy.clear() }
 
     /** Null only when the store is absent (both halves missing). */
     private fun decrypt(): String? {
@@ -316,6 +489,8 @@ class FamilyStore(context: Context) {
     }
 
     companion object {
+        /** Process-wide single writer shared by every FamilyStore instance. */
+        private val WRITER = FamilyWriteQueue()
         private const val PREFS = "tinyweb_families"
         private const val KEY_IV = "iv"; private const val KEY_CT = "ct"; private const val KEY_ACTIVE = "active"
         private const val ALIAS = "tinyweb_identity_key"; private const val TRANSFORMATION = "AES/GCM/NoPadding"

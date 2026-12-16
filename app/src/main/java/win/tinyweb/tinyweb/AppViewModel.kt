@@ -68,7 +68,7 @@ import win.tinyweb.wire.BackupKeyStatus
 import win.tinyweb.wire.TinyWebBackupFile
 import win.tinyweb.wire.PayloadV2
 import win.tinyweb.wire.Records
-import win.tinyweb.wire.ShareRecipientSet
+import win.tinyweb.wire.SenderSession
 import win.tinyweb.wire.NodeUrlGate
 import win.tinyweb.wire.NodeUrlMissingException
 import win.tinyweb.wire.EntryCode
@@ -87,7 +87,6 @@ import win.tinyweb.wire.CallSnapshot
 import win.tinyweb.wire.CallStateMachine
 import win.tinyweb.wire.CallStatsTracker
 import win.tinyweb.wire.Calls
-import win.tinyweb.wire.TurnCredentialsCache
 import win.tinyweb.wire.TurnCredentialsFetch
 import win.tinyweb.wire.TurnIceServer
 import win.tinyweb.wire.GroupCallJoinCheck
@@ -163,9 +162,9 @@ data class NearbyJoinerUi(
     /** The sponsor the pending began with, when it is a fledgling. */
     val fledglingSponsorMemberPubkey: String? = null,
     /** Role the approver picks/confirms for this enrollment. */
-    val selectedRole: String = "user",
+    val selectedRole: String = win.tinyweb.wire.EnrollApproval.ROLE_USER,
     /** Kind the approver picks: `resident` or `helper` (helper forces a v3 approval). */
-    val selectedMembershipKind: String = "resident",
+    val selectedMembershipKind: String = win.tinyweb.wire.EnrollApproval.KIND_RESIDENT,
     /** Sponsor the approver picks when the role is fledgling. */
     val selectedSponsorHex: String? = null,
     /** The pending's joining member pubkey, when known. */
@@ -601,8 +600,56 @@ fun backupCreateGuardError(passphrase: String, connected: Boolean): String? = wh
 /** Recovery guards, in plain words (iOS order: name first, then passphrase); null when recovery may proceed. */
 fun backupRecoveryGuardError(displayName: String, passphrase: String): String? = when {
     displayName.trim().isEmpty() -> "Enter your name."
+    !FamilyLineCodec.isStorableText(displayName.trim()) -> DISPLAY_NAME_SEPARATOR_MESSAGE
     passphrase.isEmpty() -> "Enter the passphrase for your backup file."
     else -> null
+}
+
+/** Shown when the person's own name contains a character the saved family record cannot store. */
+const val DISPLAY_NAME_SEPARATOR_MESSAGE: String =
+    "Your name can't contain a vertical bar or a line break. Choose a name without those."
+
+/** Shown when a typed household name contains a character the saved family record cannot store. */
+const val ENTERED_HOUSEHOLD_NAME_SEPARATOR_MESSAGE: String =
+    "That household name can't be saved on this phone because it contains a vertical bar or a line break. Choose a name without those."
+
+/** Shown when the family box's household name cannot be stored in the saved family record. */
+const val BOX_HOUSEHOLD_NAME_SEPARATOR_MESSAGE: String =
+    "The household name from the family box can't be saved on this phone because it contains a vertical bar or a line break. Ask a household admin to rename the household without those."
+
+/**
+ * The one ingress gate for the person's own display name entering a
+ * [Family]: null when the trimmed name can be stored verbatim, else the
+ * plain-words refusal. The separator alphabet is owned by
+ * [FamilyLineCodec.isStorableText]; this gate only owns the wording, so
+ * encode can never refuse a name this gate admitted.
+ */
+fun displayNameRefusal(trimmedName: String): String? =
+    if (FamilyLineCodec.isStorableText(trimmedName)) null else DISPLAY_NAME_SEPARATOR_MESSAGE
+
+/** Admission outcome for a household name arriving from the box or a typed rename. */
+sealed interface HouseholdNameAdmission {
+    /** No name (absent or blank): keep the last-good cached name. */
+    data object Absent : HouseholdNameAdmission
+
+    /** A storable name, trimmed as stored: may replace the cached name. */
+    data class Accepted(val name: String) : HouseholdNameAdmission
+
+    /** A present name the saved record cannot store: keep last-good and surface the refusal. */
+    data object Refused : HouseholdNameAdmission
+}
+
+/**
+ * The one ingress gate for household names entering a [Family] (box fetch,
+ * box echo, typed rename): blank reads as [HouseholdNameAdmission.Absent],
+ * a storable name as [HouseholdNameAdmission.Accepted], and a name with a
+ * separator character as [HouseholdNameAdmission.Refused] — never silently
+ * renamed or truncated. Alphabet owned by [FamilyLineCodec.isStorableText].
+ */
+fun householdNameAdmission(raw: String?): HouseholdNameAdmission {
+    val name = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return HouseholdNameAdmission.Absent
+    return if (FamilyLineCodec.isStorableText(name)) HouseholdNameAdmission.Accepted(name)
+    else HouseholdNameAdmission.Refused
 }
 
 /** Short pubkey for display: first/last 12 hex digits with an ellipsis (iOS `TinyWebHex.short`). */
@@ -630,6 +677,24 @@ fun familyRoleDisplayName(role: String): String = when (role) {
 
 /** Caption shown to a helper in that family's house (P4 helper display). */
 const val HELPER_HOUSE_CAPTION: String = "you help run this house"
+
+/** Shown when a family record cannot be saved; the change stays only in this session. */
+const val STORE_UNSAVEABLE_MESSAGE: String =
+    "Saved families on this phone couldn't be saved. Restart the app to try again."
+
+/**
+ * The encode refusal for [families], or null when every record can be
+ * saved. [persist] gates on this before enqueueing, so a record that
+ * cannot round-trip surfaces [STORE_UNSAVEABLE_MESSAGE] instead of
+ * crashing direct persist callers; name ingress keeps stored box state
+ * out of this path in the first place.
+ */
+fun familyEncodeRefusal(families: List<Family>): FamilyCodecException? = try {
+    families.forEach { FamilyLineCodec.encode(it) }
+    null
+} catch (e: FamilyCodecException) {
+    e
+}
 
 /** Plain-words membership kind (`membership_kind` on the box). */
 fun membershipKindDisplayName(kind: String?): String = when (kind?.trim()?.lowercase()) {
@@ -753,7 +818,28 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         // on an in-memory identity (shim-familystore-fatal-visible).
         if (_state.value.storeFatalMessage != null) throw FamilyStoreOpenException()
         val url = nodeUrlFor(fam) ?: throw NodeUrlMissingException()
-        return NodeClient(url, BuildConfig.TW_DEV_KEY, fam?.tlsCertSha256)
+        val c = NodeClient(url, BuildConfig.TW_DEV_KEY, fam?.tlsCertSha256)
+        // Verified rotation write-back (shim-pin-lifecycle): this is the one
+        // traffic construction site, so it is the one place a system-verified
+        // rotation reaches the pin record's owner, keyed by family id.
+        // Learning a first pin stays at setup; traffic only rotates.
+        val famId = fam?.id
+        if (famId != null && fam.tlsCertSha256 != null) {
+            c.onVerifiedPinRotation = { newPin -> persistVerifiedPin(famId, newPin) }
+        }
+        return c
+    }
+
+    /** A system-verified pin rotation for [familyId]: update that one record through [persist]. */
+    private fun persistVerifiedPin(familyId: String, newPin: String) {
+        val s = _state.value
+        val idx = s.families.indexOfFirst { it.id == familyId }
+        if (idx < 0) return
+        if (s.families[idx].tlsCertSha256 == newPin) return
+        val fams = s.families.toMutableList()
+        fams[idx] = fams[idx].copy(tlsCertSha256 = newPin)
+        _state.update { it.copy(families = fams) }
+        persist()
     }
 
     private fun persist() {
@@ -763,13 +849,31 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val s = _state.value
         // The location service/publisher may have advanced a family's stamp
         // on disk; never clobber a newer stamp with the in-memory copy.
-        val stored = try { store.loadAll() } catch (e: FamilyStoreOpenException) { enterStoreFatal(e); return }
+        val stored = try { store.loadAll() } catch (e: FamilyStoreOpenException) { enterStoreFatal(e); return } catch (e: FamilyCodecException) {
+            // A queued-write failure at the barrier: abort the save, never overwrite.
+            android.util.Log.w("FamilyStore", "save aborted; saved families could not be read: ${e.message}")
+            return
+        }
         val merged = s.families.map { f ->
             val st = stored.firstOrNull { it.id == f.id } ?: return@map f
             if (st.locationStamp > f.locationStamp) f.copy(locationStamp = st.locationStamp, locLastLat = st.locLastLat, locLastLon = st.locLastLon, locLastPublishedAt = st.locLastPublishedAt) else f
         }
         if (merged != s.families) _state.update { it.copy(families = merged) }
-        store.saveAll(merged, s.activeFamily)
+        familyEncodeRefusal(merged)?.let { refusal ->
+            surfaceSaveRefusal(refusal)
+            return
+        }
+        try {
+            store.enqueueSave(merged, s.activeFamily)
+        } catch (e: FamilyCodecException) {
+            surfaceSaveRefusal(e)
+        }
+    }
+
+    /** A family record could not be saved: log the field detail, show plain words, never crash the caller. */
+    private fun surfaceSaveRefusal(refusal: FamilyCodecException) {
+        android.util.Log.w("FamilyStore", "save refused; a family record field cannot be stored: ${refusal.message}")
+        _state.update { it.copy(error = STORE_UNSAVEABLE_MESSAGE) }
     }
 
     private fun updateActiveFamily(transform: (Family) -> Family) {
@@ -822,6 +926,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setupFounder(name: String) = run {
         val trimmed = name.trim(); require(trimmed.isNotEmpty()) { "Enter your name first." }
+        require(displayNameRefusal(trimmed) == null) { DISPLAY_NAME_SEPARATOR_MESSAGE }
         val nodeUrl = nodeUrlFor() ?: throw NodeUrlMissingException()
         val id = Identity.generate(trimmed)
         val bootstrap = NodeClient(nodeUrl, BuildConfig.TW_DEV_KEY)
@@ -847,6 +952,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         android.util.Log.i(BLE_LOG_TAG, "join flow: enroll begin requested name=${name.trim()} inviteIdPrefix=${inviteId?.take(8)} hasInviteCode=${inviteCode != null} inviteCodePrefix=${inviteCode?.take(8)}")
         require(inviteCode != null || inviteId != null) { "Scan a code first." }
         val trimmed = name.trim(); require(trimmed.isNotEmpty()) { "Enter your name first." }
+        require(displayNameRefusal(trimmed) == null) { DISPLAY_NAME_SEPARATOR_MESSAGE }
         val nodeUrl = nodeUrlFor() ?: throw NodeUrlMissingException()
         val id = Identity.generate(trimmed)
         val c = NodeClient(nodeUrl, BuildConfig.TW_DEV_KEY)
@@ -1123,7 +1229,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 isFledgling = info.isFledgling,
                 fledglingSponsorMemberPubkey = info.fledglingSponsorMemberPubkey,
                 selectedRole = previous?.selectedRole ?: win.tinyweb.wire.EnrollApproval.defaultRoleFor(info),
-                selectedMembershipKind = previous?.selectedMembershipKind ?: "resident",
+                selectedMembershipKind = previous?.selectedMembershipKind ?: win.tinyweb.wire.EnrollApproval.KIND_RESIDENT,
                 selectedSponsorHex = previous?.selectedSponsorHex
                     ?: win.tinyweb.wire.EnrollApproval.defaultSponsorFor(info),
                 memberHex = info.memberHex,
@@ -1162,7 +1268,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (_state.value.isPresenceApproving) { android.util.Log.i(BLE_LOG_TAG, "join flow: approve ignored, another approval is already running address=$address"); return }
         val nearby = _state.value.nearbyJoiners.firstOrNull { it.address == address }
         if (nearby == null) { android.util.Log.e(BLE_LOG_TAG, "join flow: approve failed, no nearby joiner row for address=$address (row already gone)"); return }
-        val pickError = approvalPickError(nearby, isFamilyFounder())
+        val pickError = win.tinyweb.wire.EnrollApproval.pickError(
+            nearby.selectedRole, nearby.selectedMembershipKind, nearby.selectedSponsorHex, isFamilyFounder(),
+        )
         if (pickError != null) {
             _state.update { it.copy(nearbyJoiners = it.nearbyJoiners.withApprovalError(address, pickError)) }
             return
@@ -1603,6 +1711,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         var users: List<NodeUser>? = null
         var groups: List<NodeGroup>? = null
         var bulletin: NodeGroup? = null
+        var householdNameRefusal: String? = null
         // Every step is a read-only GET; Bulletin only selects among the
         // groups already fetched (iOS behavior), so it is idempotent too.
         val steps = listOf(
@@ -1626,7 +1735,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 val cfg = c.householdConfig(id)
                 val full = try { c.householdConfigFull(id) } catch (e: Exception) { null }
                 // The box sends "" until a name is set; blank reads as no name.
-                val fetchedName = full?.householdName?.trim()?.takeIf { it.isNotEmpty() }
+                // A box name with a separator character is refused at ingress:
+                // the last-good cached name stays, and the refusal rides the
+                // house-load banner below instead of poisoning every save.
+                val admission = householdNameAdmission(full?.householdName)
+                val fetchedName = (admission as? HouseholdNameAdmission.Accepted)?.name
+                if (admission is HouseholdNameAdmission.Refused) {
+                    householdNameRefusal = BOX_HOUSEHOLD_NAME_SEPARATOR_MESSAGE
+                    android.util.Log.w("TinyWeb", "household name from the family box cannot be saved on this phone; keeping the last saved name")
+                }
                 if (current()) {
                     // P5: a neighborhood dataset makes this family a clan record.
                     val clanKind = ClanSpaces.kindForDatasetKind(full?.datasetKind, family()?.kind ?: FamilyKind.HOME)
@@ -1708,7 +1825,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
         if (!current()) return
         _state.update {
-            it.copy(houseLoadBanner = RefreshRetry.bannerText(failures.entries.map { e -> e.key to e.value }))
+            val banner = RefreshRetry.bannerText(failures.entries.map { e -> e.key to e.value })
+            it.copy(houseLoadBanner = listOfNotNull(banner, householdNameRefusal).joinToString(" ").takeIf { text -> text.isNotEmpty() })
         }
 
     }
@@ -1736,9 +1854,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     // ---- Photo wall (types 184 + 165 + 176) ----
 
     private fun photoSeenPrefs() =
-        getApplication<Application>().getSharedPreferences("photos_seen", android.content.Context.MODE_PRIVATE)
+        getApplication<Application>().getSharedPreferences(FamilyStateManifest.PHOTO_SEEN_PREFS, android.content.Context.MODE_PRIVATE)
 
-    private fun photoSeenKey(familyId: String): String = "photos.seen.v1.$familyId"
+    private fun photoSeenKey(familyId: String): String = FamilyStateManifest.photoSeenKey(familyId)
 
     private fun photoSeenMarker(): String? {
         val fam = family() ?: return null
@@ -2532,7 +2650,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private var callPollJob: kotlinx.coroutines.Job? = null
     private var callSince: Long = 0L
     private var pendingCandidates: MutableList<String> = mutableListOf()
-    private val turnCredentialsCache = TurnCredentialsCache()
+    private val turnCaches = FamilyStateManifest.TurnCaches()
     private var callStatsTracker: CallStatsTracker? = null
     private var callStatsJob: kotlinx.coroutines.Job? = null
     private var callStatsPosted: Boolean = false
@@ -2563,13 +2681,24 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
             override fun onIncomingCall(snapshot: CallSnapshot) { /* snapshot already published below */ }
             override fun onRemoteAnswer(sdp: String) {
-                try { callEngine?.setRemoteAnswer(sdp) } catch (e: Exception) { }
+                try { callEngine?.setRemoteAnswer(sdp) } catch (e: Exception) {
+                    // Terminal SDP failure (synchronous throw before the
+                    // engine's async observer): same single owner surface as
+                    // engine onMediaFailure — failOneToOneCall below.
+                    android.util.Log.e(CALL_LOG_TAG, "call: applying remote answer failed: ${e.message}", e)
+                    failOneToOneCall("Could not apply the other phone's call setup. Try again.")
+                    return
+                }
                 flushPendingCandidates()
             }
             override fun onRemoteCandidate(payloadJson: String) {
                 val engine = callEngine
                 if (engine == null) synchronized(pendingCandidates) { pendingCandidates.add(payloadJson) }
-                else try { engine.addRemoteCandidate(payloadJson) } catch (e: Exception) { }
+                // Non-terminal: a single candidate failure is logged by the
+                // engine (its owner); this guard only catches a throw
+                // escaping the engine. Terminal ICE failure ends/restarts
+                // via onMediaFailed, never from one candidate.
+                else try { engine.addRemoteCandidate(payloadJson) } catch (e: Exception) { android.util.Log.e(CALL_LOG_TAG, "call: adding remote ICE candidate failed: ${e.message}", e) }
             }
             override fun onMissedCall(peerMemberHex: String, callIdHex: String, isVideo: Boolean) {
                 markMissedCall(peerMemberHex, isVideo)
@@ -2590,10 +2719,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 val m = callMachine ?: return
                 if (m.snapshot.phase == CallPhase.IDLE) return
                 android.util.Log.i(CALL_LOG_TAG, "reconnecting: requesting ICE restart offer attempt=${m.snapshot.restartAttempts}")
+                // Non-terminal per attempt: the call machine owns bounded
+                // restart retries (MAX_RESTART_ATTEMPTS, then it ends the
+                // call as connection-lost). Failing the call here would
+                // break that owner; the failed attempt is logged instead.
                 try { callEngine?.createRestartOffer() } catch (e: Exception) { android.util.Log.e(CALL_LOG_TAG, "reconnecting: create restart offer failed: ${e.message}", e) }
             }
             override fun onRemoteRestart(sdp: String) {
                 android.util.Log.i(CALL_LOG_TAG, "reconnecting: remote restart offer received, applying and answering")
+                // Non-terminal per attempt for a synchronous throw here:
+                // async SDP failures inside the engine surface via
+                // onMediaFailure/failOneToOneCall, and the machine's
+                // reconnect grace bounds retries before ending the call.
                 try { callEngine?.setRemoteOfferAndAnswer(sdp) } catch (e: Exception) { android.util.Log.e(CALL_LOG_TAG, "reconnecting: applying restart offer failed: ${e.message}", e) }
             }
             override fun onSnapshot(snapshot: CallSnapshot) {
@@ -2638,7 +2775,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val id = identity() ?: return emptyList()
         val now = System.currentTimeMillis() / 1000
         return when (val result = withContext(Dispatchers.IO) {
-            TurnCredentialsFetch.resolve(turnCredentialsCache, now) { client().turnCredentials(id) }
+            TurnCredentialsFetch.resolve(turnCaches.cacheFor(id.memberHex()), now) { client().turnCredentials(id) }
         }) {
             is TurnCredentialsFetch.Result.Relay -> {
                 val servers = result.credentials.allIceServers()
@@ -2710,10 +2847,24 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /**
+     * The one 1:1 terminal-failure surface: the session owner (call machine)
+     * ends the call and the UI renders [UiState.callError]. Every terminal
+     * ICE/SDP failure — engine async `onMediaFailure` or a synchronous throw
+     * applying remote SDP — routes here; no call site invents its own error
+     * state or string beyond the message the engine already chose.
+     */
+    private fun failOneToOneCall(message: String) {
+        _state.update { it.copy(callError = message) }
+        callMachine?.endCall()
+    }
+
     private fun flushPendingCandidates() {
         val engine = callEngine ?: return
         val queued = synchronized(pendingCandidates) { pendingCandidates.toList().also { pendingCandidates.clear() } }
-        queued.forEach { try { engine.addRemoteCandidate(it) } catch (e: Exception) { } }
+        // Non-terminal per candidate (see onRemoteCandidate): the engine
+        // logs candidate failures at the peer-connection owner.
+        queued.forEach { try { engine.addRemoteCandidate(it) } catch (e: Exception) { android.util.Log.e(CALL_LOG_TAG, "call: adding queued remote ICE candidate failed: ${e.message}", e) } }
     }
 
     private fun closeCallEngine() {
@@ -2721,18 +2872,25 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val engine = callEngine
         callEngine = null
         if (engine != null) {
-            try { engine.close() } catch (e: Exception) { }
+            // Teardown must never block hang-up; the engine logs each
+            // per-step close failure itself. This guard only catches a
+            // throw escaping close() wholesale.
+            try { engine.close() } catch (e: Exception) { android.util.Log.e(CALL_LOG_TAG, "call: closing call engine failed: ${e.message}", e) }
         }
         _state.update { it.copy(callMuted = false, callCameraOn = true, callSpeakerOn = false) }
     }
 
     /** Bind the overlay's renderers to the live engine (called by the call UI). */
     fun bindCallLocalRenderer(local: org.webrtc.SurfaceViewRenderer?) {
-        try { callEngine?.setLocalRenderer(local) } catch (e: Exception) { }
+        // Non-terminal: a failed attach leaves audio-only video; the UI
+        // rebinds when either side appears, and the engine logs sink
+        // removal failures at its owner.
+        try { callEngine?.setLocalRenderer(local) } catch (e: Exception) { android.util.Log.e(CALL_LOG_TAG, "call: binding local renderer failed: ${e.message}", e) }
     }
 
     fun bindCallRemoteRenderer(remote: org.webrtc.SurfaceViewRenderer?) {
-        try { callEngine?.setRemoteRenderer(remote) } catch (e: Exception) { }
+        // Non-terminal, same ownership as bindCallLocalRenderer above.
+        try { callEngine?.setRemoteRenderer(remote) } catch (e: Exception) { android.util.Log.e(CALL_LOG_TAG, "call: binding remote renderer failed: ${e.message}", e) }
     }
 
     fun callEngineEglContext(): org.webrtc.EglBase.Context? = callEngine?.eglContext
@@ -2751,8 +2909,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 callMachine?.onMediaFailed(System.currentTimeMillis() / 1000)
             }
             override fun onMediaFailure(message: String) {
-                _state.update { it.copy(callError = message) }
-                callMachine?.endCall()
+                failOneToOneCall(message)
             }
         })
         callEngine = engine
@@ -2973,9 +3130,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                             if (row.createdAt > callSince) callSince = row.createdAt
                         }
                         machine.tick(now)
-                        groupPairs.values.forEach { pair -> try { pair.machine.tick(now) } catch (e: Exception) { } }
+                        // Non-terminal: a throwing pair tick must not kill the
+                        // shared call poll; the next tick retries the machine.
+                        groupPairs.values.forEach { pair -> try { pair.machine.tick(now) } catch (e: Exception) { android.util.Log.e(CALL_LOG_TAG, "group call: pair tick failed peer=${pair.peerMemberHex}: ${e.message}", e) } }
                     }
-                    try { refreshGroupCallNotesSuspending() } catch (e: FamilyStoreOpenException) { throw e } catch (e: Exception) { }
+                    // Non-terminal: group-call notes refresh retries on the next poll tick.
+                    try { refreshGroupCallNotesSuspending() } catch (e: FamilyStoreOpenException) { throw e } catch (e: Exception) { android.util.Log.w(CALL_LOG_TAG, "group call: refreshing call notes failed, will retry on next poll: ${e.message}") }
                     val myGroup = myGroupCallGroupHex
                     if (_state.value.inGroupCall && myGroup != null) {
                         val roster = groupRosters[myGroup.lowercase()]
@@ -3212,7 +3372,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(groupCallError = null) }
         viewModelScope.launch {
             try {
-                try { refreshGroupCallNotesSuspending() } catch (e: Exception) { }
+                // Non-terminal: notes refresh retries on the call poll; joining proceeds on the roster read below.
+                try { refreshGroupCallNotesSuspending() } catch (e: Exception) { android.util.Log.w(CALL_LOG_TAG, "group call: refreshing call notes on join failed, will retry on poll: ${e.message}") }
                 val roster = rosterFor(group.groupIdHex)
                 when (roster.joinCheck(id.memberHex())) {
                     GroupCallJoinCheck.FULL -> { _state.update { it.copy(groupCallError = GroupCalls.FULL_MESSAGE) }; return@launch }
@@ -3295,11 +3456,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         groupPairs.clear()
         groupPairPeerByCallId.clear()
         for (pair in pairs) {
-            try { pair.machine.endCall() } catch (e: Exception) { }
-            try { pair.engine?.close() } catch (e: Exception) { }
+            // Teardown guards: leaving must end every pair locally even if
+            // one machine/engine throws; failures are logged per pair.
+            try { pair.machine.endCall() } catch (e: Exception) { android.util.Log.e(CALL_LOG_TAG, "group call: ending pair on leave failed peer=${pair.peerMemberHex}: ${e.message}", e) }
+            try { pair.engine?.close() } catch (e: Exception) { android.util.Log.e(CALL_LOG_TAG, "group call: closing pair engine on leave failed peer=${pair.peerMemberHex}: ${e.message}", e) }
         }
         myGroupCallGroupHex = null
         groupPairEndedPeers.clear()
+        groupCallRelayServers = emptyList()
         _state.update { it.copy(inGroupCall = false, groupCallGroupIdHex = "", groupCallTiles = emptyList(), callMuted = false, callCameraOn = true, groupCallMinimized = false) }
         publishGroupCallUi()
     }
@@ -3321,11 +3485,40 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         updateGroupCallTiles()
     }
 
+    /**
+     * The one group-pair terminal-failure surface: the pair machine (session
+     * owner) ends via [CallStateMachine.endCall] — its `onCallEnded` removes
+     * the pair and closes the engine — and the UI renders [UiState.groupCallError].
+     * Engine async `onMediaFailure` and synchronous remote-SDP throws both
+     * route here; no pair call site invents its own error state.
+     */
+    private fun failGroupPair(pair: GroupPair, message: String) {
+        android.util.Log.w(CALL_LOG_TAG, "group call media failure: $message")
+        _state.update { it.copy(groupCallError = message) }
+        // The pair machine stays the owner of ending: endCall on an active
+        // pair publishes IDLE and fires onCallEnded (pair removal + engine
+        // close). A throw here is logged, not swallowed — the pair tile
+        // refresh still runs so the UI never spins on a stale pair.
+        try { pair.machine.endCall() } catch (e: Exception) { android.util.Log.e(CALL_LOG_TAG, "group call: ending failed pair failed peer=${pair.peerMemberHex}: ${e.message}", e); updateGroupCallTiles() }
+        if (groupPairs[pair.peerMemberHex] === pair) {
+            // endCall on an active pair fires onCallEnded (removal above).
+            // An INCOMING pair declines without onCallEnded and a
+            // never-activated pair has nothing to end, so both still sit in
+            // the map here: remove them through the same teardown owner
+            // (disconnectGroupPair) and record the peer as ended so mesh
+            // reconcile does not spin reconnecting a dead engine.
+            groupPairEndedPeers.add(pair.peerMemberHex)
+            disconnectGroupPair(pair.peerMemberHex)
+        }
+    }
+
     private fun disconnectGroupPair(peerHex: String) {
         val pair = groupPairs.remove(peerHex.lowercase()) ?: return
         groupPairPeerByCallId.entries.removeAll { it.value == peerHex.lowercase() }
-        try { pair.machine.endCall() } catch (e: Exception) { }
-        try { pair.engine?.close() } catch (e: Exception) { }
+        // Teardown guards: ending/closing a departing pair must never block
+        // mesh reconcile; the engine logs per-step close failures itself.
+        try { pair.machine.endCall() } catch (e: Exception) { android.util.Log.e(CALL_LOG_TAG, "group call: ending departing pair failed peer=${pair.peerMemberHex}: ${e.message}", e) }
+        try { pair.engine?.close() } catch (e: Exception) { android.util.Log.e(CALL_LOG_TAG, "group call: closing departing pair engine failed peer=${pair.peerMemberHex}: ${e.message}", e) }
         updateGroupCallTiles()
     }
 
@@ -3358,14 +3551,22 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
             override fun onRemoteAnswer(sdp: String) {
                 val pair = groupPairs[plan.peerMemberHex] ?: return
-                try { pair.engine?.setRemoteAnswer(sdp) } catch (e: Exception) { }
+                try { pair.engine?.setRemoteAnswer(sdp) } catch (e: Exception) {
+                    // Terminal SDP failure (synchronous throw): same single
+                    // owner surface as engine onMediaFailure — failGroupPair.
+                    android.util.Log.e(CALL_LOG_TAG, "group call: applying remote answer failed peer=${plan.peerMemberHex}: ${e.message}", e)
+                    failGroupPair(pair, "Could not apply the other phone's call setup. Try again.")
+                    return
+                }
                 flushGroupPairCandidates(pair)
             }
             override fun onRemoteCandidate(payloadJson: String) {
                 val pair = groupPairs[plan.peerMemberHex] ?: return
                 val engine = pair.engine
                 if (engine == null) synchronized(pair.pendingCandidates) { pair.pendingCandidates.add(payloadJson) }
-                else try { engine.addRemoteCandidate(payloadJson) } catch (e: Exception) { }
+                // Non-terminal per candidate (see 1:1 onRemoteCandidate):
+                // the engine logs candidate failures at its owner.
+                else try { engine.addRemoteCandidate(payloadJson) } catch (e: Exception) { android.util.Log.e(CALL_LOG_TAG, "group call: adding remote ICE candidate failed peer=${plan.peerMemberHex}: ${e.message}", e) }
             }
             override fun onMissedCall(peerMemberHex: String, callIdHex: String, isVideo: Boolean) {
                 // No missed-call notes for group calls: the room summary is the record.
@@ -3374,16 +3575,22 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 val pair = groupPairs.remove(plan.peerMemberHex) ?: return
                 groupPairEndedPeers.add(plan.peerMemberHex)
                 groupPairPeerByCallId.entries.removeAll { it.value == plan.peerMemberHex }
-                try { pair.engine?.close() } catch (e: Exception) { }
+                // Teardown guard: the pair is already removed above; a close
+                // failure is logged and never blocks tile refresh.
+                try { pair.engine?.close() } catch (e: Exception) { android.util.Log.e(CALL_LOG_TAG, "group call: closing ended pair engine failed peer=${plan.peerMemberHex}: ${e.message}", e) }
                 updateGroupCallTiles()
             }
             override fun onRequestRestart() {
                 val pair = groupPairs[plan.peerMemberHex] ?: return
-                try { pair.engine?.createRestartOffer() } catch (e: Exception) { }
+                // Non-terminal per attempt (see 1:1 onRequestRestart): the
+                // pair machine owns bounded restart retries and ending.
+                try { pair.engine?.createRestartOffer() } catch (e: Exception) { android.util.Log.e(CALL_LOG_TAG, "group call: create restart offer failed peer=${plan.peerMemberHex}: ${e.message}", e) }
             }
             override fun onRemoteRestart(sdp: String) {
                 val pair = groupPairs[plan.peerMemberHex] ?: return
-                try { pair.engine?.setRemoteOfferAndAnswer(sdp) } catch (e: Exception) { }
+                // Non-terminal per attempt for a synchronous throw (see 1:1
+                // onRemoteRestart): async failures surface via failGroupPair.
+                try { pair.engine?.setRemoteOfferAndAnswer(sdp) } catch (e: Exception) { android.util.Log.e(CALL_LOG_TAG, "group call: applying restart offer failed peer=${plan.peerMemberHex}: ${e.message}", e) }
             }
             override fun onSnapshot(snapshot: CallSnapshot) { updateGroupCallTiles() }
         }, logger = { msg -> android.util.Log.i(CALL_LOG_TAG, msg) })
@@ -3420,7 +3627,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 // Non-initiators wait for the pair invite and auto-answer it.
             } catch (e: Exception) {
-                android.util.Log.w(CALL_LOG_TAG, "group call pair connect failed: ${e.message}")
+                // Terminal pair setup failure: surface through the one
+                // group-pair owner (failGroupPair) instead of stranding a
+                // registered pair on a dead engine that reconcile never retries.
+                android.util.Log.e(CALL_LOG_TAG, "group call: pair connect failed peer=${plan.peerMemberHex}: ${e.message}", e)
+                failGroupPair(pair, "Could not start voice with someone in the group call.")
             }
         }
     }
@@ -3445,13 +3656,19 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 applyGroupCallToggles(pair)
                 engine.setRemoteOfferAndAnswer(remoteSdp)
             } catch (e: Exception) {
-                android.util.Log.w(CALL_LOG_TAG, "group call pair answer failed: ${e.message}")
+                // Terminal pair answer failure: same single owner surface
+                // (failGroupPair) — the ringing pair ends/declines and the
+                // error renders instead of the pair spinning in INCOMING.
+                android.util.Log.e(CALL_LOG_TAG, "group call: pair answer failed peer=${pair.peerMemberHex}: ${e.message}", e)
+                failGroupPair(pair, "Could not answer voice with someone in the group call.")
             }
         }
     }
 
     private fun newGroupPairEngine(pair: GroupPair, onLocal: (sdp: String, isOffer: Boolean) -> Unit): WebRtcCallEngine {
-        try { pair.engine?.close() } catch (e: Exception) { }
+        // Teardown guard: replacing a pair engine must not fail because the
+        // old engine's close threw; the engine logs per-step failures.
+        try { pair.engine?.close() } catch (e: Exception) { android.util.Log.e(CALL_LOG_TAG, "group call: closing replaced pair engine failed peer=${pair.peerMemberHex}: ${e.message}", e) }
         val engine = WebRtcCallEngine(getApplication(), object : WebRtcCallEngine.Listener {
             override fun onLocalDescription(sdp: String, isOffer: Boolean) = onLocal(sdp, isOffer)
             override fun onLocalCandidate(payloadJson: String) { pair.machine.onLocalCandidate(payloadJson) }
@@ -3459,8 +3676,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             override fun onMediaDisconnected() { pair.machine.onMediaDisconnected(System.currentTimeMillis() / 1000) }
             override fun onMediaFailed() { pair.machine.onMediaFailed(System.currentTimeMillis() / 1000) }
             override fun onMediaFailure(message: String) {
-                android.util.Log.w(CALL_LOG_TAG, "group call media failure: $message")
-                try { pair.machine.endCall() } catch (e: Exception) { }
+                failGroupPair(pair, message)
             }
         })
         pair.engine = engine
@@ -3470,11 +3686,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private fun flushGroupPairCandidates(pair: GroupPair) {
         val engine = pair.engine ?: return
         val queued = synchronized(pair.pendingCandidates) { pair.pendingCandidates.toList().also { pair.pendingCandidates.clear() } }
-        queued.forEach { try { engine.addRemoteCandidate(it) } catch (e: Exception) { } }
+        // Non-terminal per candidate (see 1:1 onRemoteCandidate): the engine
+        // logs candidate failures at the peer-connection owner.
+        queued.forEach { try { engine.addRemoteCandidate(it) } catch (e: Exception) { android.util.Log.e(CALL_LOG_TAG, "group call: adding queued remote ICE candidate failed peer=${pair.peerMemberHex}: ${e.message}", e) } }
     }
 
     private fun applyGroupCallToggles(pair: GroupPair) {
-        try { pair.engine?.setMuted(_state.value.callMuted) } catch (e: Exception) { }
+        // Non-terminal: mute is re-applied on every toggle and engine start;
+        // the engine logs track failures at its owner.
+        try { pair.engine?.setMuted(_state.value.callMuted) } catch (e: Exception) { android.util.Log.e(CALL_LOG_TAG, "group call: applying mute to pair failed peer=${pair.peerMemberHex}: ${e.message}", e) }
     }
 
     /** Route one polled signal row to a group pair. True when it was a group-call signal. */
@@ -3568,7 +3788,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Leave the voice lobby: posts the 177 leave record and tears down the mesh. */
     fun leaveLobby() {
         viewModelScope.launch {
-            try { lobbySession.leave() } catch (e: Exception) { }
+            // Teardown guard: leaving must reset lobby UI state even if
+            // leave() throws past its own record-failure handling. The
+            // failure is logged; LobbySession surfaces record failures via
+            // lobbyError at its owner before any throw escapes.
+            try { lobbySession.leave() } catch (e: Exception) { android.util.Log.e(CALL_LOG_TAG, "lobby: leave failed: ${e.message}", e) }
             _state.update { it.copy(inLobby = false, lobbyMuted = false, lobbyAudioRoute = CallAudioPolicy.LOBBY_DEFAULT_ROUTE) }
             refreshLobbyPresence()
         }
@@ -3576,7 +3800,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setLobbyMuted(muted: Boolean) {
         _state.update { it.copy(lobbyMuted = muted) }
-        try { lobbySession.setMuted(muted) } catch (e: Exception) { }
+        // Non-terminal: LobbySession logs per-peer failures at its owner;
+        // mute re-applies on the next toggle. This guard never surfaces a
+        // second lobby error for a toggle.
+        try { lobbySession.setMuted(muted) } catch (e: Exception) { android.util.Log.e(CALL_LOG_TAG, "lobby: setting mute=$muted failed: ${e.message}", e) }
     }
 
     /** Who is in the game-room voice lobby right now; drives the occupant line and, while joined, the mesh. */
@@ -3602,27 +3829,35 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Change where lobby audio plays; applies to every live lobby engine at once. */
     fun setLobbyAudioRoute(route: CallAudioPolicy.LobbyAudioRoute) {
         _state.update { it.copy(lobbyAudioRoute = route) }
-        try { lobbySession.setAudioRoute(route) } catch (e: Exception) { }
+        // Non-terminal: route re-applies on the next change/engine start;
+        // LobbySession logs per-peer failures at its owner.
+        try { lobbySession.setAudioRoute(route) } catch (e: Exception) { android.util.Log.e(CALL_LOG_TAG, "lobby: setting audio route=$route failed: ${e.message}", e) }
     }
 
     /** Mute for the group call: flips my audio track on every pair; remote audio is never degraded. */
     fun setGroupCallMuted(muted: Boolean) {
         _state.update { it.copy(callMuted = muted) }
-        groupPairs.values.forEach { try { it.engine?.setMuted(muted) } catch (e: Exception) { } }
+        // Non-terminal per pair: engines log track failures at their owner;
+        // one pair must not block muting the rest.
+        groupPairs.values.forEach { pair -> try { pair.engine?.setMuted(muted) } catch (e: Exception) { android.util.Log.e(CALL_LOG_TAG, "group call: setting mute=$muted failed peer=${pair.peerMemberHex}: ${e.message}", e) } }
     }
 
     fun setGroupCallCameraOn(on: Boolean) {
         _state.update { it.copy(callCameraOn = on) }
-        groupPairs.values.forEach { try { it.engine?.setCameraOn(on) } catch (e: Exception) { } }
+        // Non-terminal per pair, same ownership as setGroupCallMuted above.
+        groupPairs.values.forEach { pair -> try { pair.engine?.setCameraOn(on) } catch (e: Exception) { android.util.Log.e(CALL_LOG_TAG, "group call: setting camera on=$on failed peer=${pair.peerMemberHex}: ${e.message}", e) } }
     }
 
     fun bindGroupCallRemoteRenderer(memberHex: String, renderer: org.webrtc.SurfaceViewRenderer?) {
-        try { groupPairs[memberHex.lowercase()]?.engine?.setRemoteRenderer(renderer) } catch (e: Exception) { }
+        // Non-terminal: a failed attach leaves that tile audio-only; the UI
+        // rebinds when the pair engine appears.
+        try { groupPairs[memberHex.lowercase()]?.engine?.setRemoteRenderer(renderer) } catch (e: Exception) { android.util.Log.e(CALL_LOG_TAG, "group call: binding remote renderer failed peer=${memberHex.lowercase()}: ${e.message}", e) }
     }
 
     fun bindGroupCallLocalRenderer(renderer: org.webrtc.SurfaceViewRenderer?) {
         // One local preview, bound to the first pair engine that has local video.
-        try { groupPairs.values.firstOrNull()?.engine?.setLocalRenderer(renderer) } catch (e: Exception) { }
+        // Non-terminal: a failed attach loses only the preview; rebinds retry.
+        try { groupPairs.values.firstOrNull()?.engine?.setLocalRenderer(renderer) } catch (e: Exception) { android.util.Log.e(CALL_LOG_TAG, "group call: binding local renderer failed: ${e.message}", e) }
     }
 
     fun groupCallEglContext(): org.webrtc.EglBase.Context? =
@@ -3991,12 +4226,19 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     // ---- Crazy Eights salts and automatic reveals ----
 
     private fun eightsPrefs() =
-        getApplication<Application>().getSharedPreferences("eights", android.content.Context.MODE_PRIVATE)
+        getApplication<Application>().getSharedPreferences(FamilyStateManifest.EIGHTS_PREFS, android.content.Context.MODE_PRIVATE)
 
-    /** The salt lives only on this phone, under the game
-     *  id, until it is revealed. */
+    /** The salt lives only on this phone, under the owning family
+     *  and game id (manifest key), until it is revealed. A
+     *  pre-manifest global key is adopted into the owner-keyed name
+     *  on this read and deleted. */
     fun crazySalt(gameIdHex: String): ByteArray? {
-        val hex = eightsPrefs().getString("salt.$gameIdHex", null) ?: return null
+        val familyId = family()?.id ?: return null
+        val hex = FamilyStateManifest.namespacedOrAdoptLegacy(
+            eightsPrefs(),
+            FamilyStateManifest.crazySaltKey(familyId, gameIdHex),
+            FamilyStateManifest.legacyCrazySaltKey(gameIdHex),
+        ) ?: return null
         return Hex.decode(hex)
     }
 
@@ -4006,7 +4248,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun commitCrazyEights(game: win.tinyweb.wire.FoldedGame) = run {
         val id = identity() ?: return@run
         val salt = ByteArray(32) { kotlin.random.Random.nextInt(0, 256).toByte() }
-        eightsPrefs().edit().putString("salt.${game.gameIdHex}", Hex.encode(salt)).apply()
+        eightsPrefs().edit().putString(FamilyStateManifest.crazySaltKey(id.memberHex(), game.gameIdHex), Hex.encode(salt)).apply()
         val hash = win.tinyweb.wire.CrazyEights.saltCommitment(
             Hex.decode(game.gameIdHex), id.memberPubkey, salt,
         )
@@ -4119,14 +4361,24 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     // ---- Battleship local fleets and automatic answers ----
 
     private fun battleshipPrefs() =
-        getApplication<Application>().getSharedPreferences("battleship", android.content.Context.MODE_PRIVATE)
+        getApplication<Application>().getSharedPreferences(FamilyStateManifest.BATTLESHIP_PREFS, android.content.Context.MODE_PRIVATE)
 
-    /** The fleet and salt live only on this phone, under the
-     *  game id, until the end-of-game reveal. */
+    /** The fleet and salt live only on this phone, under the owning
+     *  family and game id (manifest keys), until the end-of-game
+     *  reveal. Pre-manifest global keys are adopted on this read. */
     fun battleshipLocalFleet(gameIdHex: String): Pair<ByteArray, List<win.tinyweb.wire.Battleship.Ship>>? {
+        val familyId = family()?.id ?: return null
         val prefs = battleshipPrefs()
-        val saltHex = prefs.getString("salt.$gameIdHex", null) ?: return null
-        val fleetHex = prefs.getString("fleet.$gameIdHex", null) ?: return null
+        val saltHex = FamilyStateManifest.namespacedOrAdoptLegacy(
+            prefs,
+            FamilyStateManifest.battleshipSaltKey(familyId, gameIdHex),
+            FamilyStateManifest.legacyBattleshipSaltKey(gameIdHex),
+        ) ?: return null
+        val fleetHex = FamilyStateManifest.namespacedOrAdoptLegacy(
+            prefs,
+            FamilyStateManifest.battleshipFleetKey(familyId, gameIdHex),
+            FamilyStateManifest.legacyBattleshipFleetKey(gameIdHex),
+        ) ?: return null
         val fleet = win.tinyweb.wire.Battleship.decodeFleet(Hex.decode(fleetHex)) ?: return null
         return Hex.decode(saltHex) to fleet
     }
@@ -4136,9 +4388,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         salt: ByteArray,
         fleet: List<win.tinyweb.wire.Battleship.Ship>,
     ) {
+        val familyId = family()?.id ?: return
         battleshipPrefs().edit()
-            .putString("salt.$gameIdHex", Hex.encode(salt))
-            .putString("fleet.$gameIdHex", Hex.encode(win.tinyweb.wire.Battleship.fleetBytes(fleet)))
+            .putString(FamilyStateManifest.battleshipSaltKey(familyId, gameIdHex), Hex.encode(salt))
+            .putString(FamilyStateManifest.battleshipFleetKey(familyId, gameIdHex), Hex.encode(win.tinyweb.wire.Battleship.fleetBytes(fleet)))
             .apply()
     }
 
@@ -4440,6 +4693,29 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(chatLines = lines.map { l -> l.copy(reactions = badgesByTarget[l.id] ?: emptyList()) }) }
     }
 
+    /**
+     * Own sender session for a group send: fetch B4 distribution first (iOS
+     * `ensureSession` order), refuse an empty audience, then create the
+     * session and distribute shares.
+     */
+    private fun ensureOwnGroupSessionForSend(
+        gs: GroupSessions,
+        c: NodeClient,
+        id: Identity,
+        groupIdHex: String,
+    ): SenderSession {
+        gs.ownSession(groupIdHex)?.let { return it }
+        val recipients = Chat.fetchGroupShareRecipientsForNewSession(c, id, groupIdHex)
+        val groupIdBytes = Hex.decode(groupIdHex)
+        val now = System.currentTimeMillis() / 1000
+        val (created, root) = gs.createOwn(groupIdBytes)
+        val shareWarnings = Chat.distributeSessionShares(
+            id, recipients, groupIdBytes, created.sessionId, root, now,
+        ) { env -> c.submitContent(id, env) }
+        for (warning in shareWarnings) android.util.Log.w("TinyWeb", warning)
+        return created
+    }
+
     fun sendMessage(text: String) {
         val id = identity() ?: return; val trimmed = text.trim(); if (trimmed.isEmpty()) return
         val s = _state.value; val replyId = s.replyTo?.id; val payload = PayloadV2.encode(trimmed, replyId)
@@ -4447,41 +4723,42 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val c = client(); val now = System.currentTimeMillis() / 1000
             val group = s.chatGroup
             if (group != null) {
-                val gs = groupSessions ?: GroupSessions(id).also { groupSessions = it }
-                var session = gs.ownSession(group.groupIdHex)
-                if (session == null) {
-                    val (created, root) = gs.createOwn(Hex.decode(group.groupIdHex))
-                    session = created
-                    val recipients = try { c.groupShareRecipients(id, group.groupIdHex) } catch (e: Exception) { ShareRecipientSet(emptyList(), emptyList()) }
-                    // Device shares, then one share per box reader (member=device=reader).
-                    // A failed share is a warning; distributeSessionShares throws only
-                    // when every attempted share failed, so the send fails loudly then.
-                    val shareWarnings = Chat.distributeSessionShares(id, recipients, Hex.decode(group.groupIdHex), created.sessionId, root, now) { env -> c.submitContent(id, env) }
-                    for (warning in shareWarnings) android.util.Log.w("TinyWeb", warning)
-                    // Also share to own device so own session is on record.
+                try {
+                    val gs = groupSessions ?: GroupSessions(id).also { groupSessions = it }
+                    val session = ensureOwnGroupSessionForSend(gs, c, id, group.groupIdHex)
+                    val replyTs = s.replyTo?.timestamp ?: 0L
+                    val groupIdBytes = Hex.decode(group.groupIdHex)
+                    val msg = Chat.buildSessionMessage(
+                        id, session, group.membersHex.map { Hex.decode(it) }, trimmed, now,
+                        replyToTimestamp = replyTs,
+                    )
+                    gs.rememberPayload(msg, GroupMessagePayload(trimmed, groupIdBytes, replyToTimestamp = replyTs))
+                    family()?.ownTexts?.put(ThreadIds.itemId(msg), trimmed)
+                    c.submitMessage(id, msg); persist()
+                    _state.update { it.copy(replyTo = null) }
+                    loadChatInternal()
+                } catch (e: FamilyStoreOpenException) {
+                    // Store-open failures block the app; they are never a
+                    // per-message error over an assumed empty store.
+                    enterStoreFatal(e)
+                } catch (e: Exception) {
+                    android.util.Log.e("TinyWeb", "group message send failed: ${HumanError.detail(e)}", e)
+                    _state.update { it.copy(error = HumanError.forThrowable(e)) }
                 }
-                val replyTs = s.replyTo?.timestamp ?: 0L
-                val groupIdBytes = Hex.decode(group.groupIdHex)
-                val msg = Chat.buildSessionMessage(
-                    id, session, group.membersHex.map { Hex.decode(it) }, trimmed, now,
-                    replyToTimestamp = replyTs,
-                )
-                gs.rememberPayload(msg, GroupMessagePayload(trimmed, groupIdBytes, replyToTimestamp = replyTs))
-                family()?.ownTexts?.put(ThreadIds.itemId(msg), trimmed)
-                c.submitMessage(id, msg); persist()
             } else {
                 val partner = s.chatPartner ?: return@run
                 c.submitMessage(id, Chat.buildDirectMessage(id, Hex.decode(partner.pubkeyHex), payload, now))
+                _state.update { it.copy(replyTo = null) }
+                loadChatInternal()
             }
-            _state.update { it.copy(replyTo = null) }
-            loadChatInternal()
         }
     }
 
     // ---- Chat media (direct threads only; bench order: prepare ->
     // encrypt -> announce (165) -> PUT -> message with media_ref) ----
 
-    /** Decrypted chat-media bytes in memory only, keyed by blob id hex. */
+    /** Decrypted chat-media bytes in memory only, keyed by owning
+     *  family id + blob id hex (FamilyStateManifest.chatMediaCacheKey). */
     private val chatMediaCache = mutableMapOf<String, ByteArray>()
 
     fun chatMediaResolution(blobIdHex: String): ChatMediaResolutionUi =
@@ -4607,14 +4884,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     c.submitContent(id, envelope)
                     c.putBlob(id, Hex.encode(encrypted.blobId), encrypted.blobBytes)
                     val gs = groupSessions ?: GroupSessions(id).also { groupSessions = it }
-                    var session = gs.ownSession(group.groupIdHex)
-                    if (session == null) {
-                        val (created, root) = gs.createOwn(Hex.decode(group.groupIdHex))
-                        session = created
-                        val recipients = try { c.groupShareRecipients(id, group.groupIdHex) } catch (e: Exception) { ShareRecipientSet(emptyList(), emptyList()) }
-                        val shareWarnings = Chat.distributeSessionShares(id, recipients, Hex.decode(group.groupIdHex), created.sessionId, root, now) { env -> c.submitContent(id, env) }
-                        for (warning in shareWarnings) android.util.Log.w("TinyWeb", warning)
-                    }
+                    val session = ensureOwnGroupSessionForSend(gs, c, id, group.groupIdHex)
                     val replyTs = _state.value.replyTo?.timestamp ?: 0L
                     val groupIdBytes = Hex.decode(group.groupIdHex)
                     val trimmed = caption.trim()
@@ -4647,14 +4917,21 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Fetches + decrypts one message's blob into one of the four bench states. Cached successes are not refetched. */
     fun resolveChatMedia(blobIdHex: String) {
         val blobId = blobIdHex.lowercase()
-        if (chatMediaCache.containsKey(blobId)) {
+        val id = identity() ?: return
+        val familyId = id.memberHex()
+        val cacheKey = FamilyStateManifest.chatMediaCacheKey(familyId, blobId)
+        if (chatMediaCache.containsKey(cacheKey)) {
             _state.update {
                 it.copy(chatMediaByBlob = it.chatMediaByBlob + (blobId to ChatMediaResolutionUi(ChatMediaState.READY, it.chatMediaByBlob[blobId]?.kind)))
             }
             return
         }
-        val id = identity() ?: return
         viewModelScope.launch {
+            // A switch/forget mid-fetch must not repaint the old
+            // family's media into the new family's chat (manifest
+            // cleared the projection); the keyed byte cache keeps the
+            // result under its owning family either way.
+            val stillActiveFamily = { family()?.id?.equals(familyId, ignoreCase = true) == true }
             try {
                 // (announcement, plaintext, pending404): a 404 fetch is the pending state, never thrown.
                 val (announcement, plaintext, pending404) = withContext(Dispatchers.IO) {
@@ -4675,7 +4952,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 val kind = announcement?.kind
                 if (pending404) {
-                    _state.update {
+                    if (stillActiveFamily()) _state.update {
                         it.copy(chatMediaByBlob = it.chatMediaByBlob + (blobId to ChatMediaResolutionUi(
                             ChatMedia.resolveMediaState(announcement, 404, false), kind,
                         )))
@@ -4683,20 +4960,21 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     return@launch
                 }
                 if (announcement != null && announcement.deleted) {
-                    _state.update {
+                    if (stillActiveFamily()) _state.update {
                         it.copy(chatMediaByBlob = it.chatMediaByBlob + (blobId to ChatMediaResolutionUi(ChatMediaState.REMOVED, announcement.kind)))
                     }
                     return@launch
                 }
                 if (plaintext == null) throw ChatMediaError.DecryptFailed()
-                chatMediaCache[blobId] = plaintext
+                chatMediaCache[cacheKey] = plaintext
                 if (kind == "video") {
                     val file = withContext(Dispatchers.IO) {
                         val ext = if ((announcement?.filename ?: "").lowercase().endsWith(".webm")) "webm" else "mp4"
-                        val f = java.io.File(getApplication<Application>().cacheDir, "chatmedia-$blobId.$ext")
+                        val f = java.io.File(getApplication<Application>().cacheDir, FamilyStateManifest.chatMediaFileName(familyId, blobId, ext))
                         if (!f.exists()) f.writeBytes(plaintext)
                         f
                     }
+                    if (!stillActiveFamily()) return@launch
                     _state.update {
                         it.copy(
                             chatMediaByBlob = it.chatMediaByBlob + (blobId to ChatMediaResolutionUi(ChatMediaState.READY, kind)),
@@ -4706,14 +4984,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 } else {
                     val bmp = android.graphics.BitmapFactory.decodeByteArray(plaintext, 0, plaintext.size)
                     if (bmp != null) {
-                        _state.update {
+                        if (stillActiveFamily()) _state.update {
                             it.copy(
                                 chatMediaByBlob = it.chatMediaByBlob + (blobId to ChatMediaResolutionUi(ChatMediaState.READY, kind)),
                                 chatMediaImages = it.chatMediaImages + (blobId to bmp),
                             )
                         }
                     } else {
-                        _state.update {
+                        if (stillActiveFamily()) _state.update {
                             it.copy(chatMediaByBlob = it.chatMediaByBlob + (blobId to ChatMediaResolutionUi(ChatMediaState.READY, kind)))
                         }
                     }
@@ -4721,7 +4999,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             } catch (e: Exception) {
                 android.util.Log.w("TinyWebChatMedia", "chat media resolve failed blob=${blobId.take(8)}: ${HumanError.detail(e)}")
                 val message = (e as? ChatMediaError)?.plainMessage ?: e.message
-                _state.update {
+                if (stillActiveFamily()) _state.update {
                     it.copy(chatMediaByBlob = it.chatMediaByBlob + (blobId to ChatMediaResolutionUi(
                         ChatMedia.resolveMediaState(null, 200, true), null, message,
                     )))
@@ -5264,8 +5542,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             _state.update { it.copy(remoteInviteError = "Only the founder may issue a remote invite") }
             return
         }
-        if (role == "fledgling" && sponsorHex.isNullOrBlank()) {
-            _state.update { it.copy(remoteInviteError = "Pick a sponsor for the fledgling first.") }
+        val pickError = win.tinyweb.wire.EnrollApproval.pickError(role, kind, sponsorHex, isFamilyFounder())
+        if (pickError != null) {
+            _state.update { it.copy(remoteInviteError = pickError) }
             return
         }
         val id = identity() ?: return
@@ -5367,6 +5646,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val name = displayName.trim()
         if (name.isEmpty()) {
             _state.update { it.copy(remoteJoinError = "Enter your name.") }
+            return
+        }
+        if (displayNameRefusal(name) != null) {
+            _state.update { it.copy(remoteJoinError = DISPLAY_NAME_SEPARATOR_MESSAGE) }
             return
         }
         val trimmedWords = words.map { it.trim() }
@@ -5737,8 +6020,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             _state.update { it.copy(familyPermissionsError = "You cannot change this person's role.") }
             return
         }
-        if (role == "fledgling" && sponsorHex.isNullOrBlank()) {
-            _state.update { it.copy(familyPermissionsError = "A fledgling needs a sponsor: pick a sponsor first.") }
+        val pickError = win.tinyweb.wire.EnrollApproval.pickError(role, null, sponsorHex, isFamilyFounder())
+        if (pickError != null) {
+            _state.update { it.copy(familyPermissionsError = pickError) }
             return
         }
         val id = identity() ?: return
@@ -5873,6 +6157,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             _state.update { it.copy(familyPermissionsError = "Only a household admin may rename the household.") }
             return
         }
+        if (!FamilyLineCodec.isStorableText(trimmed)) {
+            _state.update { it.copy(familyPermissionsError = ENTERED_HOUSEHOLD_NAME_SEPARATOR_MESSAGE) }
+            return
+        }
         val id = identity() ?: return
         val familyIndex = _state.value.activeFamily
         _state.update { it.copy(familyPermissionsError = null, isFamilyAdminBusy = true) }
@@ -5880,9 +6168,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 val stored = withContext(Dispatchers.IO) { client().setHouseholdConfigFull(id, null, trimmed) }
                 if (_state.value.activeFamily != familyIndex) return@launch
-                val storedName = stored.householdName?.trim()?.takeIf { it.isNotEmpty() }
-                if (storedName != null) updateActiveFamily { it.copy(householdName = storedName) }
-                _state.update { it.copy(householdName = storedName, enabledApps = stored.enabledApps, datasetKind = stored.datasetKind) }
+                when (val admission = householdNameAdmission(stored.householdName)) {
+                    is HouseholdNameAdmission.Accepted -> {
+                        updateActiveFamily { it.copy(householdName = admission.name) }
+                        _state.update { it.copy(householdName = admission.name, enabledApps = stored.enabledApps, datasetKind = stored.datasetKind) }
+                    }
+                    is HouseholdNameAdmission.Absent ->
+                        _state.update { it.copy(householdName = null, enabledApps = stored.enabledApps, datasetKind = stored.datasetKind) }
+                    is HouseholdNameAdmission.Refused -> {
+                        android.util.Log.w("TinyWeb", "household name from the family box cannot be saved on this phone; keeping the last saved name")
+                        _state.update { it.copy(familyPermissionsError = BOX_HOUSEHOLD_NAME_SEPARATOR_MESSAGE, enabledApps = stored.enabledApps, datasetKind = stored.datasetKind) }
+                    }
+                }
             } catch (e: Exception) {
                 if (_state.value.activeFamily != familyIndex) return@launch
                 _state.update { it.copy(familyPermissionsError = HumanError.forThrowable(e)) }
@@ -6078,6 +6375,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (index !in fams.indices) return
         val removed = fams.removeAt(index)
         PushRegistrar.unregister(getApplication(), listOf(removed))
+        // Manifest: erase exactly the removed family's durable and
+        // cached state, whichever family is active afterwards.
+        FamilyStateManifest.eraseFamilyDurableState(getApplication(), removed.id)
+        FamilyStateManifest.eraseChatMediaForFamily(chatMediaCache, removed.id)
+        FamilyStateManifest.deleteChatMediaFiles(
+            getApplication<Application>().cacheDir, removed.id,
+        )
+        turnCaches.eraseFamily(removed.id)
         val wasActive = index == _state.value.activeFamily
         val newActive = when {
             fams.isEmpty() -> 0
@@ -6090,21 +6395,33 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             groupSessions = null; configRefusalShown = false
             stopJoinerPresence(); stopPolling(); stopTvPolling(); cancelTvAutoOff(); stopCallPolling()
             callMachine?.endCall(); callMachine = null; callSince = 0L; closeCallEngine()
+            if (lobbySession.isJoined) {
+                viewModelScope.launch { try { lobbySession.leave() } catch (e: Exception) { } }
+            }
+            FamilyStateManifest.deleteActiveTempFiles(getApplication())
         }
         val next = fams.getOrNull(newActive)?.identity
         val missed = fams.getOrNull(newActive)?.missedCalls?.toMap() ?: emptyMap()
-        _state.update {
-            it.copy(
-                families = fams,
-                activeFamily = newActive,
-                missedCalls = missed,
-                screen = when {
-                    fams.isEmpty() -> Screen.FIRST_RUN
-                    next?.enrolled == true -> Screen.HOUSE
-                    else -> Screen.PENDING
-                },
-                pairingCode = fams.getOrNull(newActive)?.pairingCode,
-            )
+        val screen = when {
+            fams.isEmpty() -> Screen.FIRST_RUN
+            next?.enrolled == true -> Screen.HOUSE
+            else -> Screen.PENDING
+        }
+        _state.update { state ->
+            if (wasActive) {
+                // Active family changed: clear exactly the manifest.
+                FamilyStateManifest.cleared(state, newActive, fams, missed, screen)
+            } else {
+                // Active family unchanged: list/index bookkeeping only
+                // (same screen/missed/pairing recompute as before).
+                state.copy(
+                    families = fams,
+                    activeFamily = newActive,
+                    missedCalls = missed,
+                    screen = screen,
+                    pairingCode = fams.getOrNull(newActive)?.pairingCode,
+                )
+            }
         }
         if (wasActive && next?.enrolled == true) {
             groupSessions = GroupSessions(next)
@@ -6123,11 +6440,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val fams = _state.value.families; val id = fams.getOrNull(index)?.identity
         stopJoinerPresence(); stopPolling(); stopTvPolling(); cancelTvAutoOff(); stopCallPolling()
         callMachine?.endCall(); callMachine = null; callSince = 0L; closeCallEngine()
+        if (lobbySession.isJoined) {
+            viewModelScope.launch { try { lobbySession.leave() } catch (e: Exception) { } }
+        }
+        FamilyStateManifest.deleteActiveTempFiles(getApplication())
         val missed = fams.getOrNull(index)?.missedCalls?.toMap() ?: emptyMap()
         val screen = if (id?.enrolled == true) Screen.HOUSE else Screen.PENDING
         _state.update {
             it.clearedForFamilySwitch(index, fams, missed, screen)
-                .copy(call = CallSnapshot(), callError = null)
         }
         val boxUrl = NodeUrlGate.resolvedBaseUrl(id?.nodeBaseUrl.orEmpty(), _state.value.nodeUrl)
         persist(); syncLocationRuntime()
@@ -6143,14 +6463,20 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val (code, body) = client().setHouseholdConfig(id, apps)
             if (code in 200..299) {
                 val stored = try { win.tinyweb.wire.FamilyAdmin.parseHouseholdConfig(body) } catch (e: Exception) { null }
-                val storedName = stored?.householdName?.trim()?.takeIf { it.isNotEmpty() }
-                if (storedName != null && family()?.displayHouseholdName != storedName) {
-                    updateActiveFamily { it.copy(householdName = storedName) }
+                val admission = householdNameAdmission(stored?.householdName)
+                val acceptedName = (admission as? HouseholdNameAdmission.Accepted)?.name
+                if (acceptedName != null && family()?.displayHouseholdName != acceptedName) {
+                    updateActiveFamily { it.copy(householdName = acceptedName) }
+                }
+                if (admission is HouseholdNameAdmission.Refused) {
+                    android.util.Log.w("TinyWeb", "household name from the family box cannot be saved on this phone; keeping the last saved name")
                 }
                 _state.update {
                     it.copy(
-                        enabledApps = stored?.enabledApps ?: apps, configRefusal = null, notice = "Household sections updated.",
-                        householdName = storedName ?: it.householdName,
+                        enabledApps = stored?.enabledApps ?: apps,
+                        configRefusal = if (admission is HouseholdNameAdmission.Refused) BOX_HOUSEHOLD_NAME_SEPARATOR_MESSAGE else null,
+                        notice = "Household sections updated.",
+                        householdName = acceptedName ?: it.householdName,
                         datasetKind = stored?.datasetKind ?: it.datasetKind,
                     )
                 }
@@ -6162,5 +6488,5 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun resetAll() { PushRegistrar.unregister(getApplication(), _state.value.families); ActiveCallRegistry.clear(); stopPolling(); stopCallPolling(); teardownGroupCallLocal(); groupRosters.clear(); groupCallNotesSeen.clear(); groupPairIds.clear(); cancelTvAutoOff(); callMachine = null; closeCallEngine(); stopJoinerPresence(); stopParentPresence(); unregisterWhileListener(); try { LocationService.sync(getApplication()) } catch (e: Exception) { }; knownPending.clear(); sightings = emptyList(); store.clear(); try { getApplication<Application>().stopService(android.content.Intent(getApplication(), LocationService::class.java)) } catch (e: Exception) { }; groupSessions = null; _state.update { UiState(nodeUrl = it.nodeUrl) } }
+    fun resetAll() { PushRegistrar.unregister(getApplication(), _state.value.families); ActiveCallRegistry.clear(); stopPolling(); stopCallPolling(); teardownGroupCallLocal(); groupRosters.clear(); groupCallNotesSeen.clear(); groupPairIds.clear(); cancelTvAutoOff(); callMachine = null; closeCallEngine(); stopJoinerPresence(); stopParentPresence(); unregisterWhileListener(); try { LocationService.sync(getApplication()) } catch (e: Exception) { }; knownPending.clear(); sightings = emptyList(); FamilyStateManifest.clearAllDurableState(getApplication()); FamilyStateManifest.clearAllTempFiles(getApplication()); turnCaches.clearAll(); chatMediaCache.clear(); if (lobbySession.isJoined) { viewModelScope.launch { try { lobbySession.leave() } catch (e: Exception) { } } }; store.clear(); try { getApplication<Application>().stopService(android.content.Intent(getApplication(), LocationService::class.java)) } catch (e: Exception) { }; groupSessions = null; _state.update { UiState(nodeUrl = it.nodeUrl) } }
 }

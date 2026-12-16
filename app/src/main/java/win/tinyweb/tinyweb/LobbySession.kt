@@ -52,14 +52,22 @@ class LobbySession(
     private var myDeviceHex: String = ""
     private var currentOccupants: List<NodeLobbyOccupant> = emptyList()
     private var iceServers: List<TurnIceServer> = emptyList()
+    // Identity/client captured at join: leave always goes to the box
+    // actually joined, even if the active family switched first
+    // (FamilyStateManifest active-change clear).
+    private var joinedIdentity: Identity? = null
+    private var joinedClient: NodeClient? = null
 
     suspend fun join() {
         if (isJoined) return
         val identity = identityProvider() ?: throw IllegalStateException("Not ready to join the lobby.")
+        val client = clientProvider()
         myDeviceHex = identity.deviceHex().lowercase()
         iceServers = iceServersProvider()
         val envelope = LobbyRecords.buildPresenceEnvelope(identity, Lobby.ACTION_JOIN)
-        withContext(Dispatchers.IO) { clientProvider().submitContent(identity, envelope) }
+        withContext(Dispatchers.IO) { client.submitContent(identity, envelope) }
+        joinedIdentity = identity
+        joinedClient = client
         isJoined = true
         isMuted = false
         startHeartbeatLoop()
@@ -70,11 +78,14 @@ class LobbySession(
         if (!isJoined) return
         isJoined = false
         heartbeatJob?.cancel(); heartbeatJob = null
-        val identity = identityProvider()
-        if (identity != null) {
+        val identity = joinedIdentity
+        val client = joinedClient
+        joinedIdentity = null
+        joinedClient = null
+        if (identity != null && client != null) {
             try {
                 val envelope = LobbyRecords.buildPresenceEnvelope(identity, Lobby.ACTION_LEAVE)
-                withContext(Dispatchers.IO) { clientProvider().submitContent(identity, envelope) }
+                withContext(Dispatchers.IO) { client.submitContent(identity, envelope) }
             } catch (e: Exception) {
                 Log.e(CALL_LOG_TAG, "lobby: leave record failed: ${e.message}", e)
                 onError("Could not tell the lobby you left — check your connection.")
@@ -85,16 +96,21 @@ class LobbySession(
         tearDownPeers()
         processedSignalKeys.clear()
         currentOccupants = emptyList()
+        iceServers = emptyList()
         Log.i(CALL_LOG_TAG, "lobby: left game-room lobby")
     }
 
     fun setMuted(muted: Boolean) {
         isMuted = muted
-        peers.values.forEach { peer -> try { peer.engine?.setMuted(muted) } catch (e: Exception) { } }
+        // Non-terminal per peer: the engine logs track failures at its
+        // owner, mute re-applies on the next toggle/engine start, and one
+        // peer must not block muting the rest. No lobbyError for a toggle.
+        peers.values.forEach { peer -> try { peer.engine?.setMuted(muted) } catch (e: Exception) { Log.e(CALL_LOG_TAG, "lobby: setting mute=$muted failed peer=${peer.deviceHex}: ${e.message}", e) } }
     }
 
     fun setAudioRoute(route: CallAudioPolicy.LobbyAudioRoute) {
-        peers.values.forEach { peer -> try { peer.engine?.setLobbyAudioRoute(route) } catch (e: Exception) { } }
+        // Non-terminal per peer, same ownership as setMuted above.
+        peers.values.forEach { peer -> try { peer.engine?.setLobbyAudioRoute(route) } catch (e: Exception) { Log.e(CALL_LOG_TAG, "lobby: setting audio route=$route failed peer=${peer.deviceHex}: ${e.message}", e) } }
     }
 
     /** Pull mesh sync + signals for the latest occupant list (iOS `poll`). Called on the 3 s game poll while joined. */
@@ -195,7 +211,12 @@ class LobbySession(
                 val peer = peers[peerHex]
                 val engine = peer?.engine
                 if (engine != null && peer.remoteSet) {
-                    try { engine.addRemoteCandidate(signal.data) } catch (e: Exception) { }
+                    // Non-terminal per candidate: the engine logs candidate
+                    // failures at its owner and other candidates continue;
+                    // marking the signal processed below is correct because
+                    // re-delivery of this one candidate would fail the same
+                    // way. Terminal ICE failure surfaces via onMediaFailed.
+                    try { engine.addRemoteCandidate(signal.data) } catch (e: Exception) { Log.e(CALL_LOG_TAG, "lobby: adding remote ICE candidate failed peer=$peerHex: ${e.message}", e) }
                 } else if (peer != null) {
                     synchronized(peer.pendingCandidates) { peer.pendingCandidates.add(signal.data) }
                 } else {
@@ -224,8 +245,23 @@ class LobbySession(
                 scope.launch { sendSignal(peerHex, Lobby.KIND_ICE, payloadJson) }
             }
             override fun onMediaConnected() {}
-            override fun onMediaDisconnected() {}
-            override fun onMediaFailed() {}
+            // Non-terminal: DISCONNECTED is transient — the peer may recover
+            // to CONNECTED, or escalate to FAILED, which lands in
+            // onMediaFailed below as the terminal lobby event. Lobby has no
+            // reconnect-grace owner, so this is logged, never silent.
+            override fun onMediaDisconnected() {
+                Log.w(CALL_LOG_TAG, "lobby: media disconnected (non-terminal, ICE DISCONNECTED may recover) peer=$peerHex")
+            }
+            // Terminal at the lobby owner: PeerConnectionState.FAILED (and
+            // CLOSED) arrives here, not via onMediaFailure. Surface through
+            // the existing lobby error and tear down via disconnect() — the
+            // existing teardown owner — so poll() recreates the peer instead
+            // of connect() early-returning on the dead engine forever.
+            override fun onMediaFailed() {
+                Log.e(CALL_LOG_TAG, "lobby: media failed (ICE FAILED) peer=$peerHex")
+                onError("Lobby voice hit a problem — you may not hear everyone.")
+                disconnect(peerHex)
+            }
             override fun onMediaFailure(message: String) {
                 Log.w(CALL_LOG_TAG, "lobby: media failure: $message")
                 onError("Lobby voice hit a problem — you may not hear everyone.")
@@ -252,13 +288,19 @@ class LobbySession(
 
     private fun disconnect(deviceHex: String) {
         val peer = peers.remove(deviceHex.lowercase()) ?: return
-        try { peer.engine?.close() } catch (e: Exception) { }
+        // Teardown guard: the peer is already removed; a close failure is
+        // logged and never blocks mesh sync. The engine logs per-step
+        // close failures at its owner.
+        try { peer.engine?.close() } catch (e: Exception) { Log.e(CALL_LOG_TAG, "lobby: closing departing peer engine failed peer=${peer.deviceHex}: ${e.message}", e) }
     }
 
     private fun flushCandidates(peer: Peer) {
         val engine = peer.engine ?: return
         val queued = synchronized(peer.pendingCandidates) { peer.pendingCandidates.toList().also { peer.pendingCandidates.clear() } }
-        queued.forEach { json -> try { engine.addRemoteCandidate(json) } catch (e: Exception) { } }
+        // Non-terminal per candidate (see KIND_ICE handling): the engine
+        // logs candidate failures at its owner; terminal failure surfaces
+        // via onMediaFailure/onMediaFailed/onError, never from one queued candidate.
+        queued.forEach { json -> try { engine.addRemoteCandidate(json) } catch (e: Exception) { Log.e(CALL_LOG_TAG, "lobby: adding queued remote ICE candidate failed peer=${peer.deviceHex}: ${e.message}", e) } }
     }
 
     private suspend fun sendSignal(toDeviceHex: String, kind: String, data: String) {
@@ -281,7 +323,9 @@ class LobbySession(
     private fun tearDownPeers() {
         val all = peers.values.toList()
         peers.clear()
-        all.forEach { peer -> try { peer.engine?.close() } catch (e: Exception) { } }
+        // Teardown guard (see disconnect): every peer close is attempted
+        // and failures are logged per peer; leave() must never strand peers.
+        all.forEach { peer -> try { peer.engine?.close() } catch (e: Exception) { Log.e(CALL_LOG_TAG, "lobby: closing peer engine on leave failed peer=${peer.deviceHex}: ${e.message}", e) } }
     }
 
     companion object {

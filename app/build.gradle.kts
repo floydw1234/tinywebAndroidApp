@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -5,34 +7,50 @@ plugins {
     id("com.google.gms.google-services")
 }
 
-// Dev-bench API key, build-time only (mirrors the iPhone dev build's
-// Local.xcconfig). Read from the webui checkout's gitignored .env.local;
-// absent file/variable yields an empty key (no header on the wire).
+// Dev-bench API key, build-time only (audit CL-2). This script is the
+// sole owner of build configuration; the key itself is owned by the
+// developer's gitignored local.properties (project-relative, same file
+// AGP reads for sdk.dir) under tw.dev.key. Only the debug build type
+// consumes it below; defaultConfig pins "" so release/CI always ship
+// the no-key behavior (NodeClient sends no x-api-key header). Absent
+// file/key yields "". A present-but-unreadable local.properties fails
+// the build: silently dropping the key would mask a broken dev setup.
 val twDevKey: String = run {
-    val envFile = File(System.getProperty("user.home"), "TinyWebC-wt-webui/webui/.env.local")
-    if (!envFile.isFile) {
+    val localProperties = rootProject.file("local.properties")
+    if (!localProperties.isFile) {
         ""
     } else {
-        envFile.readLines().firstNotNullOfOrNull { raw ->
-            val line = raw.trim()
-            if (line.isEmpty() || line.startsWith("#") || !line.contains('=')) {
-                null
-            } else {
-                val key = line.substringBefore('=').trim()
-                if (key != "TW_DEV_KEY") {
-                    null
-                } else {
-                    line.substringAfter('=').trim()
-                        .removeSurrounding("\"")
-                        .removeSurrounding("'")
-                }
-            }
-        } ?: ""
+        val properties = Properties()
+        try {
+            localProperties.inputStream().use { properties.load(it) }
+        } catch (e: Exception) {
+            throw GradleException(
+                "Cannot read ${localProperties.absolutePath} (set tw.dev.key there for debug builds, or remove the file)",
+                e,
+            )
+        }
+        (properties.getProperty("tw.dev.key") ?: "").trim()
     }
 }
 
-fun String.asJavaStringLiteral(): String =
-    "\"" + replace("\\", "\\\\").replace("\"", "\\\"") + "\""
+fun String.asJavaStringLiteral(): String = buildString {
+    append('"')
+    for (c in this@asJavaStringLiteral) {
+        when (c) {
+            '\\' -> append("\\\\")
+            '"' -> append("\\\"")
+            '\n' -> append("\\n")
+            '\r' -> append("\\r")
+            '\t' -> append("\\t")
+            else -> if (c.code < 0x20 || c.code == 0x7F) {
+                append("\\u%04x".format(c.code))
+            } else {
+                append(c)
+            }
+        }
+    }
+    append('"')
+}
 
 android {
     packaging {
@@ -52,10 +70,14 @@ android {
         targetSdk = 36
         versionCode = 1
         versionName = "0.1.0"
-        buildConfigField("String", "TW_DEV_KEY", twDevKey.asJavaStringLiteral())
+        // Release/CI default: no dev key. Only debug overrides this.
+        buildConfigField("String", "TW_DEV_KEY", "\"\"")
     }
 
     buildTypes {
+        getByName("debug") {
+            buildConfigField("String", "TW_DEV_KEY", twDevKey.asJavaStringLiteral())
+        }
         release {
             isMinifyEnabled = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
