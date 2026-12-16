@@ -134,6 +134,21 @@ class ChatMediaTest {
         assertEquals(0x0A.toByte(), DirectMessage("a caption", blobId, 0L).serialize()[0])
     }
 
+    @Test fun decodeChatPayloadAcceptsBenchExplicitZeroReplyTimestamp() {
+        val blobId = Crypto.sha256(byteArrayOf(0xab.toByte(), 0xcd.toByte()))
+        val androidWire = DirectMessage("crossproof bench photo caption", blobId, 0L).serialize()
+        val benchWire = androidWire + byteArrayOf(0x18, 0x00) // field 3, varint 0 (protobufjs default)
+        assertFalse(benchWire.contentEquals(androidWire))
+        val androidDecoded = ChatMedia.decodeChatPayload(androidWire)
+        assertTrue(androidDecoded.isMedia)
+        assertEquals("crossproof bench photo caption", androidDecoded.text)
+        assertArrayEquals(blobId, androidDecoded.mediaRef)
+        val benchDecoded = ChatMedia.decodeChatPayload(benchWire)
+        assertTrue(benchDecoded.isMedia)
+        assertEquals(androidDecoded.text, benchDecoded.text)
+        assertArrayEquals(blobId, benchDecoded.mediaRef)
+    }
+
     @Test fun directMediaMessageEndToEndDecryptsForRecipient() {
         val alice = Identity.generate("Alice")
         val bob = Identity.generate("Bob")

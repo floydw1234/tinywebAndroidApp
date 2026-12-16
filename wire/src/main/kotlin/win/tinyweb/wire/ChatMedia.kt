@@ -207,23 +207,71 @@ object ChatMedia {
 
     /**
      * Decodes a decrypted chat payload (bench decodeChatPayload). A
-     * DirectMessage protobuf reading is accepted only when it
-     * re-encodes to the exact input bytes; anything else is legacy
-     * payload text for PayloadV2 to interpret.
+     * DirectMessage protobuf reading is accepted when the wire shape
+     * matches our canonical encoding or protobufjs-style explicit
+     * zero defaults (e.g. reply_to_timestamp=0); anything else is
+     * legacy payload text for PayloadV2 to interpret.
      */
     fun decodeChatPayload(plaintext: ByteArray): DecodedChatPayload {
-        try {
-            val decoded = DirectMessage.parse(plaintext)
-            val mediaRef = if (decoded.mediaRef.isEmpty()) null else decoded.mediaRef
-            val reencoded = DirectMessage(decoded.text, mediaRef ?: ByteArray(0), decoded.replyToTimestamp).serialize()
-            if (reencoded.contentEquals(plaintext)) {
-                return DecodedChatPayload(decoded.text, mediaRef, mediaRef != null)
-            }
-        } catch (e: Exception) {
-            // Fall through to raw text.
-        }
-        return DecodedChatPayload(String(plaintext, Charsets.UTF_8), null, false)
+        val decoded = parseDirectMessageWire(plaintext) ?: return legacyChatPayload(plaintext)
+        if (!directMessageWireMatchesInput(plaintext, decoded)) return legacyChatPayload(plaintext)
+        val mediaRef = if (decoded.mediaRef.isEmpty()) null else decoded.mediaRef
+        return DecodedChatPayload(decoded.text, mediaRef, mediaRef != null)
     }
+
+    private fun legacyChatPayload(plaintext: ByteArray): DecodedChatPayload =
+        DecodedChatPayload(String(plaintext, Charsets.UTF_8), null, false)
+
+    /** Parse a DirectMessage only when [bytes] are fully consumed (no trailing garbage). */
+    private fun parseDirectMessageWire(bytes: ByteArray): DirectMessage? {
+        try {
+            var text = ""
+            var media = ByteArray(0)
+            var replyTs = 0L
+            val r = ProtoReader(bytes)
+            while (true) {
+                val tag = r.nextTag() ?: break
+                when (tag.first) {
+                    1 -> {
+                        if (tag.second != 2) return null
+                        text = String(r.readBytes(), Charsets.UTF_8)
+                    }
+                    2 -> {
+                        if (tag.second != 2) return null
+                        media = r.readBytes()
+                    }
+                    3 -> {
+                        if (tag.second != 0) return null
+                        replyTs = r.readVarintValue()
+                    }
+                    else -> r.skip(tag.second)
+                }
+            }
+            if (r.hasRemaining) return null
+            return DirectMessage(text, media, replyTs)
+        } catch (_: Exception) {
+            return null
+        }
+    }
+
+    /**
+     * Canonical Kotlin encoding omits zero default varints; bench protobufjs
+     * may include them (crossproof defect: trailing `1800` for field 3 = 0).
+     */
+    private fun directMessageWireMatchesInput(plaintext: ByteArray, decoded: DirectMessage): Boolean {
+        val canonical = DirectMessage(decoded.text, decoded.mediaRef, decoded.replyToTimestamp).serialize()
+        if (canonical.contentEquals(plaintext)) return true
+        if (decoded.replyToTimestamp != 0L) return false
+        val explicitZeroReply = ProtoWriter.concat(
+            ProtoWriter.stringField(1, decoded.text),
+            ProtoWriter.bytesField(2, decoded.mediaRef),
+            proto3ExplicitZeroVarintField(3),
+        )
+        return explicitZeroReply.contentEquals(plaintext)
+    }
+
+    private fun proto3ExplicitZeroVarintField(field: Int): ByteArray =
+        ProtoWriter.concat(ProtoWriter.tag(field, 0), ProtoWriter.varint(0L))
 
     /** The four render states from observable facts only (bench resolveMediaState). */
     fun resolveMediaState(announcement: BlobAnnouncement?, fetchStatus: Int?, decryptFailed: Boolean): ChatMediaState {
