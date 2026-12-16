@@ -19,11 +19,12 @@ class WatchTvCouchContractTest {
     @Test
     fun watchTvOnShapeParsesEveryBoxField() {
         // Box handle_watch_tv, Ok(Some) branch, in field order.
-        val json = """{"item_id":"11111111111111111111111111111111","status":"playing","position_seconds":42,"stamped_at":1700000100,"remote_member_pubkey":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","remote_device_pubkey":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","session_id":"22222222222222222222222222222222","updated_at":1700000200,"actor_member_pubkey":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","actor_device_pubkey":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}"""
+        val json = """{"item_id":"11111111111111111111111111111111","status":"playing","position_seconds":42,"playback_rate":1.5,"stamped_at":1700000100,"remote_member_pubkey":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","remote_device_pubkey":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","session_id":"22222222222222222222222222222222","updated_at":1700000200,"actor_member_pubkey":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","actor_device_pubkey":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}"""
         val row = NodeClient.parseTvStateRow(json)
         assertEquals("11111111111111111111111111111111", row.itemIdHex)
         assertEquals("playing", row.status)
         assertEquals(42L, row.positionSeconds)
+        assertEquals(1.5, row.playbackRate, 0.0)
         assertEquals(1700000100L, row.stampedAt)
         assertEquals("aa".repeat(32), row.remoteMemberHex)
         assertEquals("bb".repeat(32), row.remoteDeviceHex)

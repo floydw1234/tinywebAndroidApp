@@ -8,7 +8,7 @@ package win.tinyweb.wire
  * locally from (position_seconds, stamped_at).
  */
 
-/** TvState (content.proto fields 1-11). Empty item_id + "off" = TV off. */
+/** TvState (content.proto fields 1-12). Empty item_id + "off" = TV off. */
 data class TvState(
     val itemId: ByteArray = ByteArray(0),
     val status: String = "off",
@@ -21,6 +21,7 @@ data class TvState(
     val actorMemberPubkey: ByteArray = ByteArray(0),
     val actorDevicePubkey: ByteArray = ByteArray(0),
     val signature: ByteArray = ByteArray(0),
+    val playbackRate: Double = 0.0,
 ) {
     fun serialize(): ByteArray = ProtoWriter.concat(
         ProtoWriter.bytesField(1, itemId),
@@ -34,6 +35,7 @@ data class TvState(
         ProtoWriter.bytesField(9, actorMemberPubkey),
         ProtoWriter.bytesField(10, actorDevicePubkey),
         ProtoWriter.bytesField(11, signature),
+        ProtoWriter.doubleField(12, playbackRate),
     )
 
     companion object {
@@ -41,6 +43,7 @@ data class TvState(
             var item = ByteArray(0); var status = ""; var pos = 0L; var stamped = 0L
             var rm = ByteArray(0); var rd = ByteArray(0); var session = ByteArray(0)
             var updated = 0L; var am = ByteArray(0); var ad = ByteArray(0); var sig = ByteArray(0)
+            var playback = 0.0
             val r = ProtoReader(bytes)
             while (true) {
                 val (f, wt) = r.nextTag() ?: break
@@ -56,10 +59,11 @@ data class TvState(
                     9 -> am = r.readBytes()
                     10 -> ad = r.readBytes()
                     11 -> sig = r.readBytes()
+                    12 -> playback = java.lang.Double.longBitsToDouble(r.readFixed64())
                     else -> r.skip(wt)
                 }
             }
-            return TvState(item, status, pos, stamped, rm, rd, session, updated, am, ad, sig)
+            return TvState(item, status, pos, stamped, rm, rd, session, updated, am, ad, sig, playback)
         }
     }
 }
@@ -155,6 +159,7 @@ data class TvStateRow(
     val itemIdHex: String, val status: String, val positionSeconds: Long, val stampedAt: Long,
     val remoteMemberHex: String, val remoteDeviceHex: String, val sessionIdHex: String,
     val updatedAt: Long, val actorMemberHex: String, val actorDeviceHex: String,
+    val playbackRate: Double = 1.0,
 ) {
     val isOn: Boolean get() = status != "off" && itemIdHex.isNotEmpty()
 }
@@ -172,6 +177,10 @@ object Tv {
     const val MAX_CHAT_CHARS: Int = 500
     const val KIND_TEXT: String = "text"
     const val KIND_REMOTE_REQUEST: String = "remote_request"
+    const val PLAYBACK_RATE_MIN: Double = 0.25
+    const val PLAYBACK_RATE_MAX: Double = 4.0
+    const val PLAYBACK_RATE_DEFAULT: Double = 1.0
+    val PLAYBACK_RATES: List<Double> = listOf(0.5, 0.75, 1.0, 1.25, 1.5, 2.0)
 
     private fun recordEnvelope(actor: Identity, contentType: Int, timestamp: Long, payload: ByteArray): Envelope {
         val header = EnvelopeHeader(1, contentType, 1, timestamp, actor.devicePubkey, emptyList(), ByteArray(0))
@@ -190,8 +199,13 @@ object Tv {
             remoteDevicePubkey = if (state.remoteDevicePubkey.isEmpty()) actor.devicePubkey else state.remoteDevicePubkey,
             actorMemberPubkey = actor.memberPubkey, actorDevicePubkey = actor.devicePubkey,
         )
-        val sig = Crypto.ed25519Sign(Digests.tvStateDigest(filled), actor.deviceSecret)
-        val record = filled.copy(signature = sig)
+        val effective = TvMath.playbackRateEffective(filled.playbackRate)
+        require(effective in PLAYBACK_RATE_MIN..PLAYBACK_RATE_MAX) {
+            "playback_rate must be between $PLAYBACK_RATE_MIN and $PLAYBACK_RATE_MAX"
+        }
+        val wireRecord = filled.copy(playbackRate = TvMath.wirePlaybackRate(effective))
+        val sig = Crypto.ed25519Sign(Digests.tvStateDigest(wireRecord), actor.deviceSecret)
+        val record = wireRecord.copy(signature = sig)
         return recordEnvelope(actor, ContentTypes.TV_STATE, record.updatedAt, record.serialize())
     }
 
@@ -233,17 +247,32 @@ object TvMath {
     /** Resync when local playback drifts more than this from the live TV position. */
     const val DRIFT_THRESHOLD_SECONDS: Long = 2L
 
-    /** Live position: playing advances from stamped_at; paused/off stay at position_seconds. Future stamps clamp to no advance. */
-    fun livePositionSeconds(state: TvStateRow, nowSeconds: Long): Long {
-        if (state.status != "playing") return state.positionSeconds
-        val elapsed = (nowSeconds - state.stampedAt).coerceAtLeast(0L)
-        return state.positionSeconds + elapsed
+    fun playbackRateEffective(rate: Double): Double =
+        if (rate == 0.0) Tv.PLAYBACK_RATE_DEFAULT else rate
+
+    fun isValidPlaybackRate(rate: Double): Boolean {
+        val effective = playbackRateEffective(rate)
+        return effective >= Tv.PLAYBACK_RATE_MIN && effective <= Tv.PLAYBACK_RATE_MAX
     }
 
-    fun livePositionSeconds(state: TvState, nowSeconds: Long): Long {
-        if (state.status != "playing") return state.positionSeconds
-        val elapsed = (nowSeconds - state.stampedAt).coerceAtLeast(0L)
-        return state.positionSeconds + elapsed
+    /** On-wire value: default 1.0× is omitted (0.0). */
+    fun wirePlaybackRate(effective: Double): Double =
+        if (effective == Tv.PLAYBACK_RATE_DEFAULT) 0.0 else effective
+
+    /** Live position: playing advances from stamped_at × playback rate; paused/off stay at position_seconds. */
+    fun livePositionSeconds(state: TvStateRow, nowSeconds: Long): Long =
+        livePositionSeconds(state.status, state.positionSeconds, state.stampedAt, state.playbackRate, nowSeconds)
+
+    fun livePositionSeconds(state: TvState, nowSeconds: Long): Long =
+        livePositionSeconds(state.status, state.positionSeconds, state.stampedAt, state.playbackRate, nowSeconds)
+
+    fun livePositionSeconds(
+        status: String, positionSeconds: Long, stampedAt: Long, playbackRate: Double, nowSeconds: Long,
+    ): Long {
+        if (status != "playing") return positionSeconds
+        if (nowSeconds <= stampedAt) return positionSeconds
+        val elapsed = (nowSeconds - stampedAt).toDouble() * playbackRateEffective(playbackRate)
+        return positionSeconds + elapsed.toLong()
     }
 
     /** Exact member+device match against the held remote pair. */
@@ -319,12 +348,18 @@ object TvMath {
     /** When playback reaches the end: stamped_at + (runtime - position_seconds). Null when not playing or runtime unknown. */
     fun endTimeSeconds(state: TvStateRow, runtimeSeconds: Long): Long? {
         if (runtimeSeconds <= 0 || state.status != "playing") return null
-        return state.stampedAt + (runtimeSeconds - state.positionSeconds)
+        if (state.positionSeconds >= runtimeSeconds) return state.stampedAt
+        val rate = playbackRateEffective(state.playbackRate)
+        val remaining = (runtimeSeconds - state.positionSeconds).toDouble() / rate
+        return state.stampedAt + remaining.toLong()
     }
 
     fun endTimeSeconds(state: TvState, runtimeSeconds: Long): Long? {
         if (runtimeSeconds <= 0 || state.status != "playing") return null
-        return state.stampedAt + (runtimeSeconds - state.positionSeconds)
+        if (state.positionSeconds >= runtimeSeconds) return state.stampedAt
+        val rate = playbackRateEffective(state.playbackRate)
+        val remaining = (runtimeSeconds - state.positionSeconds).toDouble() / rate
+        return state.stampedAt + remaining.toLong()
     }
 
     /** Auto-off deadline: [STANDBY_AUTO_OFF_SECONDS] after the end. May already be past when first observed. */

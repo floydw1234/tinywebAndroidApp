@@ -2254,6 +2254,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val state = win.tinyweb.wire.TvState(
                 itemId = Hex.decode(item.itemIdHex), status = "playing", positionSeconds = tvStartPositionSeconds(item), stampedAt = stamp,
                 sessionId = win.tinyweb.wire.Crypto.randomBytes(16), updatedAt = stamp,
+                playbackRate = 0.0,
             )
             val ok = withContext(Dispatchers.IO) { publishTvEnvelope(id, win.tinyweb.wire.Tv.buildTvStateEnvelope(id, state)) }
             if (ok) { sitOnCouch(); openTvPlayer() }
@@ -2275,6 +2276,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 positionSeconds = if (tv.status == "playing") currentPositionSeconds else live,
                 stampedAt = stamp, remoteMemberPubkey = Hex.decode(tv.remoteMemberHex), remoteDevicePubkey = Hex.decode(tv.remoteDeviceHex),
                 sessionId = Hex.decode(tv.sessionIdHex), updatedAt = stamp,
+                playbackRate = tv.playbackRate,
             )
             withContext(Dispatchers.IO) { publishTvEnvelope(id, win.tinyweb.wire.Tv.buildTvStateEnvelope(id, state)) }
             try { withContext(Dispatchers.IO) { loadTvInternal() } } catch (e: Exception) { }
@@ -2291,6 +2293,29 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 positionSeconds = positionSeconds.coerceAtLeast(0L), stampedAt = stamp,
                 remoteMemberPubkey = Hex.decode(tv.remoteMemberHex), remoteDevicePubkey = Hex.decode(tv.remoteDeviceHex),
                 sessionId = Hex.decode(tv.sessionIdHex), updatedAt = stamp,
+                playbackRate = tv.playbackRate,
+            )
+            withContext(Dispatchers.IO) { publishTvEnvelope(id, win.tinyweb.wire.Tv.buildTvStateEnvelope(id, state)) }
+            try { withContext(Dispatchers.IO) { loadTvInternal() } } catch (e: Exception) { }
+        }
+    }
+
+    /** Holder-only: set shared playback speed (TvState field 12). */
+    fun tvSetPlaybackRate(rate: Double) {
+        val id = identity() ?: return
+        val tv = _state.value.tvState ?: return
+        if (!tv.isOn) return
+        val effective = win.tinyweb.wire.TvMath.playbackRateEffective(rate)
+        if (effective == win.tinyweb.wire.TvMath.playbackRateEffective(tv.playbackRate)) return
+        if (!win.tinyweb.wire.TvMath.isValidPlaybackRate(rate)) return
+        launchTvAction {
+            val stamp = nextWatchStamp()
+            val nowSec = System.currentTimeMillis() / 1000
+            val live = win.tinyweb.wire.TvMath.livePositionSeconds(tv, nowSec)
+            val state = win.tinyweb.wire.TvState(
+                itemId = Hex.decode(tv.itemIdHex), status = tv.status, positionSeconds = live, stampedAt = stamp,
+                remoteMemberPubkey = Hex.decode(tv.remoteMemberHex), remoteDevicePubkey = Hex.decode(tv.remoteDeviceHex),
+                sessionId = Hex.decode(tv.sessionIdHex), updatedAt = stamp, playbackRate = effective,
             )
             withContext(Dispatchers.IO) { publishTvEnvelope(id, win.tinyweb.wire.Tv.buildTvStateEnvelope(id, state)) }
             try { withContext(Dispatchers.IO) { loadTvInternal() } } catch (e: Exception) { }
@@ -2341,7 +2366,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val state = win.tinyweb.wire.TvState(
                 itemId = Hex.decode(tv.itemIdHex), status = tv.status, positionSeconds = live, stampedAt = stamp,
                 remoteMemberPubkey = Hex.decode(member.pubkeyHex), remoteDevicePubkey = Hex.decode(deviceHex),
-                sessionId = Hex.decode(tv.sessionIdHex), updatedAt = stamp,
+                sessionId = Hex.decode(tv.sessionIdHex), updatedAt = stamp, playbackRate = tv.playbackRate,
             )
             withContext(Dispatchers.IO) { publishTvEnvelope(id, win.tinyweb.wire.Tv.buildTvStateEnvelope(id, state)) }
             try { withContext(Dispatchers.IO) { loadTvInternal() } } catch (e: Exception) { }

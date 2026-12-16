@@ -284,12 +284,13 @@ object Digests {
         p.actorMemberPubkey, p.actorDevicePubkey,
     )
 
-    /** TWTV: SHA256("TWTV\0" || item raw || lp(status) || position u64le || stamped u64le || remoteMember || remoteDevice || session raw || updated u64le || actorMember || actorDevice). Signature excluded. */
+    /** TWTV: SHA256("TWTV\0" || fields 1-10 || playback_rate f64le effective). Signature excluded. */
     fun tvStateDigest(s: TvState): ByteArray = Crypto.sha256(
         "TWTV\u0000".toByteArray(Charsets.UTF_8),
         s.itemId, lp(s.status), u64le(s.positionSeconds), u64le(s.stampedAt),
         s.remoteMemberPubkey, s.remoteDevicePubkey, s.sessionId, u64le(s.updatedAt),
         s.actorMemberPubkey, s.actorDevicePubkey,
+        f64leBytes(TvMath.playbackRateEffective(s.playbackRate)),
     )
 
     /** TWSEAT: SHA256("TWSEAT\0" || session raw || seated byte || updated u64le || actorMember || actorDevice). Signature excluded. */

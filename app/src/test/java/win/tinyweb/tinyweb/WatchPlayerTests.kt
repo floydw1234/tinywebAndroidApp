@@ -113,9 +113,9 @@ class WatchPlayerTests {
         val player = source("TvPlayerScreen.kt")
         assertTrue(player.contains("useController = false"))
         assertTrue(player.contains("Modifier.fillMaxSize()"))
-        // No playback-speed control anywhere in the player (TvState has no rate field).
-        assertFalse(player.contains("playbackParameters"))
-        assertFalse(player.contains("setPlaybackSpeed"))
+        assertTrue(player.contains("setPlaybackSpeed"))
+        assertTrue(player.contains("tvSetPlaybackRate"))
+        assertTrue(player.contains("PLAYBACK_RATES"))
     }
 
     @Test
