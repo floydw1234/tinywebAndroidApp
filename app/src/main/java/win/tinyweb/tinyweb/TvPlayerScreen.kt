@@ -91,6 +91,18 @@ import win.tinyweb.wire.TvMath
 import win.tinyweb.wire.WatchItem
 import win.tinyweb.wire.WatchMath
 
+private fun formatPlaybackRate(rate: Double): String =
+    if (rate == kotlin.math.floor(rate)) "%.0f".format(rate) else rate.toString()
+
+private fun applyTvPlaybackSpeed(
+    player: androidx.media3.exoplayer.ExoPlayer,
+    tv: win.tinyweb.wire.TvStateRow,
+    standingBy: Boolean,
+) {
+    val speed = TvMath.playbackRateEffective(tv.playbackRate).toFloat()
+    player.setPlaybackSpeed(if (tv.status == "playing" && !standingBy) speed else 1f)
+}
+
 private fun Context.findActivity(): Activity? {
     var ctx: Context? = this
     while (ctx is ContextWrapper) {
@@ -280,6 +292,7 @@ fun TvPlayerScreen(vm: AppViewModel, s: UiState) {
     var showPicker by remember { mutableStateOf(false) }
     var captionsOpen by remember { mutableStateOf(false) }
     var audioOpen by remember { mutableStateOf(false) }
+    var speedOpen by remember { mutableStateOf(false) }
     var overflowOpen by remember { mutableStateOf(false) }
     var chatText by remember { mutableStateOf("") }
     var gestureSize by remember { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
@@ -308,9 +321,10 @@ fun TvPlayerScreen(vm: AppViewModel, s: UiState) {
                     trackTick++
                     val cur = s.tvState ?: tv
                     val live = TvMath.displayPositionSeconds(cur, item.runtimeSeconds, System.currentTimeMillis() / 1000)
+                    val standingByNow = TvMath.isStandingBy(cur, item.runtimeSeconds, System.currentTimeMillis() / 1000)
                     player.seekTo(live * 1000)
-                    player.playWhenReady = cur.status == "playing" &&
-                        !TvMath.isStandingBy(cur, item.runtimeSeconds, System.currentTimeMillis() / 1000)
+                    applyTvPlaybackSpeed(player, cur, standingByNow)
+                    player.playWhenReady = cur.status == "playing" && !standingByNow
                 }
                 if (state == androidx.media3.common.Player.STATE_ENDED) {
                     player.pause()
@@ -331,12 +345,15 @@ fun TvPlayerScreen(vm: AppViewModel, s: UiState) {
         }
     }
     // Follow holder publishes: play/pause, standing-by park. Holder never follows itself.
-    LaunchedEffect(player, tv.updatedAt, tv.status, tv.itemIdHex) {
-        if (joined && !iHoldRemote) {
+    LaunchedEffect(player, tv.updatedAt, tv.status, tv.playbackRate, tv.itemIdHex, joined) {
+        if (joined) {
             val standingByNow = TvMath.isStandingBy(tv, item.runtimeSeconds, System.currentTimeMillis() / 1000)
-            if (standingByNow && player.isPlaying) player.pause()
-            else if (tv.status == "paused" && player.isPlaying) player.pause()
-            else if (tv.status == "playing" && !standingByNow && !player.isPlaying) player.play()
+            applyTvPlaybackSpeed(player, tv, standingByNow)
+            if (!iHoldRemote) {
+                if (standingByNow && player.isPlaying) player.pause()
+                else if (tv.status == "paused" && player.isPlaying) player.pause()
+                else if (tv.status == "playing" && !standingByNow && !player.isPlaying) player.play()
+            }
         }
     }
     // 2s drift-correction loop for followers.
@@ -665,6 +682,24 @@ fun TvPlayerScreen(vm: AppViewModel, s: UiState) {
                             )
                             IconButton(onClick = { skipBy(30L, forward = true) }) { Icon(Icons.Filled.Forward30, contentDescription = "+30s", tint = Color.White, modifier = Modifier.size(30.dp)) }
                             Spacer(Modifier.weight(1f))
+                            val currentSpeed = TvMath.playbackRateEffective(tv.playbackRate)
+                            Box {
+                                TextButton(onClick = { note(); speedOpen = true }) {
+                                    Text("${formatPlaybackRate(currentSpeed)}×", fontWeight = FontWeight.Bold, color = Color.White)
+                                }
+                                DropdownMenu(expanded = speedOpen, onDismissRequest = { speedOpen = false }) {
+                                    win.tinyweb.wire.Tv.PLAYBACK_RATES.forEach { rate ->
+                                        DropdownMenuItem(
+                                            text = { Text("${formatPlaybackRate(rate)}×") },
+                                            trailingIcon = if (rate == currentSpeed) ({ Icon(Icons.Filled.Done, contentDescription = null) }) else null,
+                                            onClick = {
+                                                note(); speedOpen = false
+                                                vm.tvSetPlaybackRate(rate)
+                                            },
+                                        )
+                                    }
+                                }
+                            }
                             // Track menus (per-viewer, local only).
                             val textOptions = remember(trackTick, player) { trackOptions(player, androidx.media3.common.C.TRACK_TYPE_TEXT) }
                             val audioOptions = remember(trackTick, player) { trackOptions(player, androidx.media3.common.C.TRACK_TYPE_AUDIO) }

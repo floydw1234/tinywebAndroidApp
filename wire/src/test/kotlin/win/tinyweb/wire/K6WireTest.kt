@@ -19,12 +19,16 @@ class K6WireTest {
     private fun u64(md: MessageDigest, v: Long) =
         md.update(ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).putLong(v).array())
 
+    private fun f64(md: MessageDigest, v: Double) =
+        md.update(ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).putDouble(v).array())
+
     private fun independentTwtv(s: TvState): ByteArray {
         val md = MessageDigest.getInstance("SHA-256")
         md.update("TWTV\u0000".toByteArray(Charsets.UTF_8))
         md.update(s.itemId); lp(md, s.status); u64(md, s.positionSeconds); u64(md, s.stampedAt)
         md.update(s.remoteMemberPubkey); md.update(s.remoteDevicePubkey); md.update(s.sessionId)
         u64(md, s.updatedAt); md.update(s.actorMemberPubkey); md.update(s.actorDevicePubkey)
+        f64(md, TvMath.playbackRateEffective(s.playbackRate))
         return md.digest()
     }
     private fun independentTwseat(s: CouchSeat): ByteArray {
@@ -60,6 +64,42 @@ class K6WireTest {
         assertFalse(Digests.tvStateDigest(s).contentEquals(Digests.tvStateDigest(s.copy(positionSeconds = 43))))
         assertFalse(Digests.tvStateDigest(s).contentEquals(Digests.tvStateDigest(s.copy(updatedAt = 1700000101L))))
         assertFalse(Digests.tvStateDigest(s).contentEquals(Digests.tvStateDigest(s.copy(remoteMemberPubkey = ByteArray(32) { 0x0C }))))
+        assertArrayEquals(Digests.tvStateDigest(s), Digests.tvStateDigest(s.copy(playbackRate = 0.0)))
+        assertFalse(Digests.tvStateDigest(s).contentEquals(Digests.tvStateDigest(s.copy(playbackRate = 1.5))))
+    }
+
+    @Test fun playbackRateProtoRoundTripAndEnvelope() {
+        val alice = Identity.generate("Alice")
+        val fast = sampleTv().copy(playbackRate = 1.5)
+        val env = Tv.buildTvStateEnvelope(alice, fast)
+        val rec = TvState.parse(env.payloadCiphertext)
+        assertEquals(1.5, rec.playbackRate, 0.0)
+        assertTrue(Tv.verifyTvState(rec))
+        val defaultEnv = Tv.buildTvStateEnvelope(alice, sampleTv())
+        val defaultRec = TvState.parse(defaultEnv.payloadCiphertext)
+        assertEquals(0.0, defaultRec.playbackRate, 0.0)
+        assertTrue(Tv.verifyTvState(defaultRec))
+        try {
+            Tv.buildTvStateEnvelope(alice, sampleTv().copy(playbackRate = 0.1))
+            throw AssertionError("out-of-range rate must be refused")
+        } catch (e: IllegalArgumentException) {
+            assertTrue(e.message!!.contains("playback_rate"))
+        }
+    }
+
+    @Test fun playbackRateEffectiveLivePositionAndJson() {
+        assertEquals(1.0, TvMath.playbackRateEffective(0.0), 0.0)
+        assertEquals(1.5, TvMath.playbackRateEffective(1.5), 0.0)
+        assertTrue(TvMath.isValidPlaybackRate(0.0))
+        assertTrue(TvMath.isValidPlaybackRate(4.0))
+        assertFalse(TvMath.isValidPlaybackRate(0.1))
+        assertEquals(Tv.PLAYBACK_RATES, listOf(0.5, 0.75, 1.0, 1.25, 1.5, 2.0))
+        val row = TvStateRow("aa", "playing", 100, 1000, "mm", "dd", "ss", 1000, "mm", "dd", playbackRate = 2.0)
+        assertEquals(160L, TvMath.livePositionSeconds(row, 1030))
+        val json = """{"item_id":"aa","status":"playing","position_seconds":100,"playback_rate":1.5,"stamped_at":1000,"remote_member_pubkey":"mm","remote_device_pubkey":"dd","session_id":"ss","updated_at":1001,"actor_member_pubkey":"mm","actor_device_pubkey":"dd"}"""
+        assertEquals(1.5, NodeClient.parseTvStateRow(json).playbackRate, 0.0)
+        val noRate = """{"item_id":"","status":"off","position_seconds":0,"stamped_at":0,"remote_member_pubkey":"","remote_device_pubkey":"","session_id":"","updated_at":0,"actor_member_pubkey":"","actor_device_pubkey":""}"""
+        assertEquals(1.0, NodeClient.parseTvStateRow(noRate).playbackRate, 0.0)
     }
 
     @Test fun twseatDigestKnownAnswer() {

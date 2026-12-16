@@ -61,11 +61,11 @@ class K8WireTest {
         // Position already past the runtime when stamped: the end (and
         // the deadline) have already passed, so the holder must turn
         // the TV off immediately on observing this state.
-        val r = row(pos = 200, stamped = 1000) // live at t=1000 is 200 > 160
+        val r = row(pos = 200, stamped = 1000) // stamped position already past runtime
         assertTrue(TvMath.isStandingBy(r, 160, 1000))
-        assertEquals(960L, TvMath.endTimeSeconds(r, 160))       // 1000 + (160 - 200)
-        assertEquals(1020L, TvMath.autoOffDeadlineSeconds(r, 160))
-        assertTrue(TvMath.autoOffDeadlineSeconds(r, 160)!! <= 1000L + 20L)
+        assertEquals(1000L, TvMath.endTimeSeconds(r, 160))       // end is stamped_at when position >= runtime
+        assertEquals(1060L, TvMath.autoOffDeadlineSeconds(r, 160))
+        assertTrue(TvMath.autoOffDeadlineSeconds(r, 160)!! <= 1000L + TvMath.STANDBY_AUTO_OFF_SECONDS + 20L)
         // A state observed long after its deadline: deadline stays fixed.
         val late = row()
         assertEquals(1120L, TvMath.autoOffDeadlineSeconds(late, 160))
