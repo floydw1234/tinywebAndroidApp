@@ -197,6 +197,262 @@ class FamilyStoreFatalTest {
         )
     }
 
+    // ---- Note 2 (review follow-up): present-but-malformed line fields fail ----
+
+    private fun mutated(index: Int, value: String): String {
+        val fields = FamilyLineCodec.encode(family()).split("|").toMutableList()
+        fields[index] = value
+        return fields.joinToString("|")
+    }
+
+    @Test
+    fun garbageLongFieldsFailOpenInsteadOfDefaultingToZero() {
+        // locationStamp (15), locLastPublishedAt (18), watchStamp (19),
+        // parentInviteCreatedAt (21): encode always writes a number, so a
+        // present non-numeric or empty field is corruption, not absence.
+        for (index in listOf(15, 18, 19, 21)) {
+            expectFatal(mutated(index, "not-a-number"))
+            expectFatal(mutated(index, "12x"))
+            expectFatal(mutated(index, ""))
+        }
+    }
+
+    @Test
+    fun garbageLatLonFailOpenButEmptyStillMeansNull() {
+        for (index in listOf(16, 17)) {
+            expectFatal(mutated(index, "north"))
+            expectFatal(mutated(index, "NaN"))
+            expectFatal(mutated(index, "Infinity"))
+            // Empty is how encode writes null: still tolerated.
+            val decoded = FamilyLineCodec.decode(mutated(index, ""))
+            assertEquals(null, if (index == 16) decoded.locLastLat else decoded.locLastLon)
+        }
+    }
+
+    @Test
+    fun garbageBooleanFieldsFailOpenInsteadOfDefaulting() {
+        // enrolled (6), locationPrecise (14), hasJoinedLobbyOnce (24) are
+        // written as exactly "0"/"1"; anything else present is malformed.
+        for (index in listOf(6, 14, 24)) {
+            expectFatal(mutated(index, "yes"))
+            expectFatal(mutated(index, "2"))
+            expectFatal(mutated(index, ""))
+        }
+    }
+
+    @Test
+    fun malformedLastEnteredEntriesFailOpenInsteadOfBeingSkipped() {
+        expectFatal(mutated(9, "no-equals-sign"))
+        expectFatal(mutated(9, "a=b=c"))
+        expectFatal(mutated(9, "=123"))
+        expectFatal(mutated(9, "a="))
+        expectFatal(mutated(9, "a=soon"))
+        expectFatal(mutated(9, "a=1,,b=2"))
+        expectFatal(mutated(9, "a=1,"))
+    }
+
+    @Test
+    fun malformedOwnTextEntriesFailOpenInsteadOfBeingSkipped() {
+        expectFatal(mutated(10, "no-equals-sign"))
+        expectFatal(mutated(10, "=aGVsbG8="))
+        expectFatal(mutated(10, "a=aGVsbG8=,"))
+        expectFatal(mutated(10, ",a=aGVsbG8="))
+    }
+
+    @Test
+    fun garbageMissedCallVideoFlagFailsOpen() {
+        val member = "aa".repeat(32)
+        expectFatal(mutated(22, "$member=$member:1700000000:yes"))
+        expectFatal(mutated(22, "$member=$member:1700000000:2"))
+        try {
+            MissedCallNotesCodec.decode("$member=$member:1700000000:")
+            fail("empty missed-call video flag must throw")
+        } catch (e: FamilyStoreOpenException) {
+            assertEquals(FamilyStoreOpenException.BLOCKING_MESSAGE, e.message)
+        }
+    }
+
+    @Test
+    fun richValidFamilyStillRoundTripsEveryStrictField() {
+        val member = "bb".repeat(32)
+        val rich = family().copy(
+            lastEntered = mutableMapOf("__init__" to 1700000000L, member to 1700000100L),
+            ownTexts = mutableMapOf(member to "hello there", "cc".repeat(32) to ""),
+            locationStamp = 42L, locLastLat = 51.5074, locLastLon = -0.1278,
+            locLastPublishedAt = 1700000200L, watchStamp = 7L,
+            parentInviteId = "invite-1", parentInviteCreatedAt = 1700000300L,
+            locationPrecise = false, hasJoinedLobbyOnce = true,
+        )
+        rich.missedCalls[member] = MissedCallNote(member, 1700000400L, true)
+        val decoded = FamilyLineCodec.decode(FamilyLineCodec.encode(rich))
+        assertEquals(rich.id, decoded.id)
+        assertEquals(1700000000L, decoded.lastEntered["__init__"])
+        assertEquals(1700000100L, decoded.lastEntered[member])
+        assertEquals("hello there", decoded.ownTexts[member])
+        assertEquals("", decoded.ownTexts["cc".repeat(32)])
+        assertEquals(42L, decoded.locationStamp)
+        assertEquals(51.5074, decoded.locLastLat)
+        assertEquals(-0.1278, decoded.locLastLon)
+        assertEquals(1700000200L, decoded.locLastPublishedAt)
+        assertEquals(7L, decoded.watchStamp)
+        assertEquals(1700000300L, decoded.parentInviteCreatedAt)
+        assertFalse(decoded.locationPrecise)
+        assertTrue(decoded.hasJoinedLobbyOnce)
+        assertEquals(1700000400L, decoded.missedCalls[member]?.atSeconds)
+        assertTrue(decoded.missedCalls[member]?.isVideo == true)
+    }
+
+    @Test
+    fun absentTrailingFieldsStillLoadWithDefaultsAfterStrictness() {
+        // Absence (index beyond the line) is the only tolerant case: a line
+        // truncated after locationPrecise (14) loads every later strict
+        // field with its default.
+        val fields = FamilyLineCodec.encode(family()).split("|")
+        val decoded = FamilyLineCodec.decode(fields.take(15).joinToString("|"))
+        assertEquals(0L, decoded.locationStamp)
+        assertEquals(null, decoded.locLastLat)
+        assertEquals(null, decoded.locLastLon)
+        assertEquals(0L, decoded.locLastPublishedAt)
+        assertEquals(0L, decoded.watchStamp)
+        assertEquals(0L, decoded.parentInviteCreatedAt)
+        assertTrue(decoded.missedCalls.isEmpty())
+        assertFalse(decoded.hasJoinedLobbyOnce)
+    }
+
+    // ---- Note 1 (review follow-up): the one gate stops every loop ----
+
+    @Test
+    fun enterStoreFatalStopsEveryBackgroundLoopThroughItsOwner() {
+        val vm = source("AppViewModel.kt")
+        val gate = slice(vm, "private fun enterStoreFatal", "private fun restoreFromStore")
+        assertTrue("gate must stop the pending-enrollment poller", gate.contains("stopPolling()"))
+        assertTrue("gate must stop the call poller", gate.contains("stopCallPolling()"))
+        assertTrue("gate must stop the TV poll job", gate.contains("stopTvPolling()"))
+        assertTrue("gate must stop the game poll job", gate.contains("stopGamePolling()"))
+        assertTrue("gate must stop the parent-invite poll job", gate.contains("invitePollJob?.cancel()"))
+        assertTrue("gate must cancel the TV auto-off timer", gate.contains("cancelTvAutoOff()"))
+        assertTrue("gate must stop joiner BLE advertising", gate.contains("stopJoinerPresence()"))
+        assertTrue("gate must stop parent BLE scanning", gate.contains("stopParentPresence()"))
+        assertTrue("gate must unregister the while-using location listener", gate.contains("unregisterWhileListener()"))
+        assertTrue("gate must stop the Always location service", gate.contains("stopService"))
+        // The helpers the gate delegates to are the job/timer owners.
+        assertTrue(slice(vm, "fun stopTvPolling()", "fun loadTv()").contains("tvPollJob?.cancel()"))
+        assertTrue(slice(vm, "fun stopGamePolling()", "fun refreshGames()").contains("gamePollJob?.cancel()"))
+        assertTrue(slice(vm, "private fun cancelTvAutoOff()", "private fun reconcileTvAutoOff").contains("tvAutoOffJob?.cancel()"))
+    }
+
+    @Test
+    fun tvGameAndInvitePollLoopsRouteFatalToGateInsteadOfSwallowingIt() {
+        val vm = source("AppViewModel.kt")
+
+        val tv = slice(vm, "fun startTvPolling()", "fun stopTvPolling()")
+        val tvFatal = tv.indexOf("catch (e: FamilyStoreOpenException)")
+        assertTrue("TV poll must catch the fatal specifically", tvFatal >= 0)
+        assertTrue("TV fatal catch must precede the generic retry catch", tvFatal < tv.indexOf("catch (e: Exception)"))
+        assertTrue("TV poll must route the fatal to the gate and stop", tv.contains("enterStoreFatal(e); break"))
+
+        val game = slice(vm, "fun startGamePolling()", "fun stopGamePolling()")
+        assertTrue(
+            "every game-refresh step must route the fatal to the gate and stop the loop",
+            game.split("catch (e: FamilyStoreOpenException) { enterStoreFatal(e); break }").size - 1 >= 3,
+        )
+
+        val invite = slice(vm, "private fun startInvitePolling()", "private suspend fun refreshParentInvitePending()")
+        val inviteFatal = invite.indexOf("catch (e: FamilyStoreOpenException)")
+        assertTrue("parent-invite poll must catch the fatal specifically", inviteFatal >= 0)
+        assertTrue("invite fatal catch must precede the generic retry catch", inviteFatal < invite.indexOf("catch (e: Exception)"))
+        assertTrue("invite poll must route the fatal to the gate and stop", invite.contains("enterStoreFatal(e); break"))
+    }
+
+    @Test
+    fun pollLoopsDoNotStartWhileFatal() {
+        val vm = source("AppViewModel.kt")
+        val guard = "if (_state.value.storeFatalMessage != null) return"
+        assertTrue("TV poll must refuse to start while fatal", slice(vm, "fun startTvPolling()", "fun stopTvPolling()").contains(guard))
+        assertTrue("game poll must refuse to start while fatal", slice(vm, "fun startGamePolling()", "fun stopGamePolling()").contains(guard))
+        assertTrue("invite poll must refuse to start while fatal", slice(vm, "private fun startInvitePolling()", "private suspend fun refreshParentInvitePending()").contains(guard))
+        assertTrue("pending poll must refuse to start while fatal", slice(vm, "private fun startPolling()", "private fun stopPolling()").contains(guard))
+        assertTrue("call poll must refuse to start while fatal", slice(vm, "fun startCallPolling()", "fun stopCallPolling()").contains(guard))
+    }
+
+    @Test
+    fun lobbyRefreshPropagatesFatalToGameLoopGateInsteadOfSwallowingIt() {
+        // The lobby-refresh owner must not swallow the fatal in its
+        // generic catch: it rethrows before that catch (the call poll's
+        // nested-rethrow rule), so a fatal thrown by client() inside the
+        // refresh reaches the game loop's fatal catch and the one gate.
+        // Ordinary failures keep their existing handling unchanged.
+        val vm = source("AppViewModel.kt")
+
+        val refresh = slice(vm, "private suspend fun refreshLobbyPresenceSuspending()", "fun setLobbyAudioRoute")
+        val fatalRethrow = refresh.indexOf("catch (e: FamilyStoreOpenException) { throw e }")
+        val generic = refresh.indexOf("catch (e: Exception)")
+        assertTrue("lobby refresh must rethrow the fatal specifically", fatalRethrow >= 0)
+        assertTrue("fatal rethrow must precede the generic catch", generic > fatalRethrow)
+        assertFalse("lobby refresh propagates; the caller owns the gate", refresh.contains("enterStoreFatal"))
+        assertTrue(
+            "ordinary lobby failures keep their log + lobbyError handling",
+            refresh.substring(generic).contains("lobby presence fetch failed") &&
+                refresh.substring(generic).contains("lobbyError = HumanError.forThrowable(e)"),
+        )
+
+        val game = slice(vm, "fun startGamePolling()", "fun stopGamePolling()")
+        assertTrue(
+            "game loop lobby step must route the propagated fatal to the gate and stop",
+            game.contains("try { refreshLobbyPresenceSuspending() } catch (e: FamilyStoreOpenException) { enterStoreFatal(e); break }"),
+        )
+
+        val wrapper = slice(vm, "fun refreshLobbyPresence() {", "private suspend fun refreshLobbyPresenceSuspending()")
+        assertTrue(
+            "one-shot lobby refresh must route the same fatal to the same gate",
+            wrapper.contains("catch (e: FamilyStoreOpenException) { enterStoreFatal(e) }"),
+        )
+    }
+
+    @Test
+    fun lobbyPollPropagatesFatalToGateInsteadOfSwallowingIt() {
+        // The lobbyfix note: poll's signal ingest wrapped the gated
+        // clientProvider() in a generic catch, so a fatal raised inside
+        // poll never reached the refresh owner's rethrow. The ingest
+        // owner now applies the same one rule (rethrow the fatal before
+        // its generic catch); LobbySession propagates only — the fatal
+        // consequence stays with the one gate in AppViewModel.
+        val session = source("LobbySession.kt")
+
+        val poll = slice(session, "suspend fun poll(occupants: List<NodeLobbyOccupant>)", "private fun startHeartbeatLoop()")
+        assertTrue("poll must drive the signal ingest", poll.contains("ingestSignals()"))
+
+        val ingest = slice(session, "private suspend fun ingestSignals()", "private suspend fun handle(signal: NodeLobbySignal)")
+        val fatalRethrow = ingest.indexOf("catch (e: FamilyStoreOpenException) { throw e }")
+        val generic = ingest.indexOf("catch (e: Exception)")
+        assertTrue("signal ingest must rethrow the fatal specifically", fatalRethrow >= 0)
+        assertTrue("fatal rethrow must precede the generic catch", generic > fatalRethrow)
+        assertTrue(
+            "ordinary signal failures keep their log + onError handling",
+            ingest.substring(generic).contains("lobby: signals fetch failed") &&
+                ingest.substring(generic).contains("Could not fetch lobby voice signals"),
+        )
+        assertFalse("LobbySession propagates; it owns no gate", session.contains("enterStoreFatal"))
+        assertFalse("LobbySession owns no fatal state", session.contains("storeFatalMessage"))
+
+        val vm = source("AppViewModel.kt")
+        val refresh = slice(vm, "private suspend fun refreshLobbyPresenceSuspending()", "fun setLobbyAudioRoute")
+        assertTrue("refresh must drive the lobby poll while joined", refresh.contains("lobbySession.poll(occupants)"))
+        assertTrue("refresh rethrows the fatal to its callers", refresh.contains("catch (e: FamilyStoreOpenException) { throw e }"))
+
+        val game = slice(vm, "fun startGamePolling()", "fun stopGamePolling()")
+        assertTrue(
+            "game loop lobby step must route the propagated fatal to the gate and stop",
+            game.contains("try { refreshLobbyPresenceSuspending() } catch (e: FamilyStoreOpenException) { enterStoreFatal(e); break }"),
+        )
+
+        val wrapper = slice(vm, "fun refreshLobbyPresence() {", "private suspend fun refreshLobbyPresenceSuspending()")
+        assertTrue(
+            "one-shot lobby refresh must route the same fatal to the same gate",
+            wrapper.contains("catch (e: FamilyStoreOpenException) { enterStoreFatal(e) }"),
+        )
+    }
+
     @Test
     fun backgroundReadersRefuseOnFatalInsteadOfAssumingNoFamilies() {
         assertTrue(source("PushRegistrar.kt").contains("catch (e: FamilyStoreOpenException)"))

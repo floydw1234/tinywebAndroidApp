@@ -158,7 +158,7 @@ class LobbySession(
         val identity = identityProvider() ?: return
         val signals = try {
             withContext(Dispatchers.IO) { clientProvider().getLobbySignals(identity) }
-        } catch (e: Exception) {
+        } catch (e: FamilyStoreOpenException) { throw e } catch (e: Exception) {
             Log.e(CALL_LOG_TAG, "lobby: signals fetch failed: ${e.message}", e)
             onError("Could not fetch lobby voice signals — check your connection.")
             return
