@@ -19,7 +19,11 @@ object MissedCallNotesCodec {
             if (parts.size != 3) throw malformed(kv)
             val memberHex = parts[0]
             val at = parts[1].toLongOrNull() ?: throw malformed(kv)
-            val video = parts[2] == "1"
+            val video = when (parts[2]) {
+                "1" -> true
+                "0" -> false
+                else -> throw malformed(kv)
+            }
             out[key.lowercase()] = MissedCallNote(memberHex, at, video)
         }
         return out

@@ -119,6 +119,14 @@ data class Family(
  * contain `|` or a newline. The dismissed announcement id owns index 25,
  * kind index 26 and the cached household name index 27: lines without
  * them load with the defaults, and saves always write all three.
+ *
+ * Absence tolerance is exactly one case: an index beyond the line (an
+ * older build never wrote that field) loads with its default. A present
+ * field must be in the domain [encode] writes — longs parse, coordinates
+ * are finite doubles (empty still encodes null), booleans are `0`/`1`,
+ * and every `lastEntered`/`ownTexts` sub-entry has both halves — or the
+ * open fails with [FamilyStoreOpenException]. The one designed exception
+ * is [FamilyKind], whose tolerant decode is its own tested contract.
  */
 object FamilyLineCodec {
     private const val SEP = "|"
@@ -157,26 +165,24 @@ object FamilyLineCodec {
             IllegalArgumentException("family line has ${p.size} fields, expected at least 10"),
         )
         return try {
-        val identity = Identity(Hex.decode(p[0]), Hex.decode(p[1]), Hex.decode(p[2]), Hex.decode(p[3]), p[4], p[5], p[6] == "1", p[7])
-        val last = mutableMapOf<String, Long>()
-        if (p[9].isNotEmpty()) p[9].split(",").forEach { kv -> val kvp = kv.split("="); if (kvp.size == 2) last[kvp[0]] = kvp[1].toLongOrNull() ?: 0L }
-        val own = mutableMapOf<String, String>()
-        if (p.size > 10 && p[10].isNotEmpty()) p[10].split(",").forEach { kv -> val kvp = kv.split("=", limit = 2); if (kvp.size == 2) own[kvp[0]] = String(java.util.Base64.getDecoder().decode(kvp[1]), Charsets.UTF_8) }
+        val identity = Identity(Hex.decode(p[0]), Hex.decode(p[1]), Hex.decode(p[2]), Hex.decode(p[3]), p[4], p[5], presentBool(p, 6, "enrolled", false), p[7])
+        val last = parseLastEntered(p[9])
+        val own = parseOwnTexts(p.getOrNull(10) ?: "")
         return Family(
             identity, p[8].takeIf { it.isNotEmpty() }, last, own,
             p.getOrNull(11)?.takeIf { it.isNotEmpty() }, p.getOrNull(12)?.takeIf { it.isNotEmpty() },
             locationMode = p.getOrNull(13)?.takeIf { it.isNotEmpty() } ?: LocationModes.OFF,
-            locationPrecise = p.getOrNull(14) != "0",
-            locationStamp = p.getOrNull(15)?.toLongOrNull() ?: 0L,
-            locLastLat = p.getOrNull(16)?.toDoubleOrNull(),
-            locLastLon = p.getOrNull(17)?.toDoubleOrNull(),
-            locLastPublishedAt = p.getOrNull(18)?.toLongOrNull() ?: 0L,
-            watchStamp = p.getOrNull(19)?.toLongOrNull() ?: 0L,
+            locationPrecise = presentBool(p, 14, "locationPrecise", true),
+            locationStamp = presentLong(p, 15, "locationStamp"),
+            locLastLat = presentDoubleOrNull(p, 16, "locLastLat"),
+            locLastLon = presentDoubleOrNull(p, 17, "locLastLon"),
+            locLastPublishedAt = presentLong(p, 18, "locLastPublishedAt"),
+            watchStamp = presentLong(p, 19, "watchStamp"),
             parentInviteId = p.getOrNull(20)?.takeIf { it.isNotEmpty() },
-            parentInviteCreatedAt = p.getOrNull(21)?.toLongOrNull() ?: 0L,
+            parentInviteCreatedAt = presentLong(p, 21, "parentInviteCreatedAt"),
             missedCalls = MissedCallNotesCodec.decode(p.getOrNull(22) ?: ""),
             tlsCertSha256 = p.getOrNull(23)?.takeIf { it.isNotEmpty() },
-            hasJoinedLobbyOnce = p.getOrNull(24) == "1",
+            hasJoinedLobbyOnce = presentBool(p, 24, "hasJoinedLobbyOnce", false),
             dismissedAnnouncementId = p.getOrNull(25)?.takeIf { it.isNotEmpty() },
             kind = FamilyKind.fromWire(p.getOrNull(26)),
             householdName = p.getOrNull(27)?.takeIf { it.isNotEmpty() },
@@ -186,6 +192,58 @@ object FamilyLineCodec {
         } catch (e: Exception) {
             throw FamilyStoreOpenException(FamilyStoreOpenException.BLOCKING_MESSAGE, e)
         }
+    }
+
+    /** A present-but-malformed field fails the open (wrapped as fatal by [decode]). */
+    private fun malformed(field: String, value: String): IllegalArgumentException =
+        IllegalArgumentException("malformed family line field $field: ${value.take(40)}")
+
+    /** Absent index (older line) loads 0; a present field must parse as a long. */
+    private fun presentLong(p: List<String>, index: Int, field: String): Long {
+        val raw = p.getOrNull(index) ?: return 0L
+        return raw.toLongOrNull() ?: throw malformed(field, raw)
+    }
+
+    /** Absent index or empty (how [encode] writes null) loads null; a present value must be a finite double. */
+    private fun presentDoubleOrNull(p: List<String>, index: Int, field: String): Double? {
+        val raw = p.getOrNull(index) ?: return null
+        if (raw.isEmpty()) return null
+        val value = raw.toDoubleOrNull() ?: throw malformed(field, raw)
+        if (!value.isFinite()) throw malformed(field, raw)
+        return value
+    }
+
+    /** Absent index loads [absentDefault]; a present field must be exactly `0` or `1`. */
+    private fun presentBool(p: List<String>, index: Int, field: String, absentDefault: Boolean): Boolean =
+        when (p.getOrNull(index)) {
+            null -> absentDefault
+            "0" -> false
+            "1" -> true
+            else -> throw malformed(field, p[index])
+        }
+
+    /** Every `key=long` entry must have both halves; no entry is skipped or defaulted. */
+    private fun parseLastEntered(raw: String): MutableMap<String, Long> {
+        val out = mutableMapOf<String, Long>()
+        if (raw.isEmpty()) return out
+        raw.split(",").forEach { entry ->
+            val parts = entry.split("=")
+            if (parts.size != 2 || parts[0].isEmpty()) throw malformed("lastEntered", entry)
+            out[parts[0]] = parts[1].toLongOrNull() ?: throw malformed("lastEntered", entry)
+        }
+        return out
+    }
+
+    /** Every `key=base64` entry must have a key and valid Base64; no entry is skipped. */
+    private fun parseOwnTexts(raw: String): MutableMap<String, String> {
+        val out = mutableMapOf<String, String>()
+        if (raw.isEmpty()) return out
+        raw.split(",").forEach { entry ->
+            val eq = entry.indexOf('=')
+            if (eq <= 0) throw malformed("ownTexts", entry)
+            out[entry.substring(0, eq)] = String(java.util.Base64.getDecoder().decode(entry.substring(eq + 1)), Charsets.UTF_8)
+        }
+        return out
     }
 }
 

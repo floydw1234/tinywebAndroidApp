@@ -705,10 +705,20 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private fun enterStoreFatal(e: FamilyStoreOpenException) {
         android.util.Log.e("TinyWeb", "family store could not be opened; blocking: ${e.cause?.message ?: e.message}", e)
         // The one gate stops every foreground producer through its own
-        // owner: both pollers and the while-using location listener.
+        // owner: all poll jobs, the TV auto-off timer, BLE presence both
+        // ways, and both location producers. Each loop also routes the
+        // fatal here when it meets it first, so nothing keeps ticking
+        // inert behind the blocking screen.
         stopPolling()
         stopCallPolling()
+        stopTvPolling()
+        stopGamePolling()
+        invitePollJob?.cancel(); invitePollJob = null
+        cancelTvAutoOff()
+        stopJoinerPresence()
+        stopParentPresence()
         unregisterWhileListener()
+        try { getApplication<Application>().stopService(android.content.Intent(getApplication(), LocationService::class.java)) } catch (err: Exception) { }
         _state.update {
             it.copy(
                 storeFatalMessage = FamilyStoreOpenException.BLOCKING_MESSAGE,
@@ -889,6 +899,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun startPolling() {
+        if (_state.value.storeFatalMessage != null) return
         android.util.Log.i(BLE_LOG_TAG, "join flow: pending poll started (ticks every 2 seconds)")
         pollJob?.cancel()
         pollJob = viewModelScope.launch {
@@ -1041,11 +1052,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun startInvitePolling() {
+        if (_state.value.storeFatalMessage != null) return
         android.util.Log.i(BLE_LOG_TAG, "join flow: parent pending poll started (ticks every 2 seconds) inviteIdPrefix=${_state.value.parentInviteId?.take(8)}")
         invitePollJob?.cancel()
         invitePollJob = viewModelScope.launch {
             while (true) {
-                try { refreshParentInvitePending() } catch (e: Exception) { android.util.Log.e(BLE_LOG_TAG, "join flow: parent pending poll tick failed, will retry on the next tick: ${e.message}", e) /* next tick retries */ }
+                try { refreshParentInvitePending() } catch (e: FamilyStoreOpenException) { enterStoreFatal(e); break } catch (e: Exception) { android.util.Log.e(BLE_LOG_TAG, "join flow: parent pending poll tick failed, will retry on the next tick: ${e.message}", e) /* next tick retries */ }
                 kotlinx.coroutines.delay(2000)
             }
         }
@@ -2159,10 +2171,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private var lastSeatHeartbeatAt: Long = 0L
 
     fun startTvPolling() {
+        if (_state.value.storeFatalMessage != null) return
         if (tvPollJob?.isActive == true) return
         tvPollJob = viewModelScope.launch {
             while (true) {
-                try { withContext(Dispatchers.IO) { loadTvInternal() } } catch (e: Exception) { /* next tick retries */ }
+                try { withContext(Dispatchers.IO) { loadTvInternal() } } catch (e: FamilyStoreOpenException) { enterStoreFatal(e); break } catch (e: Exception) { /* next tick retries */ }
                 kotlinx.coroutines.delay(3000)
             }
         }
@@ -2940,6 +2953,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Poll GET /calls/signals while the app is open (about every 2 s) and drive ring timeouts. */
     fun startCallPolling() {
+        if (_state.value.storeFatalMessage != null) return
         if (callPollJob?.isActive == true) return
         val id = identity() ?: return
         if (!id.enrolled) return
@@ -3658,19 +3672,20 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun setGroupCallMinimized(minimized: Boolean) = _state.update { it.copy(groupCallMinimized = minimized) }
 
     fun startGamePolling() {
+        if (_state.value.storeFatalMessage != null) return
         if (gamePollJob?.isActive == true) return
         gamePollJob = viewModelScope.launch {
             while (true) {
                 kotlinx.coroutines.delay(3000)
-                try { withContext(Dispatchers.IO) { refreshGamesInternal() } } catch (e: Exception) { /* next tick retries */ }
+                try { withContext(Dispatchers.IO) { refreshGamesInternal() } } catch (e: FamilyStoreOpenException) { enterStoreFatal(e); break } catch (e: Exception) { /* next tick retries */ }
                 // The voice lobby lives on 177 presence: keep it
                 // fresh while in the game room so the occupant
                 // line (and, while joined, the mesh) follows
                 // people stepping in and out.
-                try { refreshLobbyPresenceSuspending() } catch (e: Exception) { /* next tick retries */ }
+                try { refreshLobbyPresenceSuspending() } catch (e: FamilyStoreOpenException) { enterStoreFatal(e); break } catch (e: Exception) { /* next tick retries */ }
                 // Real group calls still ride their notes: keep
                 // their banners fresh while in the game room.
-                try { withContext(Dispatchers.IO) { refreshGroupCallNotesSuspending() } } catch (e: Exception) { /* next tick retries */ }
+                try { withContext(Dispatchers.IO) { refreshGroupCallNotesSuspending() } } catch (e: FamilyStoreOpenException) { enterStoreFatal(e); break } catch (e: Exception) { /* next tick retries */ }
             }
         }
     }
