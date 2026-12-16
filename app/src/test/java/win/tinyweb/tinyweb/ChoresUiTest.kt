@@ -101,8 +101,10 @@ class ChoresUiTest {
     assertTrue(load.contains("choresError = HumanError.forThrowable(e)"))
     assertTrue(vmFunction(vm, "openKitchen").contains("loadChores"))
     assertTrue(vmFunction(vm, "loadHouseInternal").contains("loadChoresInternal"))
-    assertTrue(vm.contains("chores = emptyList(), choresError = null, choreNotice = null"))
-    assertTrue(vm.contains("familyRoles = emptyList()"))
+    val scoping = source("SettingsScoping.kt")
+    assertTrue(scoping.contains("chores = emptyList()"))
+    assertTrue(scoping.contains("choresError = null"))
+    assertTrue(scoping.contains("familyRoles = emptyList()"))
   }
 
   @Test

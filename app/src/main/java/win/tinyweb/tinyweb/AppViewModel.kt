@@ -3902,11 +3902,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun loadSyncStatus() {
         val id = identity() ?: return
         if (!id.enrolled) return
+        val familyIndex = _state.value.activeFamily
         viewModelScope.launch {
             try {
                 val status = withContext(Dispatchers.IO) { client().syncStatus(id) }
+                if (_state.value.activeFamily != familyIndex) return@launch
                 _state.update { it.copy(syncStatus = status, syncStatusError = null) }
             } catch (e: Exception) {
+                if (_state.value.activeFamily != familyIndex) return@launch
                 _state.update { it.copy(syncStatus = null, syncStatusError = "Couldn't reach the box to check sync.") }
             }
         }
@@ -4699,6 +4702,20 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun isFamilyFounder(): Boolean = myFamilyRole() == "founder"
 
+    /** True when the active home family has its own neighborhood on the same box (scoping brief). */
+    fun activeFamilyHasNeighborhood(): Boolean =
+        FamilyBoxScope.activeFamilyHasOwnNeighborhood(family(), _state.value.families)
+
+    /** Neighborhood founder on the active clan record (hood founder check arrives with founding UI). */
+    fun isNeighborhoodFounder(): Boolean = isClan() && isFamilyFounder()
+
+    fun showsNeighborhoodInviteTools(): Boolean =
+        FrontDoorScoping.showsNeighborhoodInviteTools(
+            isClanFamily = isClan(),
+            isNeighborhoodFounder = isNeighborhoodFounder(),
+            activeFamilyHasOwnNeighborhood = activeFamilyHasNeighborhood(),
+        )
+
     fun canManagePerson(target: NodeFamilyRole): Boolean =
         FamilyPermissions.canManage(myFamilyRole(), identity()?.memberHex(), target)
 
@@ -4735,7 +4752,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 _state.update { it.copy(remoteInviteError = remoteBoxMessage(e), isRemoteInviteBusy = false) }
                 return@launch
             } finally {
-                _state.update { it.copy(isRemoteInviteBusy = false) }
+                if (_state.value.activeFamily == familyIndex) {
+                    _state.update { it.copy(isRemoteInviteBusy = false) }
+                }
             }
             refreshRemoteInviteStatus()
         }
@@ -5607,8 +5626,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         stopJoinerPresence(); stopPolling(); stopTvPolling(); cancelTvAutoOff(); stopCallPolling()
         callMachine?.endCall(); callMachine = null; callSince = 0L; closeCallEngine()
         val missed = fams.getOrNull(index)?.missedCalls?.toMap() ?: emptyMap()
-        _state.update { it.copy(call = CallSnapshot(), missedCalls = missed, callError = null) }
-        _state.update { it.copy(activeFamily = index, screen = if (id?.enrolled == true) Screen.HOUSE else Screen.PENDING, members = emptyList(), groups = emptyList(), bulletin = null, chatLines = emptyList(), replyTo = null, locations = emptyList(), placeNames = emptyMap(), locationMessage = null, rsvpsByEvent = emptyMap(), rsvpErrorsByEvent = emptyMap(), rsvpPostingEventIds = emptySet(), chores = emptyList(), choresError = null, choreNotice = null, chorePostingIds = emptySet(), familyRoles = emptyList(), houseLoadBanner = null, wallPosts = emptyList(), wallPhotos = emptyList(), unseenPhotoCount = 0, photoWallError = null, wallPhotoPostError = null, isPostingWallPhoto = false, feedComments = emptyMap(), feedCommentErrors = emptyMap(), photoImages = emptyMap(), wallPhotoFailedIds = emptySet(), photoDetailBlobId = "", announcements = emptyList(), announcementsError = null, intercomNotice = null, pairingCode = fams.getOrNull(index)?.pairingCode, parentInviteId = fams.getOrNull(index)?.parentInviteId, parentInviteCreatedAt = fams.getOrNull(index)?.parentInviteCreatedAt ?: 0L, expectedJoinerName = null, nearbyJoiners = emptyList(), backupKeyStatus = null, backupKeyError = null, isBackupKeyBusy = false, pendingBackupFileData = null, backupRecoveryError = null, isRecoveringWithBackup = false, remoteAddEnabled = null, remoteInviteStatus = null, remoteInviteWords = null, remoteInviteLink = null, remoteInviteError = null, isRemoteInviteBusy = false, remoteJoinLink = null, remoteJoinError = null, remoteJoinPreview = null, remoteJoinPreviewFailed = false, householdName = fams.getOrNull(index)?.displayHouseholdName, enabledApps = null, datasetKind = null, familyMonitoring = null) }
+        val screen = if (id?.enrolled == true) Screen.HOUSE else Screen.PENDING
+        _state.update {
+            it.clearedForFamilySwitch(index, fams, missed, screen)
+                .copy(call = CallSnapshot(), callError = null)
+        }
         persist(); syncLocationRuntime(); if (id?.enrolled == true) loadHouse() else if (fams.getOrNull(index)?.pairingCode != null) startPolling()
     }
 
