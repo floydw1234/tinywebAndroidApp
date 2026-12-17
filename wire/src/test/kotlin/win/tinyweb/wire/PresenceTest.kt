@@ -49,6 +49,87 @@ class PresenceTest {
         assertFalse(Crypto.ed25519Verify(Hex.decode(sigHex), otherDigest, joiner.devicePubkey))
     }
 
+    // Fixed joiner device keypair for the box-playing tests below: the
+    // device pubkey is derived from this seed exactly once, here.
+    private fun fixedJoiner(name: String, deviceSeedHex: String): Identity {
+        val deviceSecret = Hex.decode(deviceSeedHex)
+        val memberSecret = Hex.decode("f0e1d2c3b4a5968778695a4b3c2d1e0ff0e1d2c3b4a5968778695a4b3c2d1e0f")
+        return Identity(
+            Crypto.ed25519PublicFromSeed(memberSecret), memberSecret,
+            Crypto.ed25519PublicFromSeed(deviceSecret), deviceSecret,
+            name, "android",
+        )
+    }
+
+    /** Verifies [signature] exactly as identity.rs `verify_presence_proof` does. */
+    private fun boxVerifies(signature: ByteArray, joiner: Identity, pairingCode: String, nonce: ByteArray, parentDevicePubkey: ByteArray): Boolean {
+        val digest = Digests.presenceDigest(nonce, Digests.pairingCodeHash(pairingCode), parentDevicePubkey)
+        return Crypto.ed25519Verify(signature, digest, joiner.devicePubkey)
+    }
+
+    @Test
+    fun presenceAnswerPlaysTheBoxThroughTheBleSignerPath() {
+        // Fixed joiner keypair, fixed pairing code, fixed nonce, fixed
+        // parent device pubkey — the answer is built through the same
+        // owner + machine the BLE signer uses, never a test-side digest.
+        val joiner = fixedJoiner("Joiner", "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f")
+        val nonce = Hex.decode(nonceHex)
+        val parentPubkey = Hex.decode(parentHex)
+        val owner = PendingPresenceEnrollment()
+        assertNull(owner.sign(nonce, parentPubkey))
+        owner.begin(joiner, code)
+
+        val machine = JoinerPresenceMachine()
+        machine.onStart()
+        val challenge = Presence.challengeWriteValue(nonce, parentPubkey)!!
+        assertTrue(machine.onChallenge(challenge) { n, p -> owner.sign(n, p) ?: ByteArray(0) })
+        val signature = machine.signature!!
+        assertEquals(Presence.SIGNATURE_SIZE, signature.size)
+
+        // The box: Ed25519 over SHA256("TWPRESENCE\0" || nonce ||
+        // SHA256(normalized code) || parentDevicePubkey), joiner device key.
+        assertTrue(boxVerifies(signature, joiner, code, nonce, parentPubkey))
+        // The box rejects the same answer under any other enrollment or key.
+        assertFalse(boxVerifies(signature, joiner, "fedcba9876543210fedcba9876543210", nonce, parentPubkey))
+        assertFalse(boxVerifies(signature, fixedJoiner("Other", "ffeeddccbbaa9988776655443322110000112233445566778899aabbccddeeff"), code, nonce, parentPubkey))
+    }
+
+    @Test
+    fun presenceAnswerTracksTheCurrentEnrollmentAfterReBegin() {
+        // Advertising starts under the first enrollment; the enrollment is
+        // then re-begun (new device key AND new code, the live failure).
+        // The next challenge must be answered for the second enrollment.
+        val first = fixedJoiner("First", "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f")
+        val second = fixedJoiner("Second", "ffeeddccbbaa9988776655443322110000112233445566778899aabbccddeeff")
+        val firstCode = code
+        val secondCode = "fedcba9876543210fedcba9876543210"
+        val nonce = Hex.decode(nonceHex)
+        val parentPubkey = Hex.decode(parentHex)
+        val challenge = Presence.challengeWriteValue(nonce, parentPubkey)!!
+
+        val owner = PendingPresenceEnrollment()
+        owner.begin(first, firstCode)
+        val machine = JoinerPresenceMachine()
+        machine.onStart()
+        assertTrue(machine.onChallenge(challenge) { n, p -> owner.sign(n, p) ?: ByteArray(0) })
+        assertTrue(boxVerifies(machine.signature!!, first, firstCode, nonce, parentPubkey))
+
+        // Re-begin while advertising is up: no machine restart, no new
+        // advertising start — the owner alone changes, as at enroll-begin.
+        owner.begin(second, secondCode)
+        assertTrue(machine.onChallenge(challenge) { n, p -> owner.sign(n, p) ?: ByteArray(0) })
+        val answer = machine.signature!!
+        assertTrue("re-begun answer must verify for the current enrollment", boxVerifies(answer, second, secondCode, nonce, parentPubkey))
+        assertFalse("re-begun answer must not verify for the first enrollment", boxVerifies(answer, first, firstCode, nonce, parentPubkey))
+
+        // The live failure, byte for byte: a signature built from the
+        // FIRST begin's key and code (the old captured signer) is exactly
+        // what the box rejected for the second enrollment.
+        val client = NodeClient("http://127.0.0.1:1")
+        val staleHex = client.presenceSign(first, nonceHex, firstCode, parentHex)
+        assertFalse(boxVerifies(Hex.decode(staleHex), second, secondCode, nonce, parentPubkey))
+    }
+
     @Test
     fun identityValueLayoutRoundTrips() {
         val token = Presence.serviceDataForCode(code)

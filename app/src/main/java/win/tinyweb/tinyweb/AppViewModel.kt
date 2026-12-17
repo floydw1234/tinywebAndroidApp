@@ -74,6 +74,7 @@ import win.tinyweb.wire.NodeUrlMissingException
 import win.tinyweb.wire.EntryCode
 import win.tinyweb.wire.EntryCodeException
 import win.tinyweb.wire.EntryRoute
+import win.tinyweb.wire.PendingPresenceEnrollment
 import win.tinyweb.wire.Presence
 import win.tinyweb.wire.PresenceBluetoothState
 import win.tinyweb.wire.PresenceFailure
@@ -742,6 +743,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private var pollJob: kotlinx.coroutines.Job? = null
     private val bleAdvertiser by lazy { PresenceAdvertiser(getApplication()) }
     private val bleScanner by lazy { PresenceScanner(getApplication()) }
+
+    /**
+     * The pending enrollment that owns this join's presence answer (its
+     * pairing code and the device key that began it). Written at
+     * enroll-begin and re-read by the BLE signer at answer time, so a
+     * re-begin after advertising started cannot leave the signer holding
+     * the first begin's key and code.
+     */
+    private val pendingPresence = PendingPresenceEnrollment()
     private var sightings: List<BleSighting> = emptyList()
     private val knownPending = LinkedHashMap<String, win.tinyweb.wire.PendingInfo>() // pending key (pairing code or code_hash) -> info
 
@@ -802,6 +812,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             "",
         ).orEmpty()
         val missingNodeUrl = enrolled && restoredNodeUrl.isEmpty()
+        // A restored pending family is the pending enrollment: hand its
+        // code and device key to the presence owner so a challenge after
+        // a relaunch signs for the enrollment the box still holds.
+        if (activeFam?.pairingCode != null) pendingPresence.begin(activeFam.identity, activeFam.pairingCode)
         _state.update { it.copy(storeFatalMessage = null, families = fams, activeFamily = active, screen = if (enrolled) Screen.HOUSE else if (fams.isEmpty()) Screen.FIRST_RUN else Screen.PENDING, nodeUrl = restoredNodeUrl, pairingCode = activeFam?.pairingCode, enrollmentStatus = if (enrolled) null else "pending", parentInviteId = activeFam?.parentInviteId, parentInviteCreatedAt = activeFam?.parentInviteCreatedAt ?: 0L, missedCalls = missed, householdName = activeFam?.displayHouseholdName, error = if (missingNodeUrl) NodeUrlGate.MISSING_MESSAGE else it.error, houseLoadBanner = if (missingNodeUrl) NodeUrlGate.MISSING_MESSAGE else it.houseLoadBanner) }
         if (enrolled && !missingNodeUrl) { syncLocationRuntime(); loadHouse(); startCallPolling(); PushRegistrar.registerCurrentToken(getApplication()) } else if (fams.getOrNull(active)?.pairingCode != null && !missingNodeUrl) startPolling()
     }
@@ -958,6 +972,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val c = NodeClient(nodeUrl, BuildConfig.TW_DEV_KEY)
         android.util.Log.i(BLE_LOG_TAG, "join flow: calling enroll begin on the family box now inviteIdPrefix=${inviteId?.take(8)} hasInviteCode=${inviteCode != null} name=$trimmed")
         val result = c.enrollBegin(id, inviteId = inviteId)
+        // This begin's enrollment now owns the presence answer: a challenge
+        // is signed with this identity's device key over this pairing code,
+        // even if advertising started under an earlier begin.
+        pendingPresence.begin(id, result.code)
         android.util.Log.i(BLE_LOG_TAG, "join flow: enroll begin succeeded inviteIdPrefix=${inviteId?.take(8)} status=${result.status} expiresAt=${result.expiresAt} (pairing code kept off the log)")
         val observedPin = c.tlsPinFromResponse(null)
         val pin = NodeTlsPin.pinAfterReply(observedPin, result.tlsCertSha256) ?: observedPin
@@ -1096,17 +1114,26 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             _state.update { it.copy(bleJoinerMessage = state.joinerMessage(detail)) }
         }
         bleAdvertiser.onError = { msg -> android.util.Log.e(BLE_LOG_TAG, "join flow: joiner presence error: $msg"); _state.update { it.copy(bleJoinerMessage = msg) } }
-        val nodeClient = client()
+        // Advertising starts for the enrollment pending now; the signer
+        // below asks that same owner again at answer time, so a re-begin
+        // between start and challenge signs the current enrollment.
+        pendingPresence.begin(id, code)
         bleAdvertiser.start(id.displayName, identityToken) { nonce, parentPubkey ->
-            android.util.Log.i(BLE_LOG_TAG, "join flow: joiner signing presence challenge nonceHex=${Hex.encode(nonce)} nonceBytes=${nonce.size} parentPubkeyHex=${Hex.encode(parentPubkey)} pairingCodeHashHex=${Hex.encode(Digests.pairingCodeHash(code))}")
-            val sigHex = nodeClient.presenceSign(id, Hex.encode(nonce), code, Hex.encode(parentPubkey))
-            android.util.Log.i(BLE_LOG_TAG, "join flow: joiner presence signature created signatureHex=$sigHex signatureBytes=${sigHex.length / 2}")
-            Hex.decode(sigHex)
+            val answerCode = pendingPresence.currentPairingCode()
+            android.util.Log.i(BLE_LOG_TAG, "join flow: joiner signing presence challenge nonceHex=${Hex.encode(nonce)} nonceBytes=${nonce.size} parentPubkeyHex=${Hex.encode(parentPubkey)} pairingCodeHashHex=${answerCode?.let { Hex.encode(Digests.pairingCodeHash(it)) } ?: "<no pending enrollment>"}")
+            val signature = pendingPresence.sign(nonce, parentPubkey)
+            if (signature == null) {
+                android.util.Log.e(BLE_LOG_TAG, "join flow: joiner presence challenge not signed, no pending enrollment at answer time nonceBytes=${nonce.size}")
+                ByteArray(0)
+            } else {
+                android.util.Log.i(BLE_LOG_TAG, "join flow: joiner presence signature created signatureBytes=${signature.size}")
+                signature
+            }
         }
         android.util.Log.i(BLE_LOG_TAG, "join flow: joiner presence start call returned (advertising/GATT callbacks will log what happens next)")
     }
 
-    fun stopJoinerPresence() { android.util.Log.i(BLE_LOG_TAG, "join flow: joiner presence stop requested"); try { bleAdvertiser.stop(reason = "stopJoinerPresence() called from AppViewModel (join approved, expired, abandoned, or screen closed)") } catch (e: Exception) { android.util.Log.e(BLE_LOG_TAG, "join flow: joiner presence stop threw: ${e.message}", e) } }
+    fun stopJoinerPresence() { android.util.Log.i(BLE_LOG_TAG, "join flow: joiner presence stop requested"); pendingPresence.clear(); try { bleAdvertiser.stop(reason = "stopJoinerPresence() called from AppViewModel (join approved, expired, abandoned, or screen closed)") } catch (e: Exception) { android.util.Log.e(BLE_LOG_TAG, "join flow: joiner presence stop threw: ${e.message}", e) } }
 
     // ---- K3: parent BLE scanning + presence approval ----
 

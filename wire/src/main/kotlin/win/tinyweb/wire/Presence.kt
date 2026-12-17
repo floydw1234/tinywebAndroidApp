@@ -396,6 +396,51 @@ class JoinerPresenceMachine {
 }
 
 /**
+ * The one pending enrollment that owns a join's presence answer: the
+ * pairing code the box recorded at enroll-begin and the joiner identity
+ * that began it. The BLE layer asks this owner to sign when a challenge
+ * arrives, so the answer is built from the enrollment that is actually
+ * pending at answer time — never from a snapshot taken when advertising
+ * started. A re-begin replaces the owner wholesale (new identity and/or
+ * new code); there is no other writer for the code or the device key.
+ */
+class PendingPresenceEnrollment {
+    private var joiner: Identity? = null
+    private var pairingCode: String? = null
+
+    /** The box created an enrollment: [joiner] began it under [pairingCode]. */
+    @Synchronized
+    fun begin(joiner: Identity, pairingCode: String) {
+        this.joiner = joiner
+        this.pairingCode = pairingCode
+    }
+
+    /** No enrollment is pending anymore (approved, expired, or abandoned). */
+    @Synchronized
+    fun clear() {
+        joiner = null
+        pairingCode = null
+    }
+
+    /** Pairing code of the enrollment now pending, or null when none is. */
+    @Synchronized
+    fun currentPairingCode(): String? = pairingCode
+
+    /**
+     * Presence answer for a challenge, signed by the pending enrollment's
+     * device key over the TWPRESENCE transcript. Null when no enrollment
+     * is pending, so the caller fails the challenge instead of signing
+     * with a stale or borrowed key.
+     */
+    fun sign(nonce: ByteArray, parentDevicePubkey: ByteArray): ByteArray? {
+        val (joinerNow, codeNow) = synchronized(this) { joiner to pairingCode }
+        if (joinerNow == null || codeNow == null) return null
+        val digest = Presence.transcriptDigest(nonce, Presence.enrollmentId(codeNow), parentDevicePubkey)
+        return Crypto.ed25519Sign(digest, joinerNow.deviceSecret)
+    }
+}
+
+/**
  * A pending enrollment the parent is watching for, with the invite it
  * carries when it has one. Identified by its raw pairing [code] or,
  * when the pending list carried no raw code, by its [codeHash] (the

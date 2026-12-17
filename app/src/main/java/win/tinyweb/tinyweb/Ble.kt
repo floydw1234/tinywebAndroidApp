@@ -162,6 +162,16 @@ class PresenceAdvertiser(private val context: Context) {
     private val machine = JoinerPresenceMachine()
     private val writeBuffers = mutableMapOf<String, ByteArray>()
 
+    /**
+     * The signer the GATT callback answers challenges with. Held in a
+     * field and replaced on every [start], because the GATT server (and
+     * its callback) outlives any one advertising start: capturing the
+     * signer in the callback closure would keep answering with the first
+     * enrollment's key and code after a re-begin.
+     */
+    @Volatile
+    private var signer: ((nonce: ByteArray, parentPubkey: ByteArray) -> ByteArray)? = null
+
     val isAdvertising: Boolean get() = machine.state == win.tinyweb.wire.JoinerPresenceState.ADVERTISING ||
         machine.state == win.tinyweb.wire.JoinerPresenceState.RESPONDED
 
@@ -180,6 +190,10 @@ class PresenceAdvertiser(private val context: Context) {
     }
 
     fun start(displayName: String, identityToken: ByteArray, signer: (nonce: ByteArray, parentPubkey: ByteArray) -> ByteArray) {
+        // Replace the signer on every start: the GATT callback created on
+        // the first start reads this field, so a re-begin's signer is the
+        // one that answers, not the first start's.
+        this.signer = signer
         Log.i(BLE_LOG_TAG, "joiner presence start requested: name=$displayName identityTokenHex=${Hex.encode(identityToken)} identityBytes=${identityToken.size}")
         this.displayName = displayName
         this.identityValue = Presence.identityValue(identityToken, displayName)
@@ -306,7 +320,10 @@ class PresenceAdvertiser(private val context: Context) {
                         sendResponseLogged(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, value, "challenge prepared write ${shortUuid(characteristic.uuid)}")
                         return
                     }
-                    val ok = machine.onChallenge(assembled, signer)
+                    // Read the field, not this start() call's parameter:
+                    // this callback outlives the start that created it.
+                    val currentSigner = this@PresenceAdvertiser.signer
+                    val ok = currentSigner != null && machine.onChallenge(assembled, currentSigner)
                     if (ok) {
                         Log.i(BLE_LOG_TAG, "GATT server challenge answered: device=${device.address} signaturePrefix=${hexPrefix(machine.signature)} signatureBytes=${machine.signature?.size ?: 0}")
                         responseChar?.let { rc ->
@@ -501,6 +518,7 @@ class PresenceAdvertiser(private val context: Context) {
     }
 
     fun stop(reason: String = "stop() called by the app (join finished, cancelled, or screen closed)") {
+        signer = null
         machine.onStop()
         Log.i(BLE_LOG_TAG, "advertising stop requested: reason=$reason via=${if (usingExtendedAdvertising) "extended" else "legacy"} advertisingWanted was $advertisingWanted")
         advertisingWanted = false
