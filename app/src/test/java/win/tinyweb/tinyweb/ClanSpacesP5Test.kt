@@ -30,6 +30,16 @@ class ClanSpacesP5Test {
     }
 
     @Test
+    fun houseOnlyLoadersRefuseOnAClanModel() {
+        // Parity with iOS ctxscope: the refusal is in the loader, not only
+        // at call sites — a clan model never issues house-only routes.
+        assertFalse(ClanSpaces.houseLoaderMayRun(isClan = true))
+        assertTrue(ClanSpaces.houseLoaderMayRun(isClan = false))
+        val vm = source("AppViewModel.kt")
+        assertTrue(vm.contains("if (!ClanSpaces.houseLoaderMayRun(isClan())) return\n        val id = identity() ?: return; if (!id.enrolled) return\n        val rows = client().locations(id)"))
+    }
+
+    @Test
     fun clanRecordOpensTheSpaces() {
         val fam = clanFamily()
         assertEquals(FamilyKind.CLAN, fam.kind)

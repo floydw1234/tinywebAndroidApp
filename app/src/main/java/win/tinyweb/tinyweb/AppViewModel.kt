@@ -1476,6 +1476,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Locations fetch that throws on failure, for the house load's Locations step. */
     private suspend fun loadLocationsThrowing() {
+        if (!ClanSpaces.houseLoaderMayRun(isClan())) return
         val id = identity() ?: return; if (!id.enrolled) return
         val rows = client().locations(id)
         _state.update { it.copy(locations = rows) }
@@ -1518,6 +1519,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         val id = identity() ?: return
+        val familyId = family()?.id ?: return
+        fun currentFamily() = family()?.id == familyId
         viewModelScope.launch {
             _state.update { it.copy(neighborhoodMembersError = null) }
             try {
@@ -1528,6 +1531,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 } else {
                     membersReply.members
                 }
+                if (!currentFamily()) return@launch
                 _state.update {
                     it.copy(
                         neighborhoodMembers = members,
@@ -1537,6 +1541,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 refreshHostPendingVisits()
             } catch (e: Exception) {
+                if (!currentFamily()) return@launch
                 _state.update {
                     it.copy(neighborhoodMembersError = HumanError.forThrowable(e))
                 }
@@ -1793,14 +1798,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             },
             // P5: chores and locations are house-only (box 404s them in a clan); clan roles
             // are still fetched so the announcement gate checks the CLAN roster.
-            HouseStep("Chores", idempotent = true) {
-                if (isClan()) {
-                    val roles = withContext(Dispatchers.IO) { client().familyRoles(id) }
-                    if (current()) _state.update { it.copy(familyRoles = roles) }
-                } else {
-                    loadChoresThrowing(id, familyIndex)
-                }
-            },
+            HouseStep("Chores", idempotent = true) { loadChoresThrowing(id, familyIndex) },
             HouseStep("Announcements", idempotent = true) { loadAnnouncementsInternal(id, familyIndex) },
             HouseStep("Locations", idempotent = true) { if (!isClan()) loadLocationsThrowing() },
             HouseStep("Missed-call notes", idempotent = true) { refreshMissedNotesThrowing(id) },
@@ -5249,6 +5247,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Chores fetch that rethrows the chart failure (after recording `choresError`), for the house load's Chores step. */
     private suspend fun loadChoresThrowing(id: Identity, familyIndex: Int = _state.value.activeFamily) {
+        // House-only on a clan model: fetch the CLAN roster (the announcement
+        // gate checks it) and never issue the house-only chores route.
         try {
             val roles = withContext(Dispatchers.IO) { client().familyRoles(id) }
             if (_state.value.activeFamily != familyIndex) return
@@ -5256,6 +5256,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         } catch (e: Exception) {
             android.util.Log.w("TinyWeb", "family roles fetch failed: ${HumanError.detail(e)}")
         }
+        if (!ClanSpaces.houseLoaderMayRun(isClan())) return
         try {
             val fetched = withContext(Dispatchers.IO) { client().chores(id) }
             if (_state.value.activeFamily != familyIndex) return
@@ -5746,6 +5747,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Best-effort flag counts for every `user`-role member; a 403 simply leaves no badge. */
     private suspend fun loadMonitoringFlagCountsInternal(id: Identity, familyIndex: Int) {
+        if (!ClanSpaces.houseLoaderMayRun(isClan())) return
         val counts = mutableMapOf<String, Int>()
         for (entry in _state.value.familyRoles) {
             if (entry.role != "user") continue
