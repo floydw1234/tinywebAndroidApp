@@ -3,13 +3,14 @@ package win.tinyweb.tinyweb
 import win.tinyweb.wire.NodeUrlGate
 
 /** What one family's screen starts with: its saved record, and nothing loaded yet. */
-fun openingState(families: List<Family>, familyId: String?): UiState {
+fun openingState(families: List<Family>, familyId: String?, neighborhoodUrl: String? = null): UiState {
     val family = families.firstOrNull { it.id == familyId }
     val enrolled = family?.identity?.enrolled == true
     val nodeUrl = NodeUrlGate.resolvedBaseUrl(family?.identity?.nodeBaseUrl.orEmpty()).orEmpty()
     val missing = if (enrolled && nodeUrl.isEmpty()) NodeUrlGate.MISSING_MESSAGE else null
     return UiState(
         screen = frontScreen(family),
+        neighborhoodUrl = neighborhoodUrl,
         nodeUrl = nodeUrl,
         pairingCode = family?.pairingCode.takeIf { !enrolled },
         enrollmentStatus = if (family != null && !enrolled) "pending" else null,
@@ -40,7 +41,7 @@ private fun frontScreen(family: Family?): Screen = when {
 fun UiState.offScreen(family: Family?): UiState = copy(
     screen = frontScreen(family),
     nodeUrl = family?.identity?.nodeBaseUrl.orEmpty(),
-    error = null, notice = null,
+    error = null, notice = null, foundingError = null, foundingNotice = null, neighborhoodMembersNotice = null,
     chatGroup = null, chatPartner = null, bedroomMember = null, replyTo = null,
     openGameIdHex = "", tvPlayerItem = null, tvPlayerUrl = null, tvSeated = false,
     inLobby = false, lobbyMuted = false, voiceNoteOffer = null, playingVoiceNoteCallId = null,

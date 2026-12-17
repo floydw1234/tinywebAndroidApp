@@ -34,8 +34,10 @@ import win.tinyweb.wire.CallSnapshot
  * there is more than one family (mirrors iOS `PhoneModel`).
  *
  *     PhoneModel      families on this phone, push, location
- *       AppViewModel    one family (or neighborhood): identity, keys,
- *                       its box, its house, its calls
+ *       AppViewModel    one family: identity, keys, its box, its house,
+ *                       its calls
+ *         AppViewModel    one of its neighborhoods: the same identity,
+ *                         the neighborhood's own rooms
  *
  * Each family has its own [AppViewModel], made once and kept while the
  * family is on this phone. Switching changes which one is on screen; it
@@ -192,8 +194,11 @@ class PhoneModel(
     suspend fun addFamily(fam: Family, notice: String? = null) = withContext(main) {
         _current.value.leaveScreen()
         val replaced = synchronized(lock) {
-            // Recovering someone already here replaces their record.
-            families = families.filterNot { it.id == fam.id } + fam
+            // Recovering someone already here replaces their record, but on
+            // the same box they are still in the same neighborhoods.
+            val known = families.firstOrNull { it.id == fam.id && FamilyBoxScope.isSameBox(it, fam) }?.neighborhoods.orEmpty()
+            families = families.filterNot { it.id == fam.id } +
+                if (fam.neighborhoods.isEmpty()) fam.copy(neighborhoods = known) else fam
             activeId = fam.id
             models.remove(fam.id)
         }

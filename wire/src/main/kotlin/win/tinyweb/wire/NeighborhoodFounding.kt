@@ -360,7 +360,7 @@ object NeighborhoodFounding {
         if (myFounderHex.isNullOrEmpty()) return false
         if (config == null) return true
         return members.isNotEmpty() && members.none {
-            it.householdFounderPubkey.equals(myFounderHex, ignoreCase = true) && (it.status == "active" || it.status == "pending")
+            it.householdFounderPubkey.equals(myFounderHex, ignoreCase = true) && it.isCurrent
         }
     }
 }

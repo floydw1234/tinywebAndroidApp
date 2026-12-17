@@ -62,12 +62,12 @@ class ClanSpacesP5Test {
         assertTrue(vm.contains("nodeUrlFor(fam) ?: throw NodeUrlMissingException()"))
         assertTrue(vm.contains("ClanSpaces.kindForDatasetKind(full?.datasetKind"))
         // No parallel feature code: crossed lists name the reused features only.
-        assertEquals(listOf("bulletin chat", "messages", "photo wall", "events", "announcements", "games"), ClanSpaces.CROSSED_FEATURES)
+        assertEquals(listOf("bulletin chat", "messages", "photo wall", "events", "announcements"), ClanSpaces.CROSSED_FEATURES)
     }
 
     @Test
     fun excludedFeaturesAbsentFromClanView() {
-        assertEquals(listOf("chores", "shopping", "bedrooms", "parent controls", "monitoring", "utility room"), ClanSpaces.EXCLUDED_FEATURES)
+        assertEquals(listOf("chores", "shopping", "bedrooms", "parent controls", "monitoring", "utility room", "game room"), ClanSpaces.EXCLUDED_FEATURES)
         assertFalse(ClanSpaces.showsBedrooms(isClan = true))
         assertFalse(ClanSpaces.showsChores(isClan = true))
         assertFalse(ClanSpaces.showsShopping(isClan = true))
@@ -78,6 +78,8 @@ class ClanSpacesP5Test {
         assertFalse(ClanSpaces.showsWatchTv(isClan = true))
         assertTrue(ClanSpaces.showsBedrooms(isClan = false))
         assertTrue(ClanSpaces.showsChores(isClan = false))
+        assertFalse(ClanSpaces.showsGames(isClan = true))
+        assertTrue(ClanSpaces.showsGames(isClan = false))
         assertTrue(ClanSpaces.showsEvents(isClan = true))
         assertTrue(ClanSpaces.showsPhotoWall(isClan = true))
         // No bedrooms for a clan viewer even with members present.

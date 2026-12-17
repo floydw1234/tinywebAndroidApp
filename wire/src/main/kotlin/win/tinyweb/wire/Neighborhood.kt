@@ -26,7 +26,10 @@ data class NeighborhoodMemberRow(
     val acceptSignature: String? = null,
     val removedAt: Long? = null,
     val removedSignature: String? = null,
-)
+) {
+    /** In the neighborhood, or on the way in. */
+    val isCurrent: Boolean get() = status == "active" || status == "pending"
+}
 
 data class NeighborhoodClanResponse(
     val clanConfig: ClanConfig?,

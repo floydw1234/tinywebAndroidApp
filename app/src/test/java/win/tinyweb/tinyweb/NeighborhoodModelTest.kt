@@ -1,0 +1,293 @@
+package win.tinyweb.tinyweb
+
+import android.app.Application
+import android.content.SharedPreferences
+import kotlinx.coroutines.Dispatchers
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import win.tinyweb.wire.Identity
+import win.tinyweb.wire.NodeClient
+import java.io.File
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
+
+/**
+ * A family's neighborhoods, each with its own model under the family's
+ * (iOS `FoundingTests`, `PhoneModelTests`): real models and wire client,
+ * two boxes at `/a` and `/b`, neighborhoods at `/d/<name>` on them.
+ */
+class NeighborhoodModelTest {
+
+    private class Saved(var families: List<Family>) : FamilyStorage {
+        override fun loadAll() = families
+        override fun activeIndex() = 0
+        override fun enqueueSave(families: List<Family>, active: Int) { this.families = families }
+        override fun clear() { families = emptyList() }
+    }
+
+    private val answers = ConcurrentHashMap<String, String>()
+    private val held = ConcurrentHashMap<String, CountDownLatch>()
+    private val server = LocalBox { path -> held[path]?.await(); answers[path] }
+    @After fun stop() { held.values.forEach { it.countDown() }; server.stop() }
+
+    private val prefs = mutableMapOf<String, SharedPreferences>()
+    private val app = object : Application() {
+        override fun getSharedPreferences(name: String, mode: Int) = prefs.getOrPut(name) { FamilyStateManifestTest.FakePrefs() }
+        override fun getCacheDir() = File(System.getProperty("java.io.tmpdir"), "neighborhood-model-test")
+    }
+
+    private val hood = "${server.url}/a/d/hood"
+    private val elm = "${server.url}/a/d/elm"
+    private fun family(name: String, box: String, vararg hoods: String) = Family(
+        Identity.generate(name).copy(enrolled = true, nodeBaseUrl = "${server.url}/$box"), null,
+        householdName = "The ${name}s", neighborhoods = hoods.map { NeighborhoodMembership(it, it.substringAfterLast('/')) },
+    )
+
+    private fun roles(vararg rows: Pair<String, String>) =
+        """{"members":[${rows.joinToString(",") { """{"member_pubkey":"${it.first}","role":"${it.second}","membership_kind":"resident"}""" }}]}"""
+    private fun clan(founder: String) =
+        """{"clan_config":{"neighborhood_name":"Maple","neighborhood_founder_pubkey":"$founder","household_id":"$founder","founding_household_name":"F","founded_at":1,"signature":"aa"},"members":[]}"""
+    private fun members(vararg hexes: String) =
+        """{"members":[${hexes.joinToString(",") { """{"household_founder_pubkey":"$it","household_name":"N","neighborhood_founder_pubkey":"$it","status":"active","admitted_at":1,"admit_signature":"aa"}""" }}],"count":${hexes.size}}"""
+
+    private fun eventually(what: String, check: () -> Boolean) {
+        val end = System.currentTimeMillis() + 10_000
+        while (!check()) {
+            assertTrue("timed out: $what", System.currentTimeMillis() < end)
+            Thread.sleep(10)
+        }
+    }
+
+    /** The family on screen, once its box has said who its founder is. */
+    private fun home(phone: PhoneModel, founder: String): AppViewModel {
+        val model = phone.current.value
+        eventually("roles") { model.state.value.familyRoles.any { it.memberHex == founder && it.role == "founder" } }
+        return model
+    }
+
+    private fun phone(saved: Saved) = PhoneModel(app, saved, Dispatchers.Unconfined)
+    private fun AppViewModel.settled() = eventually("settled") { !state.value.isFoundingBusy }
+    private fun sentTo(path: String) = server.sent.filter { it.first == path }.map { it.second }
+    private fun field(body: String, name: String) = NodeClient.extractJsonString(body, name)
+
+    @Test
+    fun foundingNamesTheFamilyFirstAndSavesTheNeighborhoodOnItsRecord() {
+        val a = family("Ay", "a").copy(householdName = null)
+        val saved = Saved(listOf(a))
+        answers["/a/family/roles"] = roles(a.id to "founder")
+        answers["/a/household/config"] = """{"enabled_apps":[],"household_name":"","dataset_kind":"home"}"""
+        val model = home(phone(saved), a.id)
+
+        model.foundNeighborhood("Maple", "")
+        model.settled()
+        assertNotNull(model.state.value.foundingError)
+        assertTrue(sentTo("/a/d/hood/neighborhood/found").isEmpty())
+
+        answers["/a/household/config"] = """{"enabled_apps":[],"household_name":"The Ays","dataset_kind":"home"}"""
+        answers["/a/d/hood/neighborhood/found"] = """{"error":"Not today"}"""
+        model.foundNeighborhood(" Maple ", "The Ays")
+        model.settled()
+        assertEquals("Not today", model.state.value.foundingError)
+        assertEquals("The Ays", saved.families.single().householdName)
+        assertTrue(saved.families.single().neighborhoods.isEmpty())
+
+        answers["/a/d/hood/neighborhood/found"] = clan(a.id)
+        answers["/a/d/hood/neighborhood/clan"] = clan(a.id)
+        model.foundNeighborhood(" Maple ", null)
+        eventually("saved") { saved.families.single().neighborhoods.isNotEmpty() }
+        val body = sentTo("/a/d/hood/neighborhood/found").last()
+        assertEquals("Maple", field(body, "neighborhood_name"))
+        assertEquals("The Ays", field(body, "founding_household_name"))
+        assertEquals(listOf(hood to "Maple"), saved.families.single().neighborhoods.map { it.hoodBaseUrl to it.name })
+        assertEquals("${server.url}/a", saved.families.single().identity.nodeBaseUrl)
+    }
+
+    @Test
+    fun aNeighborhoodIsTheSameMemberAtAnotherBaseAndNeverChangesTheFamily() {
+        val a = family("Ay", "a", hood, elm)
+        val saved = Saved(listOf(a))
+        val phone = phone(saved)
+        val home = phone.current.value
+        home.openFrontDoor()
+        home.openNeighborhood(hood)
+        val open = home.openNeighborhood.value!!
+        assertSame(home, phone.current.value)
+        assertTrue(open.isClan())
+        assertFalse(home.isClan())
+        assertEquals(a.id, open.state.value.identity?.memberHex())
+        assertEquals(hood, open.state.value.identity?.nodeBaseUrl)
+        eventually("its own rooms") { server.asked.contains("GET /a/d/hood/groups") }
+
+        open.dismissHouseAnnouncement(win.tinyweb.wire.NodeAnnouncement("", "", announcementId = "note"))
+        open.setLocationPrecise(false)
+        val record = saved.families.single()
+        assertEquals(listOf("note", null), record.neighborhoods.map { it.dismissedAnnouncementId })
+        assertNull(record.dismissedAnnouncementId)
+        assertTrue(record.locationPrecise)
+        assertEquals("${server.url}/a" to "The Ays", record.identity.nodeBaseUrl to record.householdName)
+
+        // Nobody listens for calls there, so none can be placed, and none are polled for.
+        assertFalse(open.canCall)
+        assertTrue(server.asked.none { it.startsWith("GET /a/d/hood/calls") })
+
+        assertEquals(BackAction.LeaveNeighborhood, backActionFor(open.state.value))
+        open.onSystemBack()
+        assertNull(home.openNeighborhood.value)
+        assertEquals(Screen.FRONT_DOOR, home.state.value.screen)
+        assertSame(open, home.neighborhoodModel(hood))
+    }
+
+    /** It used to have nowhere to go but the family's first neighborhood. */
+    @Test
+    fun inviteIsSentAsTheNeighborhoodItWasWrittenIn() {
+        val a = family("Ay", "a", hood, elm)
+        answers["/a/family/roles"] = roles(a.id to "user")
+        answers["/a/d/elm/neighborhood/clan"] = clan(a.id)
+        answers["/a/d/elm/neighborhood/members"] = members(a.id)
+        answers["/a/neighborhood/invite"] = """{"transport":"words","delivered":false}"""
+        val elmModel = phone(Saved(listOf(a))).current.value.neighborhoodModel(elm)!!
+        elmModel.inviteFamilyToNeighborhood(" https://other.test/api/ ")
+        eventually("words to share") { elmModel.state.value.foundingInvite != null }
+        val body = sentTo("/a/neighborhood/invite").single()
+        assertEquals("elm", field(body, "neighborhood_dataset"))
+        assertEquals("https://other.test/api", field(body, "target_box_url"))
+        assertEquals("${server.url}/a", field(body, "founding_box_url"))
+        assertEquals(3, elmModel.state.value.foundingInvite!!.words.size)
+
+        // Whoever did not found it is refused before anything is sent.
+        elmModel.settled()
+        answers["/a/d/elm/neighborhood/clan"] = clan("ee".repeat(32))
+        elmModel.inviteFamilyToNeighborhood("https://other.test")
+        eventually("refused") { elmModel.state.value.foundingError == "Only the neighborhood founder can send invites." }
+        assertEquals(1, sentTo("/a/neighborhood/invite").size)
+    }
+
+    @Test
+    fun acceptingWhileSwitchingFamiliesJoinsTheFamilyThatAccepted() {
+        val a = family("Ay", "a"); val b = family("Bee", "b")
+        val saved = Saved(listOf(a, b))
+        answers["/a/family/roles"] = roles(a.id to "founder")
+        answers["/a/frontdoor/inbox"] = """{"incoming":[{"invite_id":"${"11".repeat(16)}","neighborhood_name":"Maple","neighborhood_dataset":"elm","neighborhood_founder_pubkey":"${"ee".repeat(32)}","invited_household_name":"The Ays","status":"pending"}],"outgoing":[]}"""
+        answers["/a/frontdoor/inbox/accept"] = """{"ok":true}"""
+        val phone = phone(saved)
+        val model = home(phone, a.id)
+        model.loadFrontDoorInbox()
+        eventually("inbox") { model.state.value.frontDoorInbox != null }
+        held["/a/frontdoor/inbox/accept"] = CountDownLatch(1)
+        model.acceptFrontDoorInvite(model.state.value.frontDoorInbox!!.incoming.single())
+        eventually("asked") { server.asked.contains("POST /a/frontdoor/inbox/accept") }
+        phone.switchFamily(b.id)
+        held["/a/frontdoor/inbox/accept"]!!.countDown()
+        eventually("joined") { saved.families.first { it.id == a.id }.neighborhoods.isNotEmpty() }
+        assertEquals(elm, saved.families.first { it.id == a.id }.neighborhoods.single().hoodBaseUrl)
+        assertTrue(saved.families.first { it.id == b.id }.neighborhoods.isEmpty())
+    }
+
+    @Test
+    fun onlyAnAnswerFromTheBoxTakesANeighborhoodOffThePhone() {
+        val a = family("Ay", "a", hood, elm)
+        val saved = Saved(listOf(a))
+        val founder = "ff".repeat(32)
+        // This member is not the founder; the neighborhood lists families by founder.
+        answers["/a/family/roles"] = roles(founder to "founder", a.id to "user")
+        val home = home(phone(saved), founder)
+        home.openNeighborhood(hood)
+        val open = home.openNeighborhood.value!!
+        eventually("the box could not say") { open.state.value.neighborhoodMembersError != null }
+        assertEquals(2, saved.families.single().neighborhoods.size)
+
+        answers["/a/d/hood/neighborhood/clan"] = clan(founder)
+        answers["/a/d/hood/neighborhood/members"] = members(founder)
+        open.loadNeighborhoodMembers()
+        eventually("still in") { open.state.value.neighborhoodMembers.isNotEmpty() }
+        assertEquals(2, saved.families.single().neighborhoods.size)
+
+        answers["/a/d/hood/neighborhood/members"] = members("ee".repeat(32))
+        open.loadNeighborhoodMembers()
+        eventually("gone") { saved.families.single().neighborhoods.size == 1 }
+        assertNull(home.openNeighborhood.value)
+        assertNull(home.neighborhoodModel(hood))
+        assertNotNull(home.neighborhoodModel(elm))
+        assertTrue(home.state.value.notice!!.contains("no longer on your box"))
+    }
+
+    @Test
+    fun forgettingOnThePhoneNeedsNoAnswerFromTheBox() {
+        val a = family("Ay", "a", hood)
+        val saved = Saved(listOf(a))
+        answers["/a/d/hood/neighborhood/clan"] = clan(a.id)
+        answers["/a/d/hood/neighborhood/members"] = members(a.id)
+        val phone = phone(saved)
+        val home = phone.current.value
+        home.openNeighborhood(hood)
+        val open = home.openNeighborhood.value!!
+        eventually("loaded") { open.state.value.neighborhoodMembers.isNotEmpty() }
+        open.forgetNeighborhoodLocally()
+        assertTrue(saved.families.single().neighborhoods.isEmpty())
+        assertNull(home.openNeighborhood.value)
+        eventually("the box was told") { server.asked.contains("POST /a/d/hood/neighborhood/withdraw") }
+        // A late change from the neighborhood that left cannot reach the family or bring it back.
+        open.dismissHouseAnnouncement(win.tinyweb.wire.NodeAnnouncement("", "", announcementId = "late"))
+        assertTrue(saved.families.single().neighborhoods.isEmpty())
+        assertNull(saved.families.single().dismissedAnnouncementId)
+    }
+
+    @Test
+    fun familyChangesReachEveryNeighborhoodAndNeverFromAnOldList() {
+        val a = family("Ay", "a", hood, elm)
+        val kid = "bb".repeat(32)
+        answers["/a/family/roles"] = roles(a.id to "founder", kid to "user")
+        answers["/a/d/hood/neighborhood/roster"] = """{"ok":true}"""
+        val home = home(phone(Saved(listOf(a))), a.id)
+        home.pushFamilyRoster()
+        eventually("elm refused") { home.state.value.rosterPushError != null }
+        assertEquals(1, sentTo("/a/d/elm/neighborhood/roster").size)
+        assertTrue(sentTo("/a/d/hood/neighborhood/roster").single().contains(kid))
+
+        answers.remove("/a/family/roles")
+        home.pushFamilyRoster()
+        eventually("gave up") { !home.state.value.isRosterPushing }
+        assertEquals("nothing is signed from roles the box did not confirm", 1, sentTo("/a/d/hood/neighborhood/roster").size)
+
+        answers["/a/family/roles"] = roles(a.id to "founder")
+        answers["/a/d/elm/neighborhood/roster"] = """{"ok":true}"""
+        home.pushFamilyRoster()
+        eventually("retry worked") { home.state.value.rosterPushError == null && !home.state.value.isRosterPushing }
+        val both = sentTo("/a/d/hood/neighborhood/roster")
+        assertFalse(both.last().contains(kid))
+        assertTrue(NodeClient.extractJsonLong(both[1], "updated_at")!! > NodeClient.extractJsonLong(both[0], "updated_at")!!)
+    }
+
+    @Test
+    fun savedLineHoldsNeighborhoodsAndIsUnchangedWithoutThem() {
+        val plain = family("Ay", "a")
+        assertEquals(28, FamilyLineCodec.encode(plain).split("|").size)
+        val full = plain.copy(
+            neighborhoods = listOf(
+                NeighborhoodMembership(hood, "Maple | Elm, \"the block\";\nnorth", mutableMapOf("__init__" to 5L, "ab" to 7L), "note"),
+                NeighborhoodMembership(elm),
+            ),
+        )
+        assertEquals(full.neighborhoods, FamilyLineCodec.decode(FamilyLineCodec.encode(full)).neighborhoods)
+        val line = FamilyLineCodec.encode(full)
+        for (bad in listOf("$line;", "$line,", "$line;${line.substringAfterLast('|')}", line.substringBeforeLast('|') + "|?")) {
+            try { FamilyLineCodec.decode(bad); throw AssertionError("accepted $bad") } catch (e: FamilyStoreOpenException) { }
+        }
+    }
+
+    @Test
+    fun familyNameForFoundingIsCheckedBeforeTheBoxIsAsked() {
+        assertEquals(FoundingName.Saved("Ours"), FoundingName.plan(" Ours ", "Other"))
+        assertEquals(FoundingName.SaveFirst("Typed"), FoundingName.plan("  ", " Typed "))
+        assertTrue(FoundingName.plan(null, " ") is FoundingName.Refused)
+        assertTrue(FoundingName.plan(null, "x".repeat(80)) is FoundingName.SaveFirst)
+        assertTrue(FoundingName.plan(null, "x".repeat(81)) is FoundingName.Refused)
+        assertTrue(FoundingName.plan(null, "a|b") is FoundingName.Refused)
+    }
+}

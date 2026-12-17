@@ -104,6 +104,8 @@ data class Family(
     val kind: FamilyKind = FamilyKind.HOME,
     /** Node-side household name from `GET /household/config`, cached per family for the switcher. */
     val householdName: String? = null,
+    /** The neighborhoods this family belongs to; see [NeighborhoodMembership]. */
+    val neighborhoods: List<NeighborhoodMembership> = emptyList(),
 ) {
     val id: String get() = identity.memberHex()
 
@@ -189,22 +191,23 @@ class FamilyWriteQueue {
  * re-encoded. The dismissed
  * announcement id owns index 25, kind index 26 and the cached household
  * name index 27: lines without them load with the defaults, and saves
- * always write all three.
+ * always write all three. Neighborhoods own index 28, written only when
+ * there are any, so a family without one keeps the line it always had.
  */
 object FamilyLineCodec {
     private const val SEP = "|"
-    private const val FIELD_COUNT = 28
+    private const val FIELD_COUNT = 29
     private val LOCATION_MODES = setOf(LocationModes.OFF, LocationModes.WHILE_USING, LocationModes.ALWAYS)
 
     fun encode(f: Family): String {
         val i = f.identity
-        return listOf(
+        return listOfNotNull(
             keyHex("memberPubkey", i.memberPubkey), keyHex("memberSecret", i.memberSecret),
             keyHex("devicePubkey", i.devicePubkey), keyHex("deviceSecret", i.deviceSecret),
             text("displayName", i.displayName), text("deviceLabel", i.deviceLabel),
             if (i.enrolled) "1" else "0", text("nodeBaseUrl", i.nodeBaseUrl),
             optText("recoverySecretHex", f.recoverySecretHex),
-            f.lastEntered.entries.joinToString(",") { "${mapKey("lastEntered", it.key)}=${stamp("lastEntered", it.value)}" },
+            lastEnteredText(f.lastEntered),
             f.ownTexts.entries.joinToString(",") { "${mapKey("ownTexts", it.key)}=${java.util.Base64.getEncoder().encodeToString(it.value.toByteArray(Charsets.UTF_8))}" },
             optText("pairingCode", f.pairingCode),
             optText("pairingCertHex", f.pairingCertHex),
@@ -223,6 +226,7 @@ object FamilyLineCodec {
             optText("dismissedAnnouncementId", f.dismissedAnnouncementId),
             f.kind.wire,
             optText("householdName", f.householdName),
+            neighborhoodsText(f.neighborhoods),
         ).joinToString(SEP)
     }
 
@@ -263,7 +267,33 @@ object FamilyLineCodec {
             dismissedAnnouncementId = optField(p, 25, "dismissedAnnouncementId"),
             kind = kindField(p.getOrNull(26)),
             householdName = optField(p, 27, "householdName"),
+            neighborhoods = neighborhoods(p.getOrNull(28)),
         )
+    }
+
+    private fun lastEnteredText(entered: Map<String, Long>): String =
+        entered.entries.joinToString(",") { "${mapKey("lastEntered", it.key)}=${stamp("lastEntered", it.value)}" }
+
+    /** `;` between neighborhoods, `,` between their four fields, each base64 so a name may hold anything. */
+    private fun neighborhoodsText(all: List<NeighborhoodMembership>): String? =
+        all.takeIf { it.isNotEmpty() }?.joinToString(";") { n ->
+            if (n.hoodBaseUrl.isEmpty()) malformed("neighborhoods", "address is empty")
+            listOf(n.hoodBaseUrl, n.name.orEmpty(), lastEnteredText(n.lastEntered), n.dismissedAnnouncementId.orEmpty())
+                .joinToString(",") { java.util.Base64.getEncoder().encodeToString(it.toByteArray(Charsets.UTF_8)) }
+        }
+
+    private fun neighborhoods(raw: String?): List<NeighborhoodMembership> {
+        if (raw.isNullOrEmpty()) return emptyList()
+        val all = raw.split(";").map { entry ->
+            val parts = entry.split(",").map {
+                try { String(java.util.Base64.getDecoder().decode(it), Charsets.UTF_8) }
+                catch (e: IllegalArgumentException) { malformed("neighborhoods", "entry is not valid base64") }
+            }
+            if (parts.size != 4 || parts[0].isEmpty()) malformed("neighborhoods", "malformed entry")
+            NeighborhoodMembership(parts[0], parts[1].ifEmpty { null }, lastEntered(parts[2]), parts[3].ifEmpty { null })
+        }
+        if (all.distinctBy { it.hoodBaseUrl }.size != all.size) malformed("neighborhoods", "duplicate address")
+        return all
     }
 
     private fun malformed(field: String, detail: String): Nothing =

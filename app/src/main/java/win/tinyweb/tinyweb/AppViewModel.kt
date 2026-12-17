@@ -8,6 +8,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import win.tinyweb.wire.BuiltNeighborhoodInvite
 import win.tinyweb.wire.Chat
 import win.tinyweb.wire.ChatMedia
 import win.tinyweb.wire.ChatMediaError
@@ -29,7 +30,13 @@ import win.tinyweb.wire.NodeFamilyRole
 import win.tinyweb.wire.FamilyMonitoring
 import win.tinyweb.wire.HouseholdMemberDevices
 import win.tinyweb.wire.GroupSessions
+import win.tinyweb.wire.FrontDoorInbox
+import win.tinyweb.wire.FrontDoorInvite
 import win.tinyweb.wire.Hex
+import win.tinyweb.wire.NeighborhoodFounding
+import win.tinyweb.wire.NeighborhoodMemberFamily
+import win.tinyweb.wire.NeighborhoodMemberRow
+import win.tinyweb.wire.NeighborhoodUrls
 import win.tinyweb.wire.Identity
 import win.tinyweb.wire.NodeClient
 import win.tinyweb.wire.NodeTlsPin
@@ -123,7 +130,7 @@ data class ChatMediaResolutionUi(
 enum class Screen {
     FIRST_RUN, PENDING, HOUSE, LIVING_ROOM, KITCHEN, BEDROOM, CHAT, SETTINGS, FRONT_DOOR, ADD_FAMILY,
     SCAN_ENTRY, FAMILY_MAP, TV_PLAYER, GAME_ROOM, GAME_MATCH, TROPHY_SHELF, PERSON, MONITORING_MEMBER,
-    MONITORING_THREAD, PHOTO_WALL, PHOTO_DETAIL, STREET, STREET_HOUSE,
+    MONITORING_THREAD, PHOTO_WALL, PHOTO_DETAIL, STREET, STREET_HOUSE, NEIGHBORHOODS,
 }
 
 /** A missed call left at the top of that person's bedroom (persisted per family on this device). */
@@ -367,6 +374,20 @@ data class UiState(
     val streetVisitBusy: Boolean = false,
     val hostPendingVisits: List<win.tinyweb.wire.NeighborhoodGuestVisit> = emptyList(),
     val streetVisitNotice: String? = null,
+    /** Set on a neighborhood's own model: its base on the family's box. */
+    val neighborhoodUrl: String? = null,
+    // Starting, inviting to, joining and leaving a neighborhood.
+    val neighborhoodMembersNotice: String? = null,
+    val isFoundingBusy: Boolean = false,
+    val foundingError: String? = null,
+    val foundingNotice: String? = null,
+    /** An invitation that could not be delivered: its three words and link, to share by hand. */
+    val foundingInvite: BuiltNeighborhoodInvite? = null,
+    val frontDoorInbox: FrontDoorInbox? = null,
+    val frontDoorInboxError: String? = null,
+    /** The family changed but a neighborhood was not told; shown with Retry. */
+    val rosterPushError: String? = null,
+    val isRosterPushing: Boolean = false,
 ) {
     val identity: Identity? get() = families.getOrNull(activeFamily)?.identity
 }
@@ -739,12 +760,22 @@ fun familyRoleDetailLines(entry: NodeFamilyRole, nameFor: (String) -> String): L
  * another family, so a late answer can only land in the family that
  * asked. With no [familyId] it is the start gate, which founds or joins
  * the first family.
+ *
+ * With a [neighborhoodUrl] it is one of that family's neighborhoods,
+ * made and kept by the family's own model, its [home]: the same identity
+ * at another base, with its own rooms. It rings no calls and shares no
+ * location; those belong to the family.
  */
-class AppViewModel(private val phone: PhoneModel, val familyId: String?) {
+class AppViewModel(
+    private val phone: PhoneModel,
+    val familyId: String?,
+    val neighborhoodUrl: String? = null,
+    private val home: AppViewModel? = null,
+) {
     private val app: Application = phone.app
     /** Everything this family is doing; cancelled when it leaves the phone. */
     private val scope = phone.newModelScope()
-    private val _state = MutableStateFlow(openingState(phone.families, familyId))
+    private val _state = MutableStateFlow(openingState(familiesSeenHere(), familyId, neighborhoodUrl))
     val state: StateFlow<UiState> = _state
     /** This family's group keys; in memory only, learned again from its box. */
     private val groupSessions: GroupSessions by lazy { GroupSessions(checkNotNull(identity()) { "no family here" }) }
@@ -770,7 +801,25 @@ class AppViewModel(private val phone: PhoneModel, val familyId: String?) {
     }
 
     /** The phone's family list as this screen shows it; [PhoneModel] is its only writer. */
-    internal fun familiesChanged() = _state.update { it.showingFamilies(phone.families, familyId) }
+    internal fun familiesChanged() {
+        _state.update { it.showingFamilies(familiesSeenHere(), familyId) }
+        val record = familyId?.let { phone.family(it) } ?: return
+        val (left, kept) = synchronized(neighborhoodModels) {
+            val left = neighborhoodModels.filterKeys { record.inNeighborhood(it) == null }
+            neighborhoodModels.keys.removeAll(left.keys)
+            left.values.toList() to neighborhoodModels.values.toList()
+        }
+        left.forEach { model ->
+            if (_openNeighborhood.value === model) _openNeighborhood.value = null
+            model.retire()
+            FamilyStateManifest.eraseNeighborhoodDurableState(app, record.id, checkNotNull(model.neighborhoodUrl))
+        }
+        kept.forEach { it.familiesChanged() }
+    }
+
+    private fun familiesSeenHere(): List<Family> =
+        if (neighborhoodUrl == null) phone.families
+        else phone.families.mapNotNull { if (it.id == familyId) it.inNeighborhood(neighborhoodUrl) else it }
 
     internal fun showNotice(message: String) = _state.update { it.copy(notice = message) }
 
@@ -793,12 +842,15 @@ class AppViewModel(private val phone: PhoneModel, val familyId: String?) {
      * starts at the front of the house.
      */
     internal fun leaveScreen() {
+        closeNeighborhood()
         stopEngines()
         _state.update { it.offScreen(family()) }
     }
 
     /** This family is leaving the phone: nothing may be loaded for it again. */
     internal fun retire() {
+        synchronized(neighborhoodModels) { neighborhoodModels.values.toList().also { neighborhoodModels.clear() } }.forEach { it.retire() }
+        _openNeighborhood.value = null
         retiredRecord = family()
         stopEngines()
         scope.cancel()
@@ -819,7 +871,8 @@ class AppViewModel(private val phone: PhoneModel, val familyId: String?) {
 
     /** The record as it was when this family left, so its last goodbyes are still signed as itself. */
     private var retiredRecord: Family? = null
-    private fun family(): Family? = familyId?.let { phone.family(it) } ?: retiredRecord
+    private fun family(): Family? = familyId?.let { phone.family(it) }
+        ?.let { if (neighborhoodUrl == null) it else it.inNeighborhood(neighborhoodUrl) } ?: retiredRecord
     private fun identity(): Identity? = family()?.identity
     private fun nodeUrlFor(fam: Family? = family()): String? {
         val persisted = (fam ?: family())?.identity?.nodeBaseUrl.orEmpty()
@@ -832,6 +885,10 @@ class AppViewModel(private val phone: PhoneModel, val familyId: String?) {
      * would send a second family's setup, join or recovery to the first one.
      */
     private fun scannedBoxUrl(): String? = _state.value.entryRoute?.nodeUrl
+
+    /** The neighborhood the scanned code was for, if it was a neighborhood's. */
+    private fun scannedNeighborhood(): List<NeighborhoodMembership> =
+        listOfNotNull(_state.value.entryRoute?.neighborhoodUrl?.let { NeighborhoodMembership(NeighborhoodUrls.normalize(it)) })
 
     private fun client(fam: Family? = family()): NodeClient {
         // While the on-disk store is unreadable no wire call may proceed
@@ -850,10 +907,15 @@ class AppViewModel(private val phone: PhoneModel, val familyId: String?) {
         return c
     }
 
+    /** This family's client at another base of its own box: the box itself, or a neighborhood on it. */
+    private fun clientAt(base: String): NodeClient =
+        client(family()?.let { it.copy(identity = it.identity.copy(nodeBaseUrl = base)) })
+
     private fun persist() = phone.persist()
 
     private fun updateFamily(transform: (Family) -> Family) {
-        familyId?.let { phone.updateFamily(it, transform) }
+        val id = familyId ?: return
+        phone.updateFamily(id) { if (neighborhoodUrl == null) transform(it) else it.updatedInNeighborhood(neighborhoodUrl, transform) }
     }
 
     private fun markMissedCall(peerMemberHex: String, isVideo: Boolean) {
@@ -916,7 +978,10 @@ class AppViewModel(private val phone: PhoneModel, val familyId: String?) {
         val (recoveryPub, recoverySec) = Crypto.generateEd25519Keypair()
         c.setupFounder(id, recoveryPub)
         pin = c.tlsPinFromResponse(null) ?: pin
-        val fam = Family(id.copy(enrolled = true, nodeBaseUrl = nodeUrl), Hex.encode(recoverySec), tlsCertSha256 = pin, kind = FamilyKind.fromNodeBase(nodeUrl))
+        val fam = Family(
+            id.copy(enrolled = true, nodeBaseUrl = nodeUrl), Hex.encode(recoverySec), tlsCertSha256 = pin,
+            kind = FamilyKind.fromNodeBase(nodeUrl), neighborhoods = scannedNeighborhood(),
+        )
         fam.lastEntered["__init__"] = System.currentTimeMillis() / 1000
         phone.addFamily(fam, notice = "Founder setup complete. You are the first member.")
     }
@@ -941,6 +1006,7 @@ class AppViewModel(private val phone: PhoneModel, val familyId: String?) {
             pairingCertHex = result.certHex,
             tlsCertSha256 = pin,
             kind = FamilyKind.fromNodeBase(nodeUrl),
+            neighborhoods = scannedNeighborhood(),
         )
         fam.lastEntered["__init__"] = System.currentTimeMillis() / 1000
         android.util.Log.i(BLE_LOG_TAG, "join flow: enroll begin finished, showing pending waiting screen and starting pending poll (every 2 seconds)")
@@ -1327,6 +1393,7 @@ class AppViewModel(private val phone: PhoneModel, val familyId: String?) {
         refreshNearby()
         _state.update { it.copy(joinApprovalStatus = "${info.displayName ?: nearby.displayName} can now open the app on their phone.", expectedJoinerName = null) }
         loadHouseInternal()
+        pushFamilyRosterInternal()
     }
 
     // ---- K4: location sharing ----
@@ -1401,7 +1468,7 @@ class AppViewModel(private val phone: PhoneModel, val familyId: String?) {
 
     fun streetHouses(): List<StreetHouse> {
         if (!isClan()) return emptyList()
-        val mine = if (isFamilyFounder()) identity()?.memberHex() else null
+        val mine = householdFounder()
         return StreetViewModel.houses(_state.value.neighborhoodMembers, _state.value.cachedClanConfig, mine)
     }
 
@@ -1421,6 +1488,14 @@ class AppViewModel(private val phone: PhoneModel, val familyId: String?) {
             try {
                 val membersReply = withContext(Dispatchers.IO) { client().neighborhoodMembers(id) }
                 val clanReply = withContext(Dispatchers.IO) { client().neighborhoodClan(id) }
+                // Both lists count: either one showing this family proves it is still in.
+                if (neighborhoodUrl != null && NeighborhoodFounding.isGone(clanReply.clanConfig, membersReply.members + clanReply.members, householdFounder())) {
+                    home?.forgetNeighborhood(
+                        neighborhoodUrl,
+                        "That neighborhood is no longer on your box, so it has been removed from this phone. You can start a new neighborhood or join one again from the Front Door.",
+                    )
+                    return@launch
+                }
                 val members = if (membersReply.members.isEmpty()) {
                     clanReply.members.ifEmpty { membersReply.members }
                 } else {
@@ -1436,7 +1511,7 @@ class AppViewModel(private val phone: PhoneModel, val familyId: String?) {
                 refreshHostPendingVisits()
             } catch (e: Exception) {
                 _state.update {
-                    it.copy(neighborhoodMembersError = HumanError.forThrowable(e))
+                    it.copy(neighborhoodMembersError = remoteBoxMessage(e))
                 }
             }
         }
@@ -1448,7 +1523,7 @@ class AppViewModel(private val phone: PhoneModel, val familyId: String?) {
             return
         }
         val id = identity() ?: return
-        val hostFounder = _state.value.householdFounderHex ?: id.memberHex()
+        val hostFounder = householdFounder() ?: id.memberHex()
         scope.launch {
             try {
                 val visits = withContext(Dispatchers.IO) {
@@ -1481,7 +1556,7 @@ class AppViewModel(private val phone: PhoneModel, val familyId: String?) {
 
     fun knockOnHouse(hostHouseholdFounderHex: String) {
         val id = identity() ?: return
-        val visitorFounder = _state.value.householdFounderHex ?: id.memberHex()
+        val visitorFounder = householdFounder() ?: id.memberHex()
         if (hostHouseholdFounderHex.equals(visitorFounder, ignoreCase = true)) return
         _state.update { it.copy(streetVisitBusy = true, streetVisitError = null) }
         scope.launch {
@@ -1622,7 +1697,12 @@ class AppViewModel(private val phone: PhoneModel, val familyId: String?) {
                 val fetched = c.conversations(id, id.memberHex())
                 _state.update { it.copy(conversations = fetched) }
             },
-            HouseStep("Household config", idempotent = true) {
+            HouseStep("Household config", idempotent = true) config@{
+                // Which rooms show is the family's own setting, in its neighborhoods too.
+                if (home != null) {
+                    _state.update { it.copy(enabledApps = home._state.value.enabledApps) }
+                    return@config
+                }
                 // householdConfig returns null on a non-200 reply (its contract);
                 // transport/pin failures still throw and are recorded here.
                 val cfg = c.householdConfig(id)
@@ -1694,9 +1774,9 @@ class AppViewModel(private val phone: PhoneModel, val familyId: String?) {
             },
             HouseStep("Announcements", idempotent = true) { loadAnnouncementsInternal(id) },
             HouseStep("Locations", idempotent = true) { if (!isClan()) loadLocationsThrowing() },
-            HouseStep("Missed-call notes", idempotent = true) { refreshMissedNotesThrowing(id) },
+            HouseStep("Missed-call notes", idempotent = true) { if (home == null) refreshMissedNotesThrowing(id) },
             // Games can post a finish for an open game, so it keeps the non-idempotent tag.
-            HouseStep("Games", idempotent = false) { refreshGamesInternal() },
+            HouseStep("Games", idempotent = false) { if (ClanSpaces.showsGames(isClan())) refreshGamesInternal() },
         )
         val failures = linkedMapOf<String, Throwable>()
         for (step in steps) {
@@ -1743,7 +1823,9 @@ class AppViewModel(private val phone: PhoneModel, val familyId: String?) {
     private fun photoSeenPrefs() =
         app.getSharedPreferences(FamilyStateManifest.PHOTO_SEEN_PREFS, android.content.Context.MODE_PRIVATE)
 
-    private fun photoSeenKey(familyId: String): String = FamilyStateManifest.photoSeenKey(familyId)
+    private fun photoSeenKey(familyId: String): String =
+        if (neighborhoodUrl == null) FamilyStateManifest.photoSeenKey(familyId)
+        else FamilyStateManifest.photoSeenKey(familyId, neighborhoodUrl)
 
     private fun photoSeenMarker(): String? {
         val fam = family() ?: return null
@@ -2812,6 +2894,7 @@ class AppViewModel(private val phone: PhoneModel, val familyId: String?) {
      * before this is called.
      */
     fun startCall(member: NodeUser, video: Boolean) {
+        if (!canCall) return
         val id = identity() ?: return
         val machine = ensureCallMachine() ?: return
         if (machine.snapshot.phase != CallPhase.IDLE) { _state.update { it.copy(callError = "You are already in a call.") }; return }
@@ -3243,6 +3326,7 @@ class AppViewModel(private val phone: PhoneModel, val familyId: String?) {
 
     /** Start a group call in [group]: posts the started note (the roster anchor), then waits in the grid. */
     fun startGroupCall(group: NodeGroup) {
+        if (!canCall) return
         val id = identity() ?: return
         if (_state.value.inGroupCall) { _state.update { it.copy(groupCallError = "You are already in a group call.") }; return }
         if (callMachine?.snapshot?.phase != null && callMachine?.snapshot?.phase != CallPhase.IDLE) {
@@ -3777,6 +3861,7 @@ class AppViewModel(private val phone: PhoneModel, val familyId: String?) {
     private var gamePollJob: kotlinx.coroutines.Job? = null
 
     fun openGameRoom() {
+        if (!ClanSpaces.showsGames(isClan())) return
         _state.update { it.copy(screen = Screen.GAME_ROOM, gameError = null) }
         refreshGames()
         refreshGroupCallNotes()
@@ -4405,7 +4490,11 @@ class AppViewModel(private val phone: PhoneModel, val familyId: String?) {
             }
         }
     }
-    fun openFrontDoor() { _state.update { it.copy(screen = Screen.FRONT_DOOR) }; loadHouse() }
+    fun openFrontDoor() {
+        _state.update { it.copy(screen = Screen.FRONT_DOOR) }
+        loadHouse()
+        if (isClan()) loadNeighborhoodMembers()
+    }
     fun goHouse() { stopTvPolling(); stopGamePolling(); _state.update { it.copy(screen = Screen.HOUSE, replyTo = null) }; loadHouse() }
 
     /**
@@ -4430,6 +4519,7 @@ class AppViewModel(private val phone: PhoneModel, val familyId: String?) {
             BackAction.OpenMonitoringMember -> backToMonitoringMember()
             BackAction.OpenPhotoWall -> backToPhotoWall()
             BackAction.OpenStreet -> openStreet()
+            BackAction.LeaveNeighborhood -> leaveNeighborhood()
         }
     }
 
@@ -5313,14 +5403,32 @@ class AppViewModel(private val phone: PhoneModel, val familyId: String?) {
     fun canChangeVisibilityFor(target: NodeFamilyRole): Boolean =
         FamilyPermissions.canChangeVisibility(myFamilyRole(), target)
 
-    fun isFamilyFounder(): Boolean = myFamilyRole() == "founder"
+    /** In a neighborhood too this is about the family: the role it gives you, not the neighborhood's. */
+    fun isFamilyFounder(): Boolean = home?.isFamilyFounder() ?: (myFamilyRole() == "founder")
+
+    /** This family's founder, by whose key neighborhoods know it; null until this family's roles have loaded. */
+    private fun householdFounder(): String? {
+        if (home != null) return home.householdFounder()
+        _state.value.householdFounderHex?.ifEmpty { null }?.let { return it }
+        // A neighborhood saved as its own record has the neighborhood's roles, not a family's.
+        return if (isClan()) identity()?.memberHex()?.takeIf { isFamilyFounder() }
+            else _state.value.familyRoles.firstOrNull { it.role == "founder" }?.memberHex
+    }
 
     /** True when the active home family has its own neighborhood on the same box (scoping brief). */
     fun activeFamilyHasNeighborhood(): Boolean =
         FamilyBoxScope.activeFamilyHasOwnNeighborhood(family(), _state.value.families)
 
-    /** Neighborhood founder on the active clan record (hood founder check arrives with founding UI). */
-    fun isNeighborhoodFounder(): Boolean = isClan() && isFamilyFounder()
+    /** True in a neighborhood this member founded, by the neighborhood's own record. */
+    fun isNeighborhoodFounder(): Boolean {
+        val me = identity()?.memberHex() ?: return false
+        if (!isClan()) return false
+        val s = _state.value
+        return s.cachedClanConfig?.neighborhoodFounderPubkey.equals(me, ignoreCase = true) ||
+            s.neighborhoodMembers.any {
+                it.isCurrent && it.householdFounderPubkey.equals(me, ignoreCase = true) && it.neighborhoodFounderPubkey.equals(me, ignoreCase = true)
+            }
+    }
 
     fun showsNeighborhoodInviteTools(): Boolean =
         FrontDoorScoping.showsNeighborhoodInviteTools(
@@ -5342,6 +5450,325 @@ class AppViewModel(private val phone: PhoneModel, val familyId: String?) {
         val founderHex = _state.value.householdFounderHex
         if (!founderHex.isNullOrBlank() && target.memberHex.equals(founderHex, ignoreCase = true)) return false
         return FamilyPermissions.canRevokeDevice(myFamilyRole(), identity()?.memberHex(), target, device)
+    }
+
+    // ---- Neighborhoods: each has its own model, kept here ----
+
+    private val neighborhoodModels = LinkedHashMap<String, AppViewModel>()
+    private val _openNeighborhood = MutableStateFlow<AppViewModel?>(null)
+    /** The neighborhood on screen in place of this house, if any. */
+    val openNeighborhood: StateFlow<AppViewModel?> = _openNeighborhood
+
+    fun neighborhoods(): List<NeighborhoodMembership> =
+        if (home == null) family()?.neighborhoods.orEmpty() else emptyList()
+
+    /** The model of one of this family's neighborhoods, made on first use; null when it is not in it. */
+    fun neighborhoodModel(hoodBaseUrl: String): AppViewModel? {
+        if (neighborhoods().none { it.hoodBaseUrl == hoodBaseUrl }) return null
+        return synchronized(neighborhoodModels) {
+            neighborhoodModels.getOrPut(hoodBaseUrl) { AppViewModel(phone, familyId, hoodBaseUrl, home = this) }
+        }
+    }
+
+    fun openNeighborhoodList() = _state.update { it.copy(screen = Screen.NEIGHBORHOODS) }
+
+    fun openNeighborhood(hoodBaseUrl: String) {
+        val model = neighborhoodModel(hoodBaseUrl) ?: return
+        _openNeighborhood.value = model
+        model.enterScreen()
+        model.loadNeighborhoodMembers()
+    }
+
+    /** Back to the family's house, which nothing in the neighborhood has touched. */
+    private fun closeNeighborhood() {
+        val open = _openNeighborhood.value ?: return
+        _openNeighborhood.value = null
+        open.leaveScreen()
+    }
+
+    fun leaveNeighborhood() { home?.closeNeighborhood() }
+
+    /** Nobody listens for calls on a neighborhood, so none can be placed from one. */
+    val canCall: Boolean get() = neighborhoodUrl == null
+
+    /** The one place a neighborhood leaves this phone; the family's own data was never in it. */
+    private fun forgetNeighborhood(hoodBaseUrl: String, notice: String) {
+        updateFamily { it.leaving(hoodBaseUrl) }
+        _state.update { it.copy(foundingError = null, foundingNotice = null, notice = notice) }
+    }
+
+    // ---- Starting, inviting to, joining and leaving a neighborhood ----
+
+    /** Runs one neighborhood action; [onError] puts a refusal where that action's card shows it. */
+    private fun neighborhoodAction(onError: UiState.(String) -> UiState, work: suspend (Identity) -> Unit) {
+        val id = identity() ?: return
+        if (_state.value.isFoundingBusy) return
+        _state.update {
+            it.copy(isFoundingBusy = true, foundingError = null, foundingNotice = null, neighborhoodMembersError = null, neighborhoodMembersNotice = null)
+        }
+        scope.launch {
+            try {
+                work(id)
+            } catch (e: FamilyStoreOpenException) {
+                enterStoreFatal(e)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: NeighborhoodRefusal) {
+                _state.update { it.onError(e.message) }
+            } catch (e: Exception) {
+                android.util.Log.w("TinyWeb", "neighborhood action failed: ${HumanError.detail(e)}")
+                _state.update { it.onError(remoteBoxMessage(e)) }
+            } finally {
+                _state.update { it.copy(isFoundingBusy = false) }
+            }
+        }
+    }
+
+    /** Plain words for this screen, from this phone's own checks or the box's answer. */
+    private class NeighborhoodRefusal(override val message: String) : Exception(message)
+    private fun refuse(message: String): Nothing = throw NeighborhoodRefusal(message)
+    private fun refuseIf(error: String?) { if (error != null) refuse(error) }
+
+    private fun now(): Long = System.currentTimeMillis() / 1000
+    private fun primaryBase(): String = NeighborhoodUrls.primaryBase(nodeUrlFor() ?: throw NodeUrlMissingException())
+
+    /**
+     * Starts a neighborhood on this family's box. A family with no name is
+     * named first, with [typedFamilyName]; if the box refuses the name,
+     * nothing is founded.
+     */
+    fun foundNeighborhood(rawName: String, typedFamilyName: String?) = neighborhoodAction({ copy(foundingError = it) }) { id ->
+        val name = rawName.trim().ifEmpty { refuse("Enter a neighborhood name.") }
+        if (!isFamilyFounder() || isClan()) refuse("Only a family founder can start a neighborhood from the front door.")
+        val familyName = when (val plan = FoundingName.plan(_state.value.householdName, typedFamilyName)) {
+            is FoundingName.Saved -> plan.name
+            is FoundingName.Refused -> refuse(plan.message)
+            is FoundingName.SaveFirst -> saveFamilyName(id, plan.name)
+        }
+        val hoodBase = NeighborhoodUrls.hoodBase(primaryBase())
+        val (config, error) = withContext(Dispatchers.IO) {
+            clientAt(hoodBase).foundNeighborhood(id, NeighborhoodFounding.foundBody(id, name, familyName, now()))
+        }
+        refuseIf(error)
+        if (config == null) refuse("The box did not confirm the neighborhood was created.")
+        updateFamily { it.joining(hoodBase, name) }
+        _state.update { it.copy(foundingNotice = "“$name” is ready.") }
+        neighborhoodModel(hoodBase)?.loadNeighborhoodMembers()
+    }
+
+    private suspend fun saveFamilyName(id: Identity, name: String): String {
+        val stored = try {
+            withContext(Dispatchers.IO) { clientAt(primaryBase()).setHouseholdConfigFull(id, null, name) }
+        } catch (e: FamilyStoreOpenException) { throw e } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) {
+            refuse("Could not save your family name: ${remoteBoxMessage(e)}")
+        }
+        val saved = (householdNameAdmission(stored.householdName) as? HouseholdNameAdmission.Accepted)?.name ?: name
+        updateFamily { it.copy(householdName = saved) }
+        _state.update { it.copy(householdName = saved) }
+        return saved
+    }
+
+    /**
+     * Invites the family whose box is [rawTarget] to THIS neighborhood. Only
+     * the address is asked for; the neighborhood's own record decides who
+     * may invite, whatever their role in their family.
+     */
+    fun inviteFamilyToNeighborhood(rawTarget: String) = neighborhoodAction({ copy(foundingError = it) }) { id ->
+        val target = NeighborhoodUrls.normalize(rawTarget).ifEmpty { refuse("Enter the other family’s box address.") }
+        if (!isClan()) refuse("Choose which neighborhood to invite them to.")
+        val hoodBase = nodeUrlFor() ?: throw NodeUrlMissingException()
+        _state.update { it.copy(foundingInvite = null) }
+        val clan = withContext(Dispatchers.IO) { client().neighborhoodClan(id) }
+        val config = clan.clanConfig ?: refuse("Found a neighborhood on your box first.")
+        if (!config.neighborhoodFounderPubkey.equals(id.memberHex(), ignoreCase = true)) {
+            refuse("Only the neighborhood founder can send invites.")
+        }
+        _state.update { it.copy(cachedClanConfig = config) }
+        val (built, reply) = withContext(Dispatchers.IO) {
+            val members = clan.members.ifEmpty { client().neighborhoodMembers(id).members }
+            val built = NeighborhoodFounding.buildInvite(
+                id, config.neighborhoodName, NeighborhoodUrls.datasetOf(hoodBase) ?: NeighborhoodUrls.DEFAULT_DATASET,
+                foundingBoxUrl = primaryBase(), targetBoxUrl = target,
+                memberFamilies = members.filter { it.isCurrent }.map { NeighborhoodMemberFamily(it.householdFounderPubkey, it.householdName) },
+                nowSeconds = now(),
+            )
+            built to clientAt(primaryBase()).inviteToNeighborhood(id, built.body)
+        }
+        refuseIf(reply.error)
+        if (reply.transport == "direct" && reply.delivered) {
+            _state.update { it.copy(foundingNotice = "Invite sent to $target. Delivered to their Front Door inbox. They can accept or decline there.") }
+        } else {
+            _state.update { it.copy(foundingInvite = built, foundingNotice = "Could not deliver directly. Share the link and three words below.") }
+        }
+        // The sent list is on the family's own door.
+        (home ?: this).loadFrontDoorInbox()
+        loadNeighborhoodMembers()
+    }
+
+    fun loadFrontDoorInbox() {
+        if (!isFamilyFounder() || isClan()) return
+        scope.launch { loadFrontDoorInboxInternal(identity() ?: return@launch) }
+    }
+
+    private suspend fun loadFrontDoorInboxInternal(id: Identity) {
+        try {
+            val inbox = withContext(Dispatchers.IO) { clientAt(primaryBase()).frontDoorInbox(id) }
+            _state.update { it.copy(frontDoorInbox = inbox, frontDoorInboxError = null) }
+        } catch (e: FamilyStoreOpenException) { enterStoreFatal(e) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) {
+            _state.update { it.copy(frontDoorInbox = null, frontDoorInboxError = remoteBoxMessage(e)) }
+        }
+    }
+
+    fun acceptFrontDoorInvite(invite: FrontDoorInvite) = neighborhoodAction({ copy(foundingError = it) }) { id ->
+        if (!isFamilyFounder()) refuse("Only the invited family founder can accept.")
+        if (invite.invitedHouseholdName.isNullOrBlank()) refuse("This invitation does not name your household, so it cannot be accepted.")
+        refuseIf(withContext(Dispatchers.IO) {
+            clientAt(primaryBase()).acceptFrontDoorInvite(id, NeighborhoodFounding.acceptBody(id, invite, now()))
+        })
+        val hoodBase = NeighborhoodUrls.hoodBase(primaryBase(), invite.neighborhoodDataset ?: NeighborhoodUrls.DEFAULT_DATASET)
+        updateFamily { it.joining(hoodBase, invite.neighborhoodName) }
+        _state.update { it.copy(foundingNotice = "You joined “${invite.neighborhoodName}”.") }
+        loadFrontDoorInboxInternal(id)
+        neighborhoodModel(hoodBase)?.loadNeighborhoodMembers()
+    }
+
+    fun declineFrontDoorInvite(invite: FrontDoorInvite) = neighborhoodAction({ copy(foundingError = it) }) { id ->
+        if (!isFamilyFounder()) refuse("Only the invited family founder can decline.")
+        refuseIf(withContext(Dispatchers.IO) {
+            clientAt(primaryBase()).declineFrontDoorInvite(id, NeighborhoodFounding.declineBody(id, invite, now()))
+        })
+        _state.update { it.copy(foundingNotice = "Declined the invitation to “${invite.neighborhoodName}”.") }
+        loadFrontDoorInboxInternal(id)
+    }
+
+    /**
+     * Adds an invitation that came by hand to this family's inbox, opened
+     * with its three words: from the pasted link, the link the app was
+     * opened with, or one already waiting in the inbox.
+     */
+    fun redeemFoundingInvite(rawLink: String, rawWords: String, onAdded: () -> Unit = {}) = neighborhoodAction({ copy(foundingError = it) }) { id ->
+        if (!isFamilyFounder()) refuse("Only a family founder can redeem an invite.")
+        val words = rawWords.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+        if (words.isEmpty()) refuse("Enter the three words from the invite.")
+        if (words.size != 3) refuse("Enter exactly three words.")
+        val link = if (rawLink.isBlank()) _state.value.remoteJoinLink else try {
+            RemoteInviteLinkCodec.parse(rawLink)
+        } catch (e: Exception) {
+            refuse("That is not a complete founding invite link. Paste the whole received link and try again.")
+        }
+        val stored = _state.value.frontDoorInbox?.incoming?.firstOrNull { !it.sealedPayload.isNullOrEmpty() }
+        val opened = when {
+            link != null -> NeighborhoodFounding.openLink(link, words)
+                ?: refuse("That link could not be opened with these words, or it does not carry the founding invite details. Paste the received founding link and check the three words.")
+            stored != null -> NeighborhoodFounding.openStored(stored, words)
+                ?: refuse("The stored invite is missing founding details, so it cannot be redeemed. Paste the received founding link instead.")
+            else -> refuse("Paste the received founding invite link first, then the three words.")
+        }
+        refuseIf(withContext(Dispatchers.IO) {
+            clientAt(primaryBase()).redeemFrontDoorInvite(id, opened.invite.body(opened.wordKeyHex))
+        })
+        _state.update { it.copy(foundingNotice = "Invite landed in your Front Door inbox.") }
+        onAdded()
+        loadFrontDoorInboxInternal(id)
+    }
+
+    fun removeNeighborhoodFamily(row: NeighborhoodMemberRow) = neighborhoodAction({ copy(neighborhoodMembersError = it) }) { id ->
+        if (!isNeighborhoodFounder()) refuse("Only the neighborhood founder can remove a family.")
+        val peerNode = withContext(Dispatchers.IO) { peerNodePubkey(id, row) }
+        refuseIf(withContext(Dispatchers.IO) {
+            client().removeNeighborhoodFamily(id, NeighborhoodFounding.removeBody(id, row.householdFounderPubkey, now(), peerNode))
+        })
+        if (peerNode == null) _state.update {
+            it.copy(neighborhoodMembersNotice = "Removed ${row.householdName}. This phone does not know that family’s box node key, so the founding box could not unpair it directly; the removal still applies and the removed box drops itself when it sees it.")
+        }
+        loadNeighborhoodMembers()
+    }
+
+    /** The key of a member family's box, asked of the box its invitation went to; null when unknown. */
+    private fun peerNodePubkey(id: Identity, row: NeighborhoodMemberRow): String? = try {
+        val target = clientAt(primaryBase()).frontDoorInbox(id).outgoing
+            .firstOrNull { it.invitedHouseholdFounderPubkey.equals(row.householdFounderPubkey, ignoreCase = true) }?.targetBoxUrl
+        // Another family's box: unsigned, and not under this box's pin.
+        target?.ifEmpty { null }?.let { NodeClient(it, BuildConfig.TW_DEV_KEY).nodeInfo().nodePubkey?.ifEmpty { null } }
+    } catch (e: Exception) {
+        android.util.Log.w("TinyWeb", "neighborhood: the other family's box key is not known: ${HumanError.detail(e)}")
+        null
+    }
+
+    private fun neighborhoodFounderHex(): String? = _state.value.cachedClanConfig?.neighborhoodFounderPubkey
+        ?: _state.value.neighborhoodMembers.firstOrNull()?.neighborhoodFounderPubkey
+
+    fun canWithdrawFromNeighborhood(): Boolean {
+        val me = identity()?.memberHex() ?: return false
+        return isClan() && isFamilyFounder() &&
+            _state.value.neighborhoodMembers.any { it.status == "active" && it.householdFounderPubkey.equals(me, ignoreCase = true) }
+    }
+
+    fun withdrawFromNeighborhood() = neighborhoodAction({ copy(neighborhoodMembersError = it) }) { id ->
+        val founder = neighborhoodFounderHex()
+        if (!isClan() || !isFamilyFounder() || founder == null) {
+            refuse("Only an active household founder can withdraw, and the neighborhood founder must be known.")
+        }
+        refuseIf(withContext(Dispatchers.IO) {
+            client().withdrawFromNeighborhood(id, NeighborhoodFounding.withdrawBody(id, founder, now()))
+        })
+        _state.update { it.copy(neighborhoodMembersNotice = "Your family withdrew from the neighborhood.") }
+        loadNeighborhoodMembers()
+    }
+
+    /**
+     * Takes this neighborhood off this phone, box or no box. The box is
+     * told afterwards if it can be; its answer changes nothing here.
+     */
+    fun forgetNeighborhoodLocally() {
+        val home = home ?: return
+        val url = neighborhoodUrl ?: return
+        val id = identity() ?: return
+        val named = (_state.value.cachedClanConfig?.neighborhoodName ?: home.neighborhoods().firstOrNull { it.hoodBaseUrl == url }?.name)
+            ?.let { "“$it”" } ?: "The neighborhood"
+        val founder = neighborhoodFounderHex()
+        val box = try { client() } catch (e: Exception) { null }
+        home.forgetNeighborhood(url, "$named has been removed from this phone. You can start a new neighborhood or join one again from the Front Door.")
+        if (founder != null && box != null) phone.scope.launch(Dispatchers.IO) {
+            try { box.withdrawFromNeighborhood(id, NeighborhoodFounding.withdrawBody(id, founder, now())) }
+            catch (e: Exception) { android.util.Log.w("TinyWeb", "neighborhood: the box was not told it was forgotten: ${HumanError.detail(e)}") }
+        }
+    }
+
+    private var lastRosterUpdatedAt = 0L
+
+    /** Tells this family's neighborhoods who is in the family now (founder only); Retry comes here too. */
+    fun pushFamilyRoster() { scope.launch { pushFamilyRosterInternal() } }
+
+    /**
+     * The roles are fetched again first. If that fails nothing is signed: a
+     * neighborhood believes any newer list, so a stale one would let people
+     * in or keep them out wrongly. A failure never undoes the family change.
+     */
+    private suspend fun pushFamilyRosterInternal() {
+        val id = identity() ?: return
+        val all = neighborhoods()
+        if (all.isEmpty() || !isFamilyFounder()) return
+        _state.update { it.copy(isRosterPushing = true) }
+        val failure = try {
+            val roles = withContext(Dispatchers.IO) { client().familyRoles(id) }
+            _state.update { it.copy(familyRoles = roles) }
+            lastRosterUpdatedAt = maxOf(now(), lastRosterUpdatedAt + 1)
+            val body = NeighborhoodFounding.rosterBody(id, roles, lastRosterUpdatedAt)
+            all.mapNotNull {
+                try { withContext(Dispatchers.IO) { clientAt(it.hoodBaseUrl).pushNeighborhoodRoster(id, body) } }
+                catch (e: FamilyStoreOpenException) { throw e } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                catch (e: Exception) { remoteBoxMessage(e) }
+            }.firstOrNull()
+        } catch (e: FamilyStoreOpenException) { enterStoreFatal(e); return } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) {
+            remoteBoxMessage(e)
+        }
+        _state.update {
+            it.copy(
+                isRosterPushing = false,
+                rosterPushError = failure?.let { why -> "Your family changed, but the neighborhood roster could not be updated: $why Tap Retry to push it again." },
+            )
+        }
     }
 
     // ---- Remote invites (link + 3 words) ----
@@ -5486,6 +5913,7 @@ class AppViewModel(private val phone: PhoneModel, val familyId: String?) {
     // -- Joiner remote redeem --
 
     fun handleRemoteInviteText(raw: String) {
+        closeNeighborhood() // Links are answered at the family's own door.
         try {
             val link = RemoteInviteLinkCodec.parse(raw)
             _state.update {
@@ -5881,6 +6309,7 @@ class AppViewModel(private val phone: PhoneModel, val familyId: String?) {
                 _state.update { it.copy(isFamilyAdminBusy = false) }
             }
             loadPeoplePermissions()
+            pushFamilyRosterInternal()
         }
     }
 
@@ -5904,6 +6333,7 @@ class AppViewModel(private val phone: PhoneModel, val familyId: String?) {
             }
             _state.update { it.copy(screen = Screen.SETTINGS) }
             loadPeoplePermissions()
+            pushFamilyRosterInternal()
         }
     }
 
