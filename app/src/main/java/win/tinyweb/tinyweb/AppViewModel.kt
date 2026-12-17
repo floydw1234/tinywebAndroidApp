@@ -737,7 +737,19 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val store = FamilyStore(app)
     private val _state = MutableStateFlow(UiState())
     val state: StateFlow<UiState> = _state
-    private var groupSessions: GroupSessions? = null
+    private val groupSessionsByFamily = FamilyGroupSessions()
+
+    /** Sessions owned by the family [id] belongs to — never the active family's. */
+    private fun groupSessionsFor(id: Identity): GroupSessions {
+        val fam = _state.value.families.firstOrNull {
+            it.identity.memberHex() == id.memberHex() && it.identity.deviceHex() == id.deviceHex()
+        } ?: family()
+        return if (fam != null) groupSessionsByFamily.forFamily(fam.id, fam.identity)
+        else groupSessionsByFamily.forFamily("identity:${id.memberHex()}:${id.deviceHex()}", id)
+    }
+
+    private fun currentGroupSessions(): GroupSessions? =
+        family()?.let { groupSessionsByFamily.forFamily(it.id, it.identity) }
     private var configRefusalShown = false
     private var pollJob: kotlinx.coroutines.Job? = null
     private val bleAdvertiser by lazy { PresenceAdvertiser(getApplication()) }
@@ -945,7 +957,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         fam.lastEntered["__init__"] = System.currentTimeMillis() / 1000
         val fams = _state.value.families + fam
         _state.update { it.copy(families = fams, activeFamily = fams.lastIndex, screen = Screen.HOUSE, notice = "Founder setup complete. You are the first member.", pairingCode = null) }
-        groupSessions = GroupSessions(fam.identity); persist(); PushRegistrar.registerCurrentToken(getApplication()); loadHouseInternal()
+        groupSessionsByFamily.forFamily(fam.id, fam.identity); persist(); PushRegistrar.registerCurrentToken(getApplication()); loadHouseInternal()
     }
 
     fun beginJoin(name: String, inviteCode: String?, inviteId: String?) = run {
@@ -972,7 +984,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         fam.lastEntered["__init__"] = System.currentTimeMillis() / 1000
         val fams = _state.value.families + fam
         _state.update { it.copy(families = fams, activeFamily = fams.lastIndex, screen = Screen.PENDING, pairingCode = result.code, enrollmentStatus = "pending", notice = "Keep this screen open. A parent nearby will let you in.", scannedJoinInvite = null, scannedInviteId = null, entryRoute = null) }
-        groupSessions = null; persist()
+        persist()
         android.util.Log.i(BLE_LOG_TAG, "join flow: enroll begin finished, showing pending waiting screen and starting pending poll (every 2 seconds)")
         startPolling()
     }
@@ -994,7 +1006,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             fams[_state.value.activeFamily] = fam?.copy(identity = id.copy(enrolled = true))
                 ?: Family(id.copy(enrolled = true), null, tlsCertSha256 = fam?.tlsCertSha256)
             _state.update { it.copy(families = fams, screen = Screen.HOUSE, notice = "Approved — welcome to the family.", pairingCode = null) }
-            groupSessions = GroupSessions(fams[_state.value.activeFamily].identity); persist(); PushRegistrar.registerCurrentToken(getApplication()); loadHouseInternal()
+            fams[_state.value.activeFamily].let { groupSessionsByFamily.forFamily(it.id, it.identity) }; persist(); PushRegistrar.registerCurrentToken(getApplication()); loadHouseInternal()
         } else if (status.status == "expired" || status.status == "unknown") {
             android.util.Log.i(BLE_LOG_TAG, "join flow: pending poll says ${status.status}, stopping poll and joiner advertising")
             stopPolling(); stopJoinerPresence()
@@ -1032,7 +1044,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         stopPolling(); stopJoinerPresence()
         if (_state.value.identity?.enrolled == true) return
         val next = _state.value.afterAbandonJoin()
-        groupSessions = null
         _state.update { next }
         persist()
         if (next.screen == Screen.HOUSE) loadHouse()
@@ -1704,7 +1715,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         // Family-switch guard (as in loadChoresInternal): a step finishing
         // after a switch must not write the old family's stale state.
         fun current() = _state.value.activeFamily == familyIndex
-        if (groupSessions == null) groupSessions = GroupSessions(id)
+        groupSessionsFor(id)
         val c = client()
         val fam = family() ?: return
         if (!fam.lastEntered.containsKey("__init__")) fam.lastEntered["__init__"] = System.currentTimeMillis() / 1000
@@ -4629,12 +4640,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private suspend fun loadChatInternal() {
         val id = identity() ?: return; val s = _state.value; val c = client()
+        val gs = groupSessionsFor(id)
         val raw: List<TinyMessage>
         val group = s.chatGroup
         if (group != null) {
             // Accept pending shares, then filter recent by group.
             try {
-                for (f in c.contentRecent(id, id.deviceHex(), win.tinyweb.wire.ContentTypes.GROUP_KEY_SHARE, 200)) groupSessions?.acceptShare(f.envelope)
+                for (f in c.contentRecent(id, id.deviceHex(), win.tinyweb.wire.ContentTypes.GROUP_KEY_SHARE, 200)) gs.acceptShare(f.envelope)
             } catch (e: Exception) { }
             raw = c.recentMessages(id, id.memberHex(), 100).filter { it.sessionId.isNotEmpty() && Hex.encode(it.header.groupId).equals(group.groupIdHex, true) }
         } else {
@@ -4649,7 +4661,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val mine = msg.header.senderPubkey.contentEquals(id.memberPubkey)
             val line = if (group != null) {
                 val groupIdBytes = Hex.decode(group.groupIdHex)
-                val payload: GroupMessagePayload? = groupSessions?.decryptPayload(msg)
+                val payload: GroupMessagePayload? = gs.decryptPayload(msg)
                     ?: if (mine) family()?.ownTexts?.get(ThreadIds.itemId(msg))?.let {
                         GroupMessagePayload(it, groupIdBytes)
                     } else null
@@ -4724,7 +4736,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val group = s.chatGroup
             if (group != null) {
                 try {
-                    val gs = groupSessions ?: GroupSessions(id).also { groupSessions = it }
+                    val gs = groupSessionsFor(id)
                     val session = ensureOwnGroupSessionForSend(gs, c, id, group.groupIdHex)
                     val replyTs = s.replyTo?.timestamp ?: 0L
                     val groupIdBytes = Hex.decode(group.groupIdHex)
@@ -4883,7 +4895,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     val c = client()
                     c.submitContent(id, envelope)
                     c.putBlob(id, Hex.encode(encrypted.blobId), encrypted.blobBytes)
-                    val gs = groupSessions ?: GroupSessions(id).also { groupSessions = it }
+                    val gs = groupSessionsFor(id)
                     val session = ensureOwnGroupSessionForSend(gs, c, id, group.groupIdHex)
                     val replyTs = _state.value.replyTo?.timestamp ?: 0L
                     val groupIdBytes = Hex.decode(group.groupIdHex)
@@ -5685,7 +5697,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         remoteJoinPreviewFailed = false, pairingCode = null, enrollmentStatus = null,
                     )
                 }
-                groupSessions = GroupSessions(fam.identity); persist()
+                groupSessionsByFamily.forFamily(fam.id, fam.identity); persist()
                 PushRegistrar.registerCurrentToken(getApplication())
                 try { loadHouseInternal() } catch (e: Exception) { /* house reload is best-effort after enrollment */ }
             } catch (e: Exception) {
@@ -5841,7 +5853,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         try {
             val c = client()
             val shares = withContext(Dispatchers.IO) { c.contentRecent(id, id.deviceHex(), win.tinyweb.wire.ContentTypes.GROUP_KEY_SHARE, 200) }
-            for (f in shares) groupSessions?.acceptShare(f.envelope)
+            for (f in shares) groupSessionsFor(id).acceptShare(f.envelope)
         } catch (e: Exception) { }
     }
 
@@ -5858,8 +5870,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val raw: String? = if (message.sessionId.isEmpty()) {
             Chat.decryptDirectMessage(message, id)
         } else {
-            if (groupSessions == null) groupSessions = GroupSessions(id)
-            groupSessions?.decrypt(message)
+            groupSessionsFor(id).decrypt(message)
         }
         return raw?.let { PayloadV2.parse(it).text }
     }
@@ -6353,7 +6364,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         backupRecoveryError = null, pairingCode = null, enrollmentStatus = null,
                     )
                 }
-                groupSessions = GroupSessions(fam.identity); persist()
+                groupSessionsByFamily.forFamily(fam.id, fam.identity); persist()
                 PushRegistrar.registerCurrentToken(getApplication())
                 try { loadHouseInternal() } catch (e: Exception) { /* house reload is best-effort after enrollment */ }
             } catch (e: Exception) {
@@ -6392,7 +6403,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
         if (wasActive) {
             teardownGroupCallLocal(); groupRosters.clear(); groupCallNotesSeen.clear(); groupPairIds.clear()
-            groupSessions = null; configRefusalShown = false
+            groupSessionsByFamily.forget(removed.id); configRefusalShown = false
             stopJoinerPresence(); stopPolling(); stopTvPolling(); cancelTvAutoOff(); stopCallPolling()
             callMachine?.endCall(); callMachine = null; callSince = 0L; closeCallEngine()
             if (lobbySession.isJoined) {
@@ -6424,7 +6435,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
         if (wasActive && next?.enrolled == true) {
-            groupSessions = GroupSessions(next)
+            fams.getOrNull(newActive)?.let { groupSessionsByFamily.forFamily(it.id, next) }
             syncLocationRuntime()
             loadHouse()
         } else if (wasActive && fams.getOrNull(newActive)?.pairingCode != null) {
@@ -6436,7 +6447,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun switchFamily(index: Int) {
         if (index == _state.value.activeFamily) return
         teardownGroupCallLocal(); groupRosters.clear(); groupCallNotesSeen.clear(); groupPairIds.clear()
-        groupSessions = null; configRefusalShown = false
+        configRefusalShown = false
         val fams = _state.value.families; val id = fams.getOrNull(index)?.identity
         stopJoinerPresence(); stopPolling(); stopTvPolling(); cancelTvAutoOff(); stopCallPolling()
         callMachine?.endCall(); callMachine = null; callSince = 0L; closeCallEngine()
@@ -6488,5 +6499,5 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun resetAll() { PushRegistrar.unregister(getApplication(), _state.value.families); ActiveCallRegistry.clear(); stopPolling(); stopCallPolling(); teardownGroupCallLocal(); groupRosters.clear(); groupCallNotesSeen.clear(); groupPairIds.clear(); cancelTvAutoOff(); callMachine = null; closeCallEngine(); stopJoinerPresence(); stopParentPresence(); unregisterWhileListener(); try { LocationService.sync(getApplication()) } catch (e: Exception) { }; knownPending.clear(); sightings = emptyList(); FamilyStateManifest.clearAllDurableState(getApplication()); FamilyStateManifest.clearAllTempFiles(getApplication()); turnCaches.clearAll(); chatMediaCache.clear(); if (lobbySession.isJoined) { viewModelScope.launch { try { lobbySession.leave() } catch (e: Exception) { } } }; store.clear(); try { getApplication<Application>().stopService(android.content.Intent(getApplication(), LocationService::class.java)) } catch (e: Exception) { }; groupSessions = null; _state.update { UiState(nodeUrl = it.nodeUrl) } }
+    fun resetAll() { PushRegistrar.unregister(getApplication(), _state.value.families); ActiveCallRegistry.clear(); stopPolling(); stopCallPolling(); teardownGroupCallLocal(); groupRosters.clear(); groupCallNotesSeen.clear(); groupPairIds.clear(); cancelTvAutoOff(); callMachine = null; closeCallEngine(); stopJoinerPresence(); stopParentPresence(); unregisterWhileListener(); try { LocationService.sync(getApplication()) } catch (e: Exception) { }; knownPending.clear(); sightings = emptyList(); FamilyStateManifest.clearAllDurableState(getApplication()); FamilyStateManifest.clearAllTempFiles(getApplication()); turnCaches.clearAll(); chatMediaCache.clear(); if (lobbySession.isJoined) { viewModelScope.launch { try { lobbySession.leave() } catch (e: Exception) { } } }; store.clear(); try { getApplication<Application>().stopService(android.content.Intent(getApplication(), LocationService::class.java)) } catch (e: Exception) { }; groupSessionsByFamily.clear(); _state.update { UiState(nodeUrl = it.nodeUrl) } }
 }

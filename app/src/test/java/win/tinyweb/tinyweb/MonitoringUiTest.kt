@@ -122,7 +122,7 @@ class MonitoringUiTest {
   fun viewModelReusesChatDecryptionAndVisibilityWrites() {
     val vm = source("AppViewModel.kt")
     assertTrue(vm.contains("Chat.decryptDirectMessage"))
-    assertTrue(vm.contains("groupSessions?.decrypt"))
+    assertTrue(vm.contains("groupSessionsFor(id).decrypt"))
     assertTrue(vm.contains("PayloadV2.parse"))
     assertTrue(vm.contains("MonitoringLogic.searchIndexLimit"))
     assertTrue(vm.contains("fun decryptMonitoringText"))
