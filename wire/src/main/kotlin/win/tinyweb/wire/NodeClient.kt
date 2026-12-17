@@ -912,8 +912,9 @@ class NodeClient(
 
     /** The joiner device signs the presence transcript (TWPRESENCE). */
     fun presenceSign(joiner: Identity, nonceHex: String, pairingCode: String, parentDeviceHex: String): String {
-        val enrollmentId = Digests.pairingCodeHash(pairingCode)
-        val digest = Digests.presenceDigest(Hex.decode(nonceHex), enrollmentId, Hex.decode(parentDeviceHex))
+        val digest = Presence.transcriptDigest(
+            Hex.decode(nonceHex), Presence.enrollmentId(pairingCode), Hex.decode(parentDeviceHex),
+        )
         return Hex.encode(Crypto.ed25519Sign(digest, joiner.deviceSecret))
     }
 
