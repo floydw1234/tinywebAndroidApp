@@ -34,14 +34,14 @@ class PinWriteBackTest {
     @Test
     fun clientRegistersVerifiedRotationWriteBackThroughPersist() {
         val vm = vmSource()
-        assertTrue(vm.contains("c.onVerifiedPinRotation = { newPin -> persistVerifiedPin(famId, newPin) }"))
-        assertTrue(vm.contains("private fun persistVerifiedPin(familyId: String, newPin: String)"))
-        assertTrue(vm.contains("s.families.indexOfFirst { it.id == familyId }"))
-        assertTrue(vm.contains("fams[idx].copy(tlsCertSha256 = newPin)"))
+        val phone = source("app/src/main/java/win/tinyweb/tinyweb/PhoneModel.kt")
+        assertTrue(vm.contains("c.onVerifiedPinRotation = { newPin -> phone.persistVerifiedPin(famId, newPin) }"))
+        assertTrue(phone.contains("fun persistVerifiedPin(familyId: String, newPin: String)"))
+        assertTrue(phone.contains("updateFamily(familyId) { it.copy(tlsCertSha256 = newPin) }"))
         // No re-persist when the record already carries the rotated pin,
         // and no second writer: the update goes through persist().
-        assertTrue(vm.contains("if (s.families[idx].tlsCertSha256 == newPin) return"))
-        assertTrue(vm.contains("store.enqueueSave(merged, s.activeFamily)"))
+        assertTrue(phone.contains("if (family(familyId)?.tlsCertSha256 == newPin) return"))
+        assertTrue(phone.contains("store.enqueueSave(families, "))
     }
 
     @Test

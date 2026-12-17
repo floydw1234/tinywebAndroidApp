@@ -90,6 +90,8 @@ android {
     kotlinOptions {
         jvmTarget = "17"
     }
+    // Lets a whole PhoneModel run on the JVM against a local box.
+    testOptions { unitTests.isReturnDefaultValues = true }
     buildFeatures {
         buildConfig = true
         compose = true

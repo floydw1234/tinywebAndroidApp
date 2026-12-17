@@ -15,6 +15,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.launch
 import win.tinyweb.tinyweb.ui.theme.TinyWebTheme
 import win.tinyweb.wire.CallPhase
@@ -26,12 +27,12 @@ import win.tinyweb.wire.CallPhase
  * screen like a phone call: it is declared/configured to show when
  * locked and turn the screen on, requests keyguard dismissal where the
  * platform needs it, hosts the existing incoming-call UI (via
- * [TinyWebApp]'s call overlay, driven by [AppViewModel.handleCallWake]),
+ * [TinyWebApp]'s call overlay, driven by [PhoneModel.handleCallWake]),
  * and finishes once a call it presented ends. Created only from the
  * full-screen/content intent in [CallWakeNotifier]; never a launcher.
  */
 class IncomingCallActivity : ComponentActivity() {
-    private val appViewModel: AppViewModel by lazy { androidx.lifecycle.ViewModelProvider(this)[AppViewModel::class.java] }
+    private val phone: PhoneModel by lazy { androidx.lifecycle.ViewModelProvider(this)[PhoneViewModel::class.java].phone }
     private var sawLiveCall = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -94,14 +95,14 @@ class IncomingCallActivity : ComponentActivity() {
         setContent {
             TinyWebTheme {
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-                    Box(Modifier.fillMaxSize().statusBarsPadding()) { TinyWebApp(appViewModel) }
+                    Box(Modifier.fillMaxSize().statusBarsPadding()) { TinyWebApp(phone) }
                 }
             }
         }
         // Once the call this activity presented ends (declined, answered
         // and hung up, or missed), leave the lock screen as it was.
         lifecycleScope.launch {
-            appViewModel.state.collect { s ->
+            phone.current.flatMapLatest { it.state }.collect { s ->
                 if (s.call.phase != CallPhase.IDLE) {
                     sawLiveCall = true
                 } else if (sawLiveCall) {
@@ -121,6 +122,6 @@ class IncomingCallActivity : ComponentActivity() {
     private fun handleWakeIntent(intent: Intent?) {
         val callIdHex = intent?.getStringExtra(CallWakeNotifier.EXTRA_WAKE_CALL_ID) ?: return
         intent.removeExtra(CallWakeNotifier.EXTRA_WAKE_CALL_ID)
-        appViewModel.handleCallWake(callIdHex)
+        phone.handleCallWake(callIdHex)
     }
 }

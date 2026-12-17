@@ -1,0 +1,370 @@
+package win.tinyweb.tinyweb
+
+import android.app.Application
+import android.content.Intent
+import android.location.Location
+import android.location.LocationListener
+import android.location.LocationManager
+import android.os.Build
+import android.os.Looper
+import android.util.Log
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.AndroidViewModel
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/**
+ * The phone: the top of the model tree, and the only thing that knows
+ * there is more than one family (mirrors iOS `PhoneModel`).
+ *
+ *     PhoneModel      families on this phone, push, location
+ *       AppViewModel    one family (or neighborhood): identity, keys,
+ *                       its box, its house, its calls
+ *
+ * Each family has its own [AppViewModel], made once and kept while the
+ * family is on this phone. Switching changes which one is on screen; it
+ * never empties or refills one, so a late answer can only land in the
+ * family that asked for it.
+ *
+ * There is one per process, shared by every activity ([PhoneViewModel]):
+ * this is the only in-memory copy of the family list and, with
+ * [LocationPublisher]'s stamps merged in, the one that is saved.
+ */
+class PhoneModel(
+    val app: Application,
+    private val store: FamilyStorage = FamilyStore(app),
+    private val main: CoroutineDispatcher = Dispatchers.Main.immediate,
+) {
+    /** Work that outlives any one family: goodbyes said as a family leaves. */
+    val scope = CoroutineScope(SupervisorJob() + main)
+
+    private val lock = Any()
+    private val models = LinkedHashMap<String, AppViewModel>()
+    private var activeId: String? = null
+
+    /** Every family on this phone, in the order they were added. */
+    @Volatile var families: List<Family> = emptyList()
+        private set
+    /** True while the saved families cannot be read: nothing may be sent or saved. */
+    @Volatile var storeIsFatal = false
+        private set
+
+    private val _current = MutableStateFlow(AppViewModel(this, null))
+    /** The family on screen; with no family on this phone, the start gate. */
+    val current: StateFlow<AppViewModel> = _current.asStateFlow()
+
+    fun newModelScope(): CoroutineScope =
+        CoroutineScope(SupervisorJob(scope.coroutineContext[Job]) + main)
+
+    fun family(id: String): Family? = families.firstOrNull { it.id == id }
+
+    // ---- The saved families ----
+
+    private fun open() {
+        try {
+            val saved = store.loadAll()
+            val active = saved.getOrNull(store.activeIndex().coerceIn(0, maxOf(0, saved.lastIndex)))
+            synchronized(lock) { families = saved; activeId = active?.id; storeIsFatal = false }
+        } catch (e: FamilyStoreOpenException) {
+            storeBecameFatal(e)
+            return
+        }
+        show(activeId)
+        applyLocationSharing()
+        if (families.any { it.identity.enrolled }) PushRegistrar.registerCurrentToken(app)
+    }
+
+    /** Re-opens the store after a fatal open failure; failure stays blocked. */
+    fun retryStoreOpen() = open()
+
+    /**
+     * The saved families could not be read: every family stops, whichever
+     * one met the failure, location stops, and the screen blocks. Nothing
+     * is sent or saved on an assumed identity.
+     */
+    fun storeBecameFatal(e: FamilyStoreOpenException) {
+        Log.e("TinyWeb", "family store could not be opened; blocking: ${e.cause?.message ?: e.message}", e)
+        val stopping = synchronized(lock) {
+            if (storeIsFatal) return
+            storeIsFatal = true
+            families = emptyList(); activeId = null
+            models.values.toList().also { models.clear() }
+        }
+        stopping.forEach { it.retire() }
+        unregisterWhileListener()
+        try { app.stopService(Intent(app, LocationService::class.java)) } catch (err: Exception) { }
+        val blocked = AppViewModel(this, null)
+        blocked.blockOnUnreadableStore()
+        val before = _current.value
+        _current.value = blocked
+        if (before !in stopping) before.retire()
+    }
+
+    /** Changes one family's record. One that has left the phone stays gone. */
+    fun updateFamily(id: String, transform: (Family) -> Family) {
+        synchronized(lock) {
+            val at = families.indexOfFirst { it.id == id }
+            if (at < 0) return
+            families = families.toMutableList().also { it[at] = transform(it[at]) }
+        }
+        familiesChanged()
+        persist()
+    }
+
+    /** A system-verified pin rotation for [familyId]: update that one record. */
+    fun persistVerifiedPin(familyId: String, newPin: String) {
+        if (family(familyId)?.tlsCertSha256 == newPin) return
+        updateFamily(familyId) { it.copy(tlsCertSha256 = newPin) }
+    }
+
+    fun persist() {
+        // Never write over a store that could not be opened: saving the
+        // in-memory families would silently replace the unreadable record.
+        if (storeIsFatal) return
+        // The location service/publisher may have advanced a family's stamp
+        // on disk; never clobber a newer stamp with the in-memory copy.
+        val stored = try { store.loadAll() } catch (e: FamilyStoreOpenException) { storeBecameFatal(e); return } catch (e: FamilyCodecException) {
+            // A queued-write failure at the barrier: abort the save, never overwrite.
+            Log.w("FamilyStore", "save aborted; saved families could not be read: ${e.message}")
+            return
+        }
+        val refusal = synchronized(lock) {
+            families = families.map { f -> stored.firstOrNull { it.id == f.id }?.let { f.withNewerLocationState(it) } ?: f }
+            familyEncodeRefusal(families) ?: try {
+                store.enqueueSave(families, maxOf(0, families.indexOfFirst { it.id == activeId }))
+                null
+            } catch (e: FamilyCodecException) { e }
+        }
+        familiesChanged()
+        if (refusal != null) {
+            // Log the field detail, show plain words, never crash the caller.
+            Log.w("FamilyStore", "save refused; a family record field cannot be stored: ${refusal.message}")
+            _current.value.showError(STORE_UNSAVEABLE_MESSAGE)
+        }
+    }
+
+    private fun familiesChanged() {
+        val all = synchronized(lock) { models.values.toList() }
+        all.forEach { it.familiesChanged() }
+    }
+
+    // ---- Which family is on screen ----
+
+    /** Puts [id]'s own model on screen, making it on first use; with no family, the start gate. */
+    private fun show(id: String?, notice: String? = null) {
+        val before = _current.value
+        val next = if (id == null) AppViewModel(this, null)
+            else synchronized(lock) { models.getOrPut(id) { AppViewModel(this, id) } }
+        _current.value = next
+        // The start gate belongs to no family and is not kept.
+        if (before.familyId == null) before.retire()
+        if (notice != null) next.showNotice(notice)
+        next.enterScreen()
+    }
+
+    /** Puts another family on screen. The one leaving ends its live call and lobby and keeps its data. */
+    fun switchFamily(id: String) {
+        if (id == activeId || family(id) == null) return
+        _current.value.leaveScreen()
+        synchronized(lock) { activeId = id }
+        persist()
+        show(id)
+    }
+
+    /** A family this phone just founded, joined or recovered: save it and put it on screen. */
+    suspend fun addFamily(fam: Family, notice: String? = null) = withContext(main) {
+        _current.value.leaveScreen()
+        val replaced = synchronized(lock) {
+            // Recovering someone already here replaces their record.
+            families = families.filterNot { it.id == fam.id } + fam
+            activeId = fam.id
+            models.remove(fam.id)
+        }
+        replaced?.retire()
+        familiesChanged()
+        persist()
+        applyLocationSharing()
+        if (fam.identity.enrolled) PushRegistrar.registerCurrentToken(app)
+        show(fam.id, notice)
+    }
+
+    /**
+     * Forgets one family on this phone: its record (keys and TLS pin
+     * included), its model and everything else it stored. The box's side
+     * of the enrollment is untouched. Forgetting one that is not on screen
+     * changes nothing on the one that is.
+     */
+    fun forgetFamily(id: String) {
+        val removed = family(id) ?: return
+        PushRegistrar.unregister(app, listOf(removed))
+        remove(id)
+        FamilyStateManifest.eraseFamilyDurableState(app, id)
+        FamilyStateManifest.deleteChatMediaFiles(app.cacheDir, id)
+    }
+
+    /** "Start over" on a join nobody has approved yet: only that family goes. */
+    fun abandonPendingFamily(pending: AppViewModel) {
+        val record = pending.familyId?.let { family(it) } ?: return
+        if (!record.identity.enrolled) remove(record.id)
+    }
+
+    private fun remove(id: String) {
+        val wasOnScreen = id == activeId
+        // Its goodbyes (hanging up, leaving the lobby) need its record.
+        synchronized(lock) { models.remove(id) }?.retire()
+        synchronized(lock) {
+            val at = families.indexOfFirst { it.id == id }
+            families = families.filterNot { it.id == id }
+            if (wasOnScreen) activeId = (families.drop(at) + families).let { left ->
+                left.firstOrNull { it.identity.enrolled } ?: left.firstOrNull()
+            }?.id
+        }
+        familiesChanged()
+        persist()
+        applyLocationSharing()
+        if (wasOnScreen) show(activeId)
+    }
+
+    /** Erases every family on this phone, readable or not. */
+    fun resetAll() {
+        PushRegistrar.unregister(app, families)
+        ActiveCallRegistry.clear()
+        val leaving = synchronized(lock) {
+            models.values.toList().also { models.clear() }
+        }
+        leaving.forEach { it.retire() }
+        synchronized(lock) { families = emptyList(); activeId = null; storeIsFatal = false }
+        FamilyStateManifest.clearAllDurableState(app)
+        FamilyStateManifest.clearAllTempFiles(app)
+        store.clear()
+        unregisterWhileListener()
+        try { app.stopService(Intent(app, LocationService::class.java)) } catch (e: Exception) { }
+        show(null)
+    }
+
+    /** Opens the incoming call a wake notification was tapped for. */
+    fun handleCallWake(callIdHex: String?) = _current.value.handleCallWake(callIdHex)
+
+    /** The last activity is gone: everything stops, as it did with the screen's own model. */
+    private fun shutDown() {
+        val all = synchronized(lock) { models.values.toList() }
+        all.forEach { it.retire() }
+        _current.value.retire()
+        unregisterWhileListener()
+        scope.cancel()
+    }
+
+    // ---- Location: one GPS, each family its own choice ----
+
+    private var whileListening = false
+    private val whileListener = object : LocationListener {
+        override fun onLocationChanged(location: Location) {
+            scope.launch {
+                val published = withContext(Dispatchers.IO) {
+                    LocationPublisher(app).onFix(
+                        location.latitude, location.longitude,
+                        if (location.hasAccuracy()) location.accuracy.toDouble() else 0.0,
+                        setOf(LocationModes.WHILE_USING),
+                    )
+                }
+                if (published.isEmpty()) return@launch
+                synchronized(lock) {
+                    families = families.map { f -> published.firstOrNull { it.id == f.id }?.let { f.withNewerLocationState(it) } ?: f }
+                }
+                familiesChanged()
+                published.forEach { p -> synchronized(lock) { models[p.id] }?.loadLocationsInternal() }
+            }
+        }
+        override fun onProviderEnabled(provider: String) {}
+        override fun onProviderDisabled(provider: String) {}
+    }
+
+    fun hasFineLocation(): Boolean = ContextCompat.checkSelfPermission(
+        app, android.Manifest.permission.ACCESS_FINE_LOCATION,
+    ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+
+    fun hasBackgroundLocation(): Boolean =
+        Build.VERSION.SDK_INT < 29 || ContextCompat.checkSelfPermission(
+            app, android.Manifest.permission.ACCESS_BACKGROUND_LOCATION,
+        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+
+    /**
+     * Runs the GPS while any family is shared with, on screen or not:
+     * "While using" here, "Always" in the foreground service. Which
+     * family gets a fix is decided per family by [LocationPublisher].
+     */
+    fun applyLocationSharing() {
+        if (storeIsFatal) return
+        val whileUsing = families.any { it.identity.enrolled && it.locationMode == LocationModes.WHILE_USING }
+        if (whileUsing && hasFineLocation()) registerWhileListener() else unregisterWhileListener()
+        try { LocationService.sync(app) } catch (e: Exception) { }
+    }
+
+    @Suppress("MissingPermission") // Guarded by hasFineLocation() at the call site.
+    private fun registerWhileListener() {
+        if (whileListening) return
+        val lm = app.getSystemService(LocationManager::class.java)
+        for (provider in listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)) {
+            try {
+                if (lm.isProviderEnabled(provider)) {
+                    lm.requestLocationUpdates(provider, LocationService.MIN_TIME_MS, LocationService.MIN_DISTANCE_M, whileListener, Looper.getMainLooper())
+                    whileListening = true
+                }
+            } catch (e: Exception) { }
+        }
+    }
+
+    private fun unregisterWhileListener() {
+        try { app.getSystemService(LocationManager::class.java)?.removeUpdates(whileListener) } catch (e: Exception) { }
+        whileListening = false
+    }
+
+    @Suppress("MissingPermission")
+    fun requestImmediateFix() {
+        try {
+            val lm = app.getSystemService(LocationManager::class.java)
+            val last = lm.getLastKnownLocation(LocationManager.NETWORK_PROVIDER)
+                ?: lm.getLastKnownLocation(LocationManager.GPS_PROVIDER)
+            if (last != null) whileListener.onLocationChanged(last)
+        } catch (e: Exception) { }
+    }
+
+    // Last: opening starts things that everything above must exist for.
+    init { open() }
+
+    companion object {
+        private var shared: PhoneModel? = null
+        private var holders = 0
+
+        @Synchronized
+        fun acquire(app: Application): PhoneModel {
+            holders++
+            return shared ?: PhoneModel(app).also { shared = it }
+        }
+
+        @Synchronized
+        fun release() {
+            holders--
+            if (holders == 0) { shared?.shutDown(); shared = null }
+        }
+    }
+}
+
+/**
+ * An activity's hold on the one [PhoneModel]. The app screen and the
+ * lock-screen call both use it, so neither has its own copy of the
+ * families to poll with, ring with or save over the other's.
+ */
+class PhoneViewModel(app: Application) : AndroidViewModel(app) {
+    val phone: PhoneModel = PhoneModel.acquire(app)
+    override fun onCleared() = PhoneModel.release()
+}

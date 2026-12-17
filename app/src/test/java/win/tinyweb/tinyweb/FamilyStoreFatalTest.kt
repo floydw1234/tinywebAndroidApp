@@ -124,10 +124,10 @@ class FamilyStoreFatalTest {
         assertTrue(vm.contains("storeFatalMessage"))
         assertTrue(vm.contains("enterStoreFatal"))
         assertTrue(vm.contains("retryStoreOpen"))
-        assertTrue(vm.contains("restoreFromStore"))
-        assertFalse("persist merge must not fall back to an empty stored list", vm.contains("store.loadAll() } catch (e: Exception) { emptyList() }"))
-        assertTrue(vm.contains("catch (e: FamilyStoreOpenException) { enterStoreFatal(e); return }"))
-        assertTrue(vm.contains("if (_state.value.storeFatalMessage != null) throw FamilyStoreOpenException()"))
+        val phone = source("PhoneModel.kt")
+        assertFalse("persist merge must not fall back to an empty stored list", phone.contains("store.loadAll() } catch (e: Exception) { emptyList() }"))
+        assertTrue(phone.contains("catch (e: FamilyStoreOpenException) { storeBecameFatal(e); return }"))
+        assertTrue(vm.contains("if (phone.storeIsFatal) throw FamilyStoreOpenException()"))
 
         val main = source("MainActivity.kt")
         assertTrue(main.contains("storeFatalMessage"))
@@ -159,14 +159,17 @@ class FamilyStoreFatalTest {
         // Blocker B: the one foreground gate owns both pollers. Stopping
         // only pollJob leaves callPollJob ticking on the gated client().
         val vm = source("AppViewModel.kt")
-        val gate = slice(vm, "private fun enterStoreFatal", "private fun restoreFromStore")
+        val phone = source("PhoneModel.kt")
+        val gate = slice(vm, "private fun stopEngines()", "private var retiredRecord") +
+            slice(phone, "fun storeBecameFatal", "fun updateFamily")
+        assertTrue("gate must retire every family", gate.contains("stopping.forEach { it.retire() }"))
         assertTrue("gate must stop the pending-enrollment poller", gate.contains("stopPolling()"))
         assertTrue("gate must stop the call poller", gate.contains("stopCallPolling()"))
         assertTrue("gate must unregister the while-using location listener", gate.contains("unregisterWhileListener()"))
         // The helpers the gate delegates to are the poller/listener owners.
         assertTrue(slice(vm, "private fun stopPolling()", "fun abandonJoin()").contains("pollJob?.cancel()"))
         assertTrue(slice(vm, "fun stopCallPolling()", "fun handleCallWake").contains("callPollJob?.cancel()"))
-        assertTrue(slice(vm, "private fun unregisterWhileListener()", "@Suppress(\"MissingPermission\")").contains("removeUpdates(whileListener)"))
+        assertTrue(slice(phone, "private fun unregisterWhileListener()", "@Suppress(\"MissingPermission\")").contains("removeUpdates(whileListener)"))
     }
 
     @Test
@@ -324,7 +327,10 @@ class FamilyStoreFatalTest {
     @Test
     fun enterStoreFatalStopsEveryBackgroundLoopThroughItsOwner() {
         val vm = source("AppViewModel.kt")
-        val gate = slice(vm, "private fun enterStoreFatal", "private fun restoreFromStore")
+        val phone = source("PhoneModel.kt")
+        val gate = slice(vm, "private fun stopEngines()", "private var retiredRecord") +
+            slice(phone, "fun storeBecameFatal", "fun updateFamily")
+        assertTrue("gate must retire every family", gate.contains("stopping.forEach { it.retire() }"))
         assertTrue("gate must stop the pending-enrollment poller", gate.contains("stopPolling()"))
         assertTrue("gate must stop the call poller", gate.contains("stopCallPolling()"))
         assertTrue("gate must stop the TV poll job", gate.contains("stopTvPolling()"))

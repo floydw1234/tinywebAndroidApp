@@ -152,52 +152,6 @@ class SettingsFrontDoorScopingTest {
         assertFalse(FrontDoorScoping.showsFounderInbox(isFamilyFounder = false, isClanFamily = false))
     }
 
-  // MARK: Switch clears Settings / Front Door scoped state
-
-    @Test
-    fun switchUsesClearedForFamilySwitch() {
-        val vm = source("AppViewModel.kt")
-        assertTrue(vm.contains("clearedForFamilySwitch("))
-    }
-
-    @Test
-    fun clearedForFamilySwitchDropsSettingsAndRemoteInviteState() {
-        val seeded = UiState(
-            families = listOf(family("https://a.test/api", FamilyKind.HOME)),
-            activeFamily = 0,
-            syncStatus = win.tinyweb.wire.SyncStatus(ownRecords = 1, ownBlobs = 0, peers = emptyList()),
-            syncStatusError = "old",
-            familyVisibility = listOf(
-                win.tinyweb.wire.FamilyVisibilitySetting("aa", win.tinyweb.wire.VisibilityLevel.FULL, win.tinyweb.wire.VisibilityLevel.FULL, true),
-            ),
-            householdDevices = listOf(win.tinyweb.wire.HouseholdMemberDevices(memberHex = "aa", devices = emptyList())),
-            remoteInviteStatus = win.tinyweb.wire.RemoteInviteRecord(
-                inviteId = "inv",
-                role = "user",
-                membershipKind = "resident",
-            ),
-        )
-        val cleared = seeded.clearedForFamilySwitch(0, seeded.families, emptyMap(), Screen.HOUSE)
-        assertNull(cleared.syncStatus)
-        assertNull(cleared.syncStatusError)
-        assertTrue(cleared.familyVisibility.isEmpty())
-        assertTrue(cleared.householdDevices.isEmpty())
-        assertNull(cleared.remoteInviteStatus)
-        assertNull(cleared.remoteAddEnabled)
-    }
-
-  // MARK: Loader generation guards
-
-    @Test
-    fun syncAndRemoteInviteLoadersGuardActiveFamily() {
-        val vm = source("AppViewModel.kt")
-        val loadSync = vm.substringAfter("fun loadSyncStatus()").substringBefore("\n    fun ")
-        assertTrue(loadSync.contains("familyIndex"))
-        assertTrue(loadSync.contains("activeFamily != familyIndex"))
-        assertTrue(vm.contains("activeFamily == familyIndex"))
-        assertTrue(vm.contains("isRemoteInviteBusy = false"))
-    }
-
     @Test
     fun viewModelExposesActiveFamilyNeighborhoodFacts() {
         val vm = source("AppViewModel.kt")

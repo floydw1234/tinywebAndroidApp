@@ -220,15 +220,10 @@ class BackupKeysUiTest {
     assertTrue(recover.contains("\"android\""))
     assertTrue(recover.contains("backupApprove"))
     assertTrue(recover.contains(", true, nodeUrl"))
-    assertTrue(recover.contains("Screen.HOUSE"))
-    // Nothing persisted before box acceptance: persist() comes after backupApprove.
-    assertTrue(recover.indexOf("backupApprove") < recover.indexOf("persist()"))
-    // Family switch clears backup state.
-    // Switch clearing is owned by FamilyStateManifest (was SettingsScoping).
-    val scoping = source("FamilyStateManifest.kt")
-    assertTrue(scoping.contains("backupKeyStatus = null"))
-    assertTrue(scoping.contains("backupKeyError = null"))
-    assertTrue(scoping.contains("pendingBackupFileData = null"))
+    // Nothing persisted before box acceptance: the family is added (and saved) after backupApprove.
+    assertTrue(recover.indexOf("backupApprove") < recover.indexOf("phone.addFamily("))
+    // The one-time backup file never outlives the screen that made it.
+    assertNull(UiState(pendingBackupFileData = "file").offScreen(null).pendingBackupFileData)
   }
 
   @Test

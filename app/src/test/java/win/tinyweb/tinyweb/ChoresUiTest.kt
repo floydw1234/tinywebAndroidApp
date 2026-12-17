@@ -90,7 +90,7 @@ class ChoresUiTest {
   }
 
   @Test
-  fun viewModelKeepsLastGoodChartAndClearsOnFamilySwitch() {
+  fun viewModelKeepsLastGoodChart() {
     val vm = source("AppViewModel.kt")
     assertTrue(vm.contains("val chores: List<NodeChore>"))
     assertTrue(vm.contains("val choresError: String?"))
@@ -100,12 +100,7 @@ class ChoresUiTest {
     assertTrue(load.contains("client().chores"))
     assertTrue(load.contains("choresError = HumanError.forThrowable(e)"))
     assertTrue(vmFunction(vm, "openKitchen").contains("loadChores"))
-    assertTrue(vmFunction(vm, "loadHouseInternal").contains("loadChoresInternal"))
-    // Switch clearing is owned by FamilyStateManifest (was SettingsScoping).
-    val scoping = source("FamilyStateManifest.kt")
-    assertTrue(scoping.contains("chores = emptyList()"))
-    assertTrue(scoping.contains("choresError = null"))
-    assertTrue(scoping.contains("familyRoles = emptyList()"))
+    assertTrue(vmFunction(vm, "loadHouseInternal").contains("loadChoresThrowing"))
   }
 
   @Test

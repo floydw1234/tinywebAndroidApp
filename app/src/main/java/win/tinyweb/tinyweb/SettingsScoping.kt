@@ -126,16 +126,3 @@ object FrontDoorScoping {
     fun showsFounderInbox(isFamilyFounder: Boolean, isClanFamily: Boolean): Boolean =
         isFamilyFounder && !isClanFamily
 }
-
-/**
- * UiState cleared on family switch so Settings / Front Door never paint
- * the previous family. The one owner is [FamilyStateManifest] — this
- * entry point kept for existing callers/tests; forget routes through
- * the same manifest owner.
- */
-fun UiState.clearedForFamilySwitch(
-    index: Int,
-    families: List<Family>,
-    missedCalls: Map<String, MissedCallNote>,
-    screen: Screen,
-): UiState = FamilyStateManifest.cleared(this, index, families, missedCalls, screen)
