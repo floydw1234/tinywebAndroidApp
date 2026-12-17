@@ -813,6 +813,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         return NodeUrlGate.resolvedBaseUrl(persisted, _state.value.nodeUrl)
     }
 
+    /**
+     * The box a family is being added at: the one the scanned code names.
+     * Never [nodeUrlFor], which answers with the active family's own box and
+     * would send a second family's setup, join or recovery to the first one.
+     */
+    private fun scannedBoxUrl(): String? = _state.value.entryRoute?.nodeUrl
+
     private fun client(fam: Family? = family()): NodeClient {
         // While the on-disk store is unreadable no wire call may proceed
         // on an in-memory identity (shim-familystore-fatal-visible).
@@ -927,7 +934,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun setupFounder(name: String) = run {
         val trimmed = name.trim(); require(trimmed.isNotEmpty()) { "Enter your name first." }
         require(displayNameRefusal(trimmed) == null) { DISPLAY_NAME_SEPARATOR_MESSAGE }
-        val nodeUrl = nodeUrlFor() ?: throw NodeUrlMissingException()
+        val nodeUrl = scannedBoxUrl() ?: throw NodeUrlMissingException()
         val id = Identity.generate(trimmed)
         val bootstrap = NodeClient(nodeUrl, BuildConfig.TW_DEV_KEY)
         val (fresh, count) = bootstrap.setupStatus()
@@ -953,7 +960,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         require(inviteCode != null || inviteId != null) { "Scan a code first." }
         val trimmed = name.trim(); require(trimmed.isNotEmpty()) { "Enter your name first." }
         require(displayNameRefusal(trimmed) == null) { DISPLAY_NAME_SEPARATOR_MESSAGE }
-        val nodeUrl = nodeUrlFor() ?: throw NodeUrlMissingException()
+        val nodeUrl = scannedBoxUrl() ?: throw NodeUrlMissingException()
         val id = Identity.generate(trimmed)
         val c = NodeClient(nodeUrl, BuildConfig.TW_DEV_KEY)
         android.util.Log.i(BLE_LOG_TAG, "join flow: calling enroll begin on the family box now inviteIdPrefix=${inviteId?.take(8)} hasInviteCode=${inviteCode != null} name=$trimmed")
@@ -6328,7 +6335,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (guard != null) { _state.update { it.copy(backupRecoveryError = guard) }; return }
         if (_state.value.isRecoveringWithBackup) return
         val name = displayName.trim()
-        val nodeUrl = nodeUrlFor()
+        val nodeUrl = scannedBoxUrl()
         if (nodeUrl == null) {
             _state.update { it.copy(backupRecoveryError = NodeUrlGate.MISSING_MESSAGE) }
             return
