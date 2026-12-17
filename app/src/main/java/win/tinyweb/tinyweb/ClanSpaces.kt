@@ -54,6 +54,11 @@ object ClanSpaces {
             fallback
         }
 
+    /** House-only loaders refuse to run at all on a clan (neighborhood) model:
+     *  the box refuses those routes on the hood dataset by design, so the
+     *  loader early-returns instead of issuing a call that cannot succeed. */
+    fun houseLoaderMayRun(isClan: Boolean): Boolean = !isClan
+
     // Excluded-feature gates: every one is false in a clan.
     fun showsBedrooms(isClan: Boolean): Boolean = !isClan
     fun showsChores(isClan: Boolean): Boolean = !isClan
