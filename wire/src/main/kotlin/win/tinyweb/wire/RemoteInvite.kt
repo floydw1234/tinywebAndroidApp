@@ -230,18 +230,24 @@ object RemoteInvite {
 
     // -- AES-GCM seal (wire: IV(12) || ct || tag(16), base64url no padding) --
 
-    fun seal(payload: RemoteSealedPayload, wordKey: ByteArray, iv: ByteArray? = null): String {
+    fun seal(payload: RemoteSealedPayload, wordKey: ByteArray, iv: ByteArray? = null): String =
+        sealJson(encodeSealedPayload(payload), wordKey, iv)
+
+    internal fun sealJson(payloadJson: String, wordKey: ByteArray, iv: ByteArray? = null): String {
         require(wordKey.size == 32) { "Invalid word key." }
         val nonce = iv ?: Crypto.randomBytes(12)
         require(nonce.size == 12) { "Seal failed." }
-        val json = encodeSealedPayload(payload).toByteArray(Charsets.UTF_8)
+        val json = payloadJson.toByteArray(Charsets.UTF_8)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(wordKey, "AES"), GCMParameterSpec(128, nonce))
         val ctAndTag = cipher.doFinal(json)
         return base64UrlEncode(nonce + ctAndTag)
     }
 
-    fun unseal(sealedPayload: String, wordKey: ByteArray): RemoteSealedPayload {
+    fun unseal(sealedPayload: String, wordKey: ByteArray): RemoteSealedPayload =
+        parseSealedPayload(unsealJson(sealedPayload, wordKey))
+
+    internal fun unsealJson(sealedPayload: String, wordKey: ByteArray): String {
         require(wordKey.size == 32) { "Invalid word key." }
         val wire = base64UrlDecode(sealedPayload) ?: throw IllegalArgumentException("Could not read this invite.")
         if (wire.size <= 12 + 16) throw IllegalArgumentException("Could not read this invite.")
@@ -254,7 +260,7 @@ object RemoteInvite {
         } catch (e: Exception) {
             throw IllegalArgumentException("Could not read this invite with those words.")
         }
-        return parseSealedPayload(String(plain, Charsets.UTF_8))
+        return String(plain, Charsets.UTF_8)
     }
 
     fun base64UrlEncode(data: ByteArray): String =

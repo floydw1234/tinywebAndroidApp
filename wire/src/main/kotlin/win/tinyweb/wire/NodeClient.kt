@@ -704,6 +704,7 @@ class NodeClient(
             tlsCertSha256 = extractJsonString(text, "tls_cert_sha256"),
             status = extractJsonString(text, "status"),
             service = extractJsonString(text, "service"),
+            nodePubkey = extractJsonString(text, "node_pubkey"),
         )
     }
 
@@ -1961,6 +1962,53 @@ class NodeClient(
         val (code, bytes) = openConnection("GET", "/neighborhood/members", "", identity, null, null)
         if (code != 200) throw httpFailure("neighborhood members", bytes, code)
         return Neighborhood.parseMembersResponse(String(bytes, Charsets.UTF_8))
+    }
+
+    /** POST /neighborhood/found (signed) on the new neighborhood's base. Returns (config, error). */
+    fun foundNeighborhood(identity: Identity, body: String): Pair<ClanConfig?, String?> {
+        val text = postJson(identity, "/neighborhood/found", body, "found neighborhood")
+        return Neighborhood.parseClanResponse(text).clanConfig to extractJsonString(text, "error")
+    }
+
+    /** POST /neighborhood/invite (signed) on the founding family's own box. */
+    fun inviteToNeighborhood(identity: Identity, body: String): NeighborhoodInviteReply =
+        NeighborhoodFounding.parseInviteReply(postJson(identity, "/neighborhood/invite", body, "neighborhood invite"))
+
+    /** POST /neighborhood/remove (signed). Returns the box's refusal, if any; so do the ones below. */
+    fun removeNeighborhoodFamily(identity: Identity, body: String): String? =
+        extractJsonString(postJson(identity, "/neighborhood/remove", body, "neighborhood remove"), "error")
+
+    /** POST /neighborhood/withdraw (signed). */
+    fun withdrawFromNeighborhood(identity: Identity, body: String): String? =
+        extractJsonString(postJson(identity, "/neighborhood/withdraw", body, "neighborhood withdraw"), "error")
+
+    /** POST /neighborhood/roster (signed). */
+    fun pushNeighborhoodRoster(identity: Identity, body: String): String? =
+        extractJsonString(postJson(identity, "/neighborhood/roster", body, "neighborhood roster"), "error")
+
+    /** GET /frontdoor/inbox (signed; family founders only). */
+    fun frontDoorInbox(identity: Identity): FrontDoorInbox {
+        val (code, bytes) = openConnection("GET", "/frontdoor/inbox", "", identity, null, null)
+        if (code != 200) throw httpFailure("front door inbox", bytes, code)
+        return NeighborhoodFounding.parseInbox(String(bytes, Charsets.UTF_8))
+    }
+
+    /** POST /frontdoor/inbox/redeem (signed): adds a received invitation to this family's inbox. */
+    fun redeemFrontDoorInvite(identity: Identity, body: String): String? =
+        extractJsonString(postJson(identity, "/frontdoor/inbox/redeem", body, "front door redeem"), "error")
+
+    /** POST /frontdoor/inbox/accept (signed). */
+    fun acceptFrontDoorInvite(identity: Identity, body: String): String? =
+        extractJsonString(postJson(identity, "/frontdoor/inbox/accept", body, "front door accept"), "error")
+
+    /** POST /frontdoor/inbox/decline (signed). */
+    fun declineFrontDoorInvite(identity: Identity, body: String): String? =
+        extractJsonString(postJson(identity, "/frontdoor/inbox/decline", body, "front door decline"), "error")
+
+    private fun postJson(identity: Identity, path: String, body: String, operation: String): String {
+        val (code, bytes) = openConnection("POST", path, "", identity, body.toByteArray(Charsets.UTF_8), "application/json")
+        if (code != 200) throw httpFailure(operation, bytes, code)
+        return String(bytes, Charsets.UTF_8)
     }
 
     /** POST /neighborhood/visit/knock (signed). Returns the visit row (pending or live). */
