@@ -100,7 +100,7 @@ class ChoresUiTest {
     assertTrue(load.contains("client().chores"))
     assertTrue(load.contains("choresError = HumanError.forThrowable(e)"))
     assertTrue(vmFunction(vm, "openKitchen").contains("loadChores"))
-    assertTrue(vmFunction(vm, "loadHouseInternal").contains("loadChoresInternal"))
+    assertTrue(vmFunction(vm, "loadHouseInternal").contains("loadChoresThrowing"))
     // Switch clearing is owned by FamilyStateManifest (was SettingsScoping).
     val scoping = source("FamilyStateManifest.kt")
     assertTrue(scoping.contains("chores = emptyList()"))

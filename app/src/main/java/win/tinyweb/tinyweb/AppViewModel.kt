@@ -738,6 +738,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val _state = MutableStateFlow(UiState())
     val state: StateFlow<UiState> = _state
     private var groupSessions: GroupSessions? = null
+    /** Each family's own UiState projection, by family id (see [PerFamilyState]). */
+    private val familyStateSnapshots = mutableMapOf<String, UiState>()
     private var configRefusalShown = false
     private var pollJob: kotlinx.coroutines.Job? = null
     private val bleAdvertiser by lazy { PresenceAdvertiser(getApplication()) }
@@ -1477,7 +1479,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Locations fetch that throws on failure, for the house load's Locations step. */
     private suspend fun loadLocationsThrowing() {
         val id = identity() ?: return; if (!id.enrolled) return
+        val familyId = family()?.id
         val rows = client().locations(id)
+        if (family()?.id != familyId) return
         _state.update { it.copy(locations = rows) }
         // Reverse-geocode on this phone, lazily, for rows we have not named yet.
         val missing = rows.filter { !_state.value.placeNames.containsKey(it.memberHex.lowercase()) }
@@ -1701,9 +1705,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         val familyIndex = _state.value.activeFamily
-        // Family-switch guard (as in loadChoresInternal): a step finishing
-        // after a switch must not write the old family's stale state.
-        fun current() = _state.value.activeFamily == familyIndex
+        val familyId = family()?.id
+        // Family-currency guard by family id (not list index): a step
+        // finishing after a switch must not write its family's state
+        // into whichever family now sits at the old index.
+        fun current() = family()?.id == familyId
         if (groupSessions == null) groupSessions = GroupSessions(id)
         val c = client()
         val fam = family() ?: return
@@ -4629,6 +4635,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private suspend fun loadChatInternal() {
         val id = identity() ?: return; val s = _state.value; val c = client()
+        val familyId = family()?.id
         val raw: List<TinyMessage>
         val group = s.chatGroup
         if (group != null) {
@@ -4641,6 +4648,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val partner = s.chatPartner ?: return
             raw = c.conversation(id, id.memberHex(), partner.pubkeyHex).filter { it.sessionId.isEmpty() }
         }
+        if (family()?.id != familyId) return
         val sorted = raw.sortedWith(compareBy({ it.header.timestamp }, { it.messageIndex }))
         val tsToItemId = sorted.associate { it.header.timestamp to ThreadIds.itemId(it) }
         val names = _state.value.members.associate { it.pubkeyHex.lowercase() to it.username }
@@ -6382,7 +6390,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         FamilyStateManifest.deleteChatMediaFiles(
             getApplication<Application>().cacheDir, removed.id,
         )
-        turnCaches.eraseFamily(removed.id)
+        turnCaches.eraseFamily(removed.id); familyStateSnapshots.remove(removed.id)
         val wasActive = index == _state.value.activeFamily
         val newActive = when {
             fams.isEmpty() -> 0
@@ -6446,8 +6454,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         FamilyStateManifest.deleteActiveTempFiles(getApplication())
         val missed = fams.getOrNull(index)?.missedCalls?.toMap() ?: emptyMap()
         val screen = if (id?.enrolled == true) Screen.HOUSE else Screen.PENDING
+        family()?.let { familyStateSnapshots[it.id] = _state.value }
+        val incomingId = fams.getOrNull(index)?.id
         _state.update {
-            it.clearedForFamilySwitch(index, fams, missed, screen)
+            val cleared = it.clearedForFamilySwitch(index, fams, missed, screen)
+            val snapshot = incomingId?.let { fid -> familyStateSnapshots[fid] }
+            if (snapshot != null) PerFamilyState.restored(snapshot, cleared) else cleared
         }
         val boxUrl = NodeUrlGate.resolvedBaseUrl(id?.nodeBaseUrl.orEmpty(), _state.value.nodeUrl)
         persist(); syncLocationRuntime()

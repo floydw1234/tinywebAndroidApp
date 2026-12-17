@@ -47,6 +47,24 @@ import win.tinyweb.wire.TurnCredentialsCache
  * another family because reads resolve under the active family only;
  * forget erases the removed family's entries either way.
  */
+/**
+ * Per-family UiState ownership (parity with iOS PhoneModel/AppModel):
+ * each family keeps its own projection across a switch. [restored] puts
+ * the target family's saved projection back, but record-derived and
+ * phone-level fields always come from the freshly [cleared] state, so
+ * one family's snapshot can never repaint another family's record.
+ */
+object PerFamilyState {
+    fun restored(snapshot: UiState, cleared: UiState): UiState = snapshot.copy(
+        families = cleared.families, activeFamily = cleared.activeFamily,
+        missedCalls = cleared.missedCalls, screen = cleared.screen,
+        pairingCode = cleared.pairingCode, enrollmentStatus = cleared.enrollmentStatus,
+        parentInviteId = cleared.parentInviteId, parentInviteCreatedAt = cleared.parentInviteCreatedAt,
+        householdName = cleared.householdName, nodeUrl = cleared.nodeUrl,
+        storeFatalMessage = cleared.storeFatalMessage,
+    )
+}
+
 object FamilyStateManifest {
 
     // MARK: UiState projection (active-family view)
