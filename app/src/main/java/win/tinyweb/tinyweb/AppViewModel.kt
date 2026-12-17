@@ -2533,6 +2533,10 @@ class AppViewModel(private val phone: PhoneModel, val familyId: String?) {
     private var callMachine: CallStateMachine? = null
     private var callEngine: WebRtcCallEngine? = null
     private var callPollJob: kotlinx.coroutines.Job? = null
+    /** The call [ActiveCallRegistry] names on this family's behalf. */
+    private var presentedCallIdHex: String? = null
+    /** In a 1:1 or a group call; the voice lobby is not one. */
+    val isInAnyCall: Boolean get() = _state.value.let { it.call.phase != CallPhase.IDLE || it.inGroupCall }
     private var callSince: Long = 0L
     private var pendingCandidates: MutableList<String> = mutableListOf()
     private val turnCaches = FamilyStateManifest.TurnCaches()
@@ -2638,18 +2642,16 @@ class AppViewModel(private val phone: PhoneModel, val familyId: String?) {
                 // path (foreground polling or push) presented the call,
                 // the registry names it once, and the wake notification
                 // goes away as soon as the call is answered or ends.
-                val previousActive = ActiveCallRegistry.activeCallIdHex
-                when (snapshot.phase) {
-                    CallPhase.IDLE -> {
-                        if (previousActive != null) CallWakeNotifier.cancel(app, previousActive)
-                        ActiveCallRegistry.clear()
-                    }
-                    CallPhase.INCOMING -> ActiveCallRegistry.markActive(snapshot.callIdHex)
-                    else -> {
-                        ActiveCallRegistry.markActive(snapshot.callIdHex)
-                        CallWakeNotifier.cancel(app, snapshot.callIdHex)
-                    }
+                // Only this family's own call: another family may be ringing.
+                if (snapshot.phase == CallPhase.IDLE) {
+                    presentedCallIdHex?.let { CallWakeNotifier.cancel(app, it); ActiveCallRegistry.clear(it) }
+                    presentedCallIdHex = null
+                } else {
+                    presentedCallIdHex = snapshot.callIdHex
+                    ActiveCallRegistry.markActive(snapshot.callIdHex)
+                    if (snapshot.phase != CallPhase.INCOMING) CallWakeNotifier.cancel(app, snapshot.callIdHex)
                 }
+                phone.callChanged(this@AppViewModel)
                 if (snapshot.phase == CallPhase.IDLE) closeCallEngine()
             }
         }, logger = { msg -> android.util.Log.i(CALL_LOG_TAG, msg) })
@@ -2829,7 +2831,7 @@ class AppViewModel(private val phone: PhoneModel, val familyId: String?) {
                     _state.update { it.copy(callError = "We could not find ${member.username}'s phone in this family, so the call cannot go through yet. Ask them to open TinyWeb, then try again.") }
                     return@launch
                 }
-                leaveLobbyForCall("outgoing")
+                phone.leaveLobbies("outgoing")
                 val relayServers = fetchRelayServers()
                 val engine = newCallEngine { sdp, isOffer ->
                     if (!isOffer) return@newCallEngine
@@ -2860,7 +2862,7 @@ class AppViewModel(private val phone: PhoneModel, val familyId: String?) {
         _state.update { it.copy(callError = null) }
         scope.launch {
             try {
-                leaveLobbyForCall("incoming")
+                phone.leaveLobbies("incoming")
                 val relayServers = fetchRelayServers()
                 val engine = newCallEngine { sdp, isOffer ->
                     if (isOffer) return@newCallEngine
@@ -2998,7 +3000,8 @@ class AppViewModel(private val phone: PhoneModel, val familyId: String?) {
     /** Poll GET /calls/signals while the app is open (about every 2 s) and drive ring timeouts. */
     fun startCallPolling() {
         if (_state.value.storeFatalMessage != null) return
-        if (!isOnScreen) return
+        // Off screen, a family listens only while it has a call of its own.
+        if (!isOnScreen && phone.callModel.value !== this) return
         if (callPollJob?.isActive == true) return
         val id = identity() ?: return
         if (!id.enrolled) return
@@ -3006,6 +3009,9 @@ class AppViewModel(private val phone: PhoneModel, val familyId: String?) {
         if (callSince == 0L) callSince = System.currentTimeMillis() / 1000
         callPollJob = scope.launch {
             while (true) {
+                // One call at a time: whoever rings here meanwhile is
+                // picked up when the other family's call is over.
+                if (phone.hasCall(outside = this@AppViewModel)) { kotlinx.coroutines.delay(2000); continue }
                 try {
                     val rows = withContext(Dispatchers.IO) { client().callSignals(id, callSince) }
                     val machine = ensureCallMachine()
@@ -3054,6 +3060,11 @@ class AppViewModel(private val phone: PhoneModel, val familyId: String?) {
         // The in-app UI is taking over presentation from the notification.
         CallWakeNotifier.cancel(app, callIdHex)
         val current = machine.snapshot
+        if (phone.hasCall(outside = this)) {
+            android.util.Log.i(PUSH_LOG_TAG, "push: wake opened the app during another family's call; leaving it alone")
+            ActiveCallRegistry.clear(callIdHex)
+            return
+        }
         if (current.phase != CallPhase.IDLE) {
             if (!current.callIdHex.equals(callIdHex, ignoreCase = true)) {
                 android.util.Log.i(PUSH_LOG_TAG, "push: wake opened the app during a different call; leaving it alone")
@@ -3069,7 +3080,7 @@ class AppViewModel(private val phone: PhoneModel, val familyId: String?) {
                     "push: wake open check saw ${rows.size} signal(s), ${rows.count { it.kind == Calls.KIND_INVITE }} invite(s) for call=${callIdHex.take(8)}",
                 )
                 val m = ensureCallMachine() ?: return@launch
-                if (m.snapshot.phase != CallPhase.IDLE) return@launch
+                if (m.snapshot.phase != CallPhase.IDLE || phone.hasCall(outside = this@AppViewModel)) return@launch
                 // K31: never replay the box's full signal history into
                 // the state machine here. An earlier invite in that
                 // history can claim the machine first, and the machine
@@ -3084,8 +3095,14 @@ class AppViewModel(private val phone: PhoneModel, val familyId: String?) {
                         PUSH_LOG_TAG,
                         "push: wake open check found no live invite for call=${callIdHex.take(8)}; showing nothing and sending nothing",
                     )
+                    ActiveCallRegistry.clear(callIdHex)
                     return@launch
                 }
+                // A family that has not been on screen listens from here,
+                // so a hang-up that has already been sent is not missed.
+                if (callSince == 0L) callSince = rows.maxOf { it.createdAt }
+                // Its people's names, for the call screen.
+                if (_state.value.members.isEmpty()) loadHouse()
                 android.util.Log.i(
                     PUSH_LOG_TAG,
                     "push: wake open check handing call=${callIdHex.take(8)} to the incoming-call screen",
@@ -3663,7 +3680,7 @@ class AppViewModel(private val phone: PhoneModel, val familyId: String?) {
      * prompt, then proceed exactly as before. A failed 177 leave
      * is logged and never blocks the call.
      */
-    private suspend fun leaveLobbyForCall(callLabel: String) {
+    internal suspend fun leaveLobbyForCall(callLabel: String) {
         if (!_state.value.inLobby) return
         try {
             lobbySession.leave()

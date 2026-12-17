@@ -1,5 +1,11 @@
 package win.tinyweb.tinyweb
 
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.launch
 import win.tinyweb.wire.CallFingerprint
 import win.tinyweb.wire.CallSignalRow
 import win.tinyweb.wire.CallStateMachine
@@ -135,27 +141,71 @@ object CallWake {
     }
 }
 
+/** What one family's box said about a call wake. */
+class WakeAnswer(val family: Family, val signals: List<CallSignalRow>, val decision: CallWake.Decision)
+
+/**
+ * A wake does not say which family is calling, so every family's box is
+ * asked, all at once: the first with a call waiting answers for the
+ * phone, without waiting on a box that cannot be reached. [ask] blocks,
+ * and returns null when its box did not answer. Null: nobody is calling.
+ */
+suspend fun findWaitingCall(
+    families: List<Family>,
+    nowSeconds: Long,
+    ask: (Family) -> List<CallSignalRow>?,
+): WakeAnswer? {
+    val asking = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    val answers = Channel<WakeAnswer?>(Channel.UNLIMITED)
+    for (family in families) asking.launch {
+        answers.send(
+            try {
+                ask(family)?.let { WakeAnswer(family, it, CallWake.decide(it, nowSeconds, ActiveCallRegistry.activeCall(nowSeconds))) }
+            } catch (e: Exception) { null },
+        )
+    }
+    try {
+        repeat(families.size) {
+            val answer = answers.receive()
+            if (answer != null && answer.decision != CallWake.Decision.NoLiveInvite) return answer
+        }
+        return null
+    } finally {
+        asking.cancel()
+    }
+}
+
 /**
  * Process-wide record of the call currently being presented, shared by
- * the foreground polling path (AppViewModel) and the push path (the
- * FCM service, same process). This is the runtime half of the
- * no-double-ring guard that [CallWake.decide] expresses purely.
+ * the families' models and the push path (the FCM service, same
+ * process). This is the runtime half of the no-double-ring guard that
+ * [CallWake.decide] expresses purely.
  */
 object ActiveCallRegistry {
-    @Volatile
-    var activeCallIdHex: String? = null
-        private set
+    private var callIdHex: String? = null
+    private var until = Long.MAX_VALUE
 
     @Synchronized
+    fun activeCall(nowSeconds: Long): String? = callIdHex.takeIf { nowSeconds < until }
+
+    /** A family's model is presenting [callIdHex], and clears it when the call is over. */
+    @Synchronized
     fun markActive(callIdHex: String) {
-        if (callIdHex.isNotBlank()) activeCallIdHex = callIdHex
+        if (callIdHex.isNotBlank()) { this.callIdHex = callIdHex; until = Long.MAX_VALUE }
+    }
+
+    /**
+     * A notification is ringing for [callIdHex]. Nobody may ever open it,
+     * so it counts only for as long as a call rings.
+     */
+    @Synchronized
+    fun markRinging(callIdHex: String, nowSeconds: Long) {
+        if (callIdHex.isNotBlank()) { this.callIdHex = callIdHex; until = nowSeconds + CallStateMachine.RING_TIMEOUT_SECONDS }
     }
 
     @Synchronized
     fun clear(callIdHex: String? = null) {
-        if (callIdHex == null || activeCallIdHex.equals(callIdHex, ignoreCase = true)) {
-            activeCallIdHex = null
-        }
+        if (callIdHex == null || this.callIdHex.equals(callIdHex, ignoreCase = true)) this.callIdHex = null
     }
 }
 

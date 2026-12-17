@@ -222,7 +222,7 @@ class MainActivity : ComponentActivity() {
     private fun handleWakeIntent(intent: android.content.Intent?) {
         val callIdHex = intent?.getStringExtra(CallWakeNotifier.EXTRA_WAKE_CALL_ID) ?: return
         intent.removeExtra(CallWakeNotifier.EXTRA_WAKE_CALL_ID)
-        phone.handleCallWake(callIdHex)
+        phone.handleCallWake(callIdHex, intent.getStringExtra(CallWakeNotifier.EXTRA_WAKE_FAMILY_ID))
     }
 }
 
@@ -248,6 +248,18 @@ fun TinyWebApp(phone: PhoneModel) {
         }
     }
     androidx.compose.runtime.key(vm) { FamilyApp(vm) }
+    // A call in a family that is not on screen covers the one that is.
+    val calling by phone.callModel.collectAsState()
+    calling?.takeIf { it !== vm }?.let { other -> androidx.compose.runtime.key(other) { OffScreenCall(other) } }
+}
+
+@Composable
+private fun OffScreenCall(vm: AppViewModel) {
+    val s by vm.state.collectAsState()
+    if (s.call.phase == CallPhase.IDLE) return
+    // Back never hangs up a call.
+    androidx.activity.compose.BackHandler { vm.onSystemBack() }
+    CallOverlay(vm, s)
 }
 
 @Composable

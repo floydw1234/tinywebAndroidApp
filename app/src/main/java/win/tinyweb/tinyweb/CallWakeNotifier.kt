@@ -20,6 +20,8 @@ import android.os.Build
 object CallWakeNotifier {
     const val CHANNEL_ID = "tinyweb_calls"
     const val EXTRA_WAKE_CALL_ID = "win.tinyweb.tinyweb.WAKE_CALL_ID"
+    /** Which of this phone's families the call rang for. */
+    const val EXTRA_WAKE_FAMILY_ID = "win.tinyweb.tinyweb.WAKE_FAMILY_ID"
 
     fun ensureChannel(context: Context) {
         val nm = context.getSystemService(NotificationManager::class.java) ?: return
@@ -36,17 +38,18 @@ object CallWakeNotifier {
     fun notificationId(callIdHex: String): Int = 10_000 + (callIdHex.hashCode() and 0x3FFF)
 
     /** Full-screen intent that opens the incoming call [callIdHex] over the lock screen. */
-    fun openCallIntent(context: Context, callIdHex: String): Intent =
+    fun openCallIntent(context: Context, callIdHex: String, familyId: String): Intent =
         Intent(context, IncomingCallActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra(EXTRA_WAKE_CALL_ID, callIdHex)
+            putExtra(EXTRA_WAKE_FAMILY_ID, familyId)
         }
 
     /** Post the incoming-call notification; false (and a log line) when it could not be posted. */
     @Suppress("DEPRECATION") // PRIORITY_MAX only for pre-channel (pre-O) heads-up priority.
-    fun showIncomingCall(context: Context, callIdHex: String): Boolean {
+    fun showIncomingCall(context: Context, callIdHex: String, familyId: String): Boolean {
         ensureChannel(context)
-        val intent = openCallIntent(context, callIdHex)
+        val intent = openCallIntent(context, callIdHex, familyId)
         val pending = PendingIntent.getActivity(
             context, notificationId(callIdHex), intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,

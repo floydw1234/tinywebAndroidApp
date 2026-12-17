@@ -42,7 +42,7 @@ class CallLobbyAutoLeaveTest {
 
     @Test fun outgoingCallLeavesLobbyBeforeCallEngineStarts() {
         val startCall = vmFunction(source("AppViewModel.kt"), "startCall")
-        val leaveAt = startCall.indexOf("leaveLobbyForCall(\"outgoing\")")
+        val leaveAt = startCall.indexOf("phone.leaveLobbies(\"outgoing\")")
         assertTrue("outgoing call must auto-leave the lobby", leaveAt >= 0)
         // The leave completes before any call engine (and thus any
         // 168 invite via startOutgoing) is created.
@@ -53,7 +53,7 @@ class CallLobbyAutoLeaveTest {
 
     @Test fun acceptingCallLeavesLobbyBeforeAnswerEngineStarts() {
         val acceptCall = vmFunction(source("AppViewModel.kt"), "acceptCall")
-        val leaveAt = acceptCall.indexOf("leaveLobbyForCall(\"incoming\")")
+        val leaveAt = acceptCall.indexOf("phone.leaveLobbies(\"incoming\")")
         assertTrue("accepting a call must auto-leave the lobby", leaveAt >= 0)
         // The leave completes before the answer engine (and thus any
         // 168 accept via acceptIncoming) is created.
@@ -94,11 +94,11 @@ class CallLobbyAutoLeaveTest {
     @Test fun decliningOrMissingACallDoesNotLeaveTheLobby() {
         val vm = source("AppViewModel.kt")
         val decline = vmFunction(vm, "declineCall")
-        assertFalse(decline.contains("leaveLobbyForCall"))
+        assertFalse(decline.contains("leaveLobb"))
         // An outgoing attempt that never resolves a peer phone returns
         // before the auto-leave, so a failed start keeps the lobby.
         val startCall = vmFunction(vm, "startCall")
-        assertTrue(startCall.indexOf("deviceHex == null") < startCall.indexOf("leaveLobbyForCall(\"outgoing\")"))
-        assertTrue(startCall.indexOf("return@launch") < startCall.indexOf("leaveLobbyForCall(\"outgoing\")"))
+        assertTrue(startCall.indexOf("deviceHex == null") < startCall.indexOf("phone.leaveLobbies(\"outgoing\")"))
+        assertTrue(startCall.indexOf("return@launch") < startCall.indexOf("phone.leaveLobbies(\"outgoing\")"))
     }
 }
