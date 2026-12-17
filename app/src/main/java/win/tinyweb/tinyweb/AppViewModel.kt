@@ -3174,8 +3174,32 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
         viewModelScope.launch {
             try {
+                // A wake does not name a family: ask every enrolled
+                // family's box for this call, and ring for the family
+                // actually called — not only the one on screen.
+                val fams = _state.value.families
+                val perFamilyRows = fams.map { fam ->
+                    try {
+                        withContext(Dispatchers.IO) {
+                            client(fam).callSignals(fam.identity, 0L)
+                        }
+                    } catch (e: Exception) { emptyList() }
+                }
+                val ownerIndex = CallWake.owningFamilyIndex(
+                    perFamilyRows, callIdHex, System.currentTimeMillis() / 1000,
+                )
+                if (ownerIndex == null) {
+                    android.util.Log.i(
+                        PUSH_LOG_TAG,
+                        "push: wake open check found no live invite for call=${callIdHex.take(8)} in any family; showing nothing and sending nothing",
+                    )
+                    return@launch
+                }
+                if (ownerIndex != _state.value.activeFamily) {
+                    switchFamily(ownerIndex)
+                }
                 // Full list without the poll cursor (see TinyWebMessagingService).
-                val rows = withContext(Dispatchers.IO) { client().callSignals(id, 0L) }
+                val rows = perFamilyRows[ownerIndex]
                 android.util.Log.i(
                     PUSH_LOG_TAG,
                     "push: wake open check saw ${rows.size} signal(s), ${rows.count { it.kind == Calls.KIND_INVITE }} invite(s) for call=${callIdHex.take(8)}",

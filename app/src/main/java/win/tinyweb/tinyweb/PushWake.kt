@@ -124,7 +124,19 @@ object CallWake {
         return listOf(invite) + candidates
     }
 
-    /** Short decision reason for TinyWebPush logs (no caller data, counts only). */
+    /** Index of the family whose box holds the live invite for [callIdHex],
+ *  or null when no family's box does. A wake does not name a family, so
+ *  every enrolled family is consulted — the call rings for the family
+ *  actually called, not whichever family is on screen. */
+fun owningFamilyIndex(
+    perFamilySignals: List<List<CallSignalRow>>,
+    callIdHex: String,
+    nowSeconds: Long,
+): Int? = perFamilySignals.indexOfFirst {
+    wakeOpenRows(it, callIdHex, nowSeconds).isNotEmpty()
+}.takeIf { it >= 0 }
+
+/** Short decision reason for TinyWebPush logs (no caller data, counts only). */
     fun decisionReason(signals: List<CallSignalRow>, decision: Decision): String = when (decision) {
         is Decision.Ring -> "live invite call=${decision.invite.callIdHex.take(8)}"
         is Decision.AlreadyHandling -> "already handling call=${decision.callIdHex.take(8)}"

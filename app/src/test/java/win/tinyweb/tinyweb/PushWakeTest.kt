@@ -21,6 +21,25 @@ class PushWakeTest {
         kind: String = "invite",
     ) = CallSignalRow(callId, kind, "bb".repeat(16), "cc".repeat(16), fingerprint, payload, createdAt)
 
+    // ---- wake-open: the family actually called owns the invite ----
+
+    @Test
+    fun owningFamilyIsNotAlwaysTheActiveOne() {
+        val called = invite(callId = "dd".repeat(16))
+        val perFamily = listOf(
+            emptyList(),
+            listOf(invite(callId = "ee".repeat(16), createdAt = now - 900)),
+            listOf(called),
+        )
+        assertEquals(2, CallWake.owningFamilyIndex(perFamily, "dd".repeat(16), now))
+    }
+
+    @Test
+    fun noFamilyHoldingTheCallMeansNoOwner() {
+        val perFamily = listOf(listOf(invite(callId = "ee".repeat(16))), emptyList())
+        assertEquals(null, CallWake.owningFamilyIndex(perFamily, "dd".repeat(16), now))
+    }
+
     // ---- wake payload recognition ----
 
     @Test
