@@ -18,6 +18,8 @@ class LocalBox(private val answer: (path: String) -> String?) {
     val asked = CopyOnWriteArrayList<String>()
     /** Every body sent, with the path it went to. */
     val sent = CopyOnWriteArrayList<Pair<String, String>>()
+    /** Every request target, query included, as `METHOD /path?query`. */
+    val targets = CopyOnWriteArrayList<String>()
 
     init {
         thread(isDaemon = true) {
@@ -50,6 +52,7 @@ class LocalBox(private val answer: (path: String) -> String?) {
         val path = request[1].substringBefore('?')
         if (length > 0) sent.add(path to String(sentBytes, Charsets.UTF_8))
         asked.add("${request[0]} $path")
+        targets.add("${request[0]} ${request[1]}")
         val body = answer(path)
         val bytes = (body ?: """{"error":"not here"}""").toByteArray()
         client.getOutputStream().apply {

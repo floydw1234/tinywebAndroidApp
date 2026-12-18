@@ -109,22 +109,20 @@ class ClanSpacesP5Test {
 
     @Test
     fun announcementWriteRefusedForNonClanAdmin() {
-        // Clan roster: a home-style parent role in another family does not count; only clan founder/super_user does.
-        val me = "aa".repeat(32)
-        val clanRolesMemberOnly = listOf(NodeFamilyRole(me, "user"), NodeFamilyRole("bb".repeat(32), "founder"))
-        assertFalse(Chores.isParent(me, clanRolesMemberOnly))
+        // In a neighborhood only a family's founder may post (the box's
+        // rule); the refusal says so in plain words, never "clan".
         assertEquals(
-            "Only clan admins can post announcements.",
-            announcementPostNotice("hi", isParent = Chores.isParent(me, clanRolesMemberOnly), hasClient = true, isClan = true),
+            "Only a family's founder can post announcements in the neighborhood.",
+            announcementPostNotice("hi", isParent = false, hasClient = true, isClan = true),
         )
-        val clanRolesAdmin = listOf(NodeFamilyRole(me, "super_user"), NodeFamilyRole("bb".repeat(32), "user"))
-        assertTrue(Chores.isParent(me, clanRolesAdmin))
-        assertNull(announcementPostNotice("hi", isParent = Chores.isParent(me, clanRolesAdmin), hasClient = true, isClan = true))
+        assertNull(announcementPostNotice("hi", isParent = true, hasClient = true, isClan = true))
         // Home wording is unchanged.
         assertEquals("Only parents can use the intercom.", announcementPostNotice("hi", isParent = false, hasClient = true))
         val vm = source("AppViewModel.kt")
-        assertTrue(vm.contains("announcementPostNotice(text, iAmHouseholdParent(), id != null, isClan())"))
+        assertTrue(vm.contains("announcementPostNotice(text, canPostAnnouncement(), id != null, isClan())"))
         assertTrue(vm.contains("fun iAmClanAdmin()"))
+        // The intercom button follows the same rule.
+        assertTrue(source("MainActivity.kt").contains("if (vm.canPostAnnouncement())"))
     }
 
     @Test
