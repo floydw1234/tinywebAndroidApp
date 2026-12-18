@@ -26,25 +26,28 @@ class PartialsSlice2UiTest {
   private val users = listOf(NodeUser(me, "Me"), NodeUser(bob, "Bob"))
 
   @Test
-  fun bulletinAcceptsSupersetGroup() {
-    val subset = NodeGroup("g1", "Small", me, listOf(me))
-    val superset = NodeGroup("g2", "Big", me, listOf(me, bob, carol))
-    assertEquals("g2", bulletinGroup(listOf(subset, superset), users)?.groupIdHex)
+  fun bulletinIsTheGroupTheBoxMarks() {
+    val small = NodeGroup("g1", "Small", me, listOf(me))
+    val board = NodeGroup("g2", "Living Room", me, listOf(me, bob, carol), isBulletin = true)
+    assertEquals("g2", bulletinGroup(listOf(small, board))?.groupIdHex)
   }
 
   @Test
-  fun bulletinFallsBackToFirstGroupAndHandlesEmpty() {
-    val first = NodeGroup("g1", "First", me, listOf(me))
-    val second = NodeGroup("g2", "Second", me, listOf(carol))
-    assertEquals("g1", bulletinGroup(listOf(first, second), users)?.groupIdHex)
-    assertEquals("g1", bulletinGroup(listOf(first, second), emptyList())?.groupIdHex)
-    assertNull(bulletinGroup(emptyList(), users))
+  fun handMadeGroupIsNeverTheBulletin() {
+    val everyone = NodeGroup("g1", "Everyone", me, listOf(me, bob))
+    val first = NodeGroup("g2", "First", me, listOf(me))
+    assertNull(bulletinGroup(listOf(everyone, first)))
+    assertNull(bulletinGroup(emptyList()))
   }
 
   @Test
-  fun bulletinSelectionIsCaseInsensitive() {
-    val group = NodeGroup("g1", "Big", me, listOf(me.uppercase(), bob.uppercase()))
-    assertEquals("g1", bulletinGroup(listOf(group), users)?.groupIdHex)
+  fun bulletinFlagParsesAndDefaultsOff() {
+    val marked = win.tinyweb.wire.NodeClient.parseGroup(
+      """{"group_id":"g2","name":"Living Room","creator":"$me","created_at":1,"archived":false,"archived_at":null,"bulletin":true,"members":["$me"]}""")
+    assertEquals(true, marked?.isBulletin)
+    val older = win.tinyweb.wire.NodeClient.parseGroup(
+      """{"group_id":"g1","name":"Chat","creator":"$me","created_at":1,"members":["$me"]}""")
+    assertEquals(false, older?.isBulletin)
   }
 
   @Test

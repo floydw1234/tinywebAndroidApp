@@ -12,6 +12,14 @@ data class NodeGroup(
     val name: String,
     val creatorHex: String,
     val membersHex: List<String>,
+    /**
+     * True for the dataset's bulletin: the one group the box owns
+     * (the family's Living Room chat, the neighborhood's Bulletin
+     * Board). Its members follow the family or the neighborhood
+     * roster and the box is their only writer. False from boxes
+     * that predate it.
+     */
+    val isBulletin: Boolean = false,
 )
 
 /**
@@ -457,6 +465,7 @@ class NodeClient(
                 name = extractJsonString(json, "name") ?: "Group",
                 creatorHex = extractJsonString(json, "creator") ?: "",
                 membersHex = extractJsonStringArray(json, "members"),
+                isBulletin = extractJsonBool(json, "bulletin") == true,
             )
         }
 
