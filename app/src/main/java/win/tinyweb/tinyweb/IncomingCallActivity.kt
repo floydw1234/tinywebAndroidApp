@@ -15,7 +15,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.lifecycleScope
-import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.launch
 import win.tinyweb.tinyweb.ui.theme.TinyWebTheme
 import win.tinyweb.wire.CallPhase
@@ -102,8 +101,8 @@ class IncomingCallActivity : ComponentActivity() {
         // Once the call this activity presented ends (declined, answered
         // and hung up, or missed), leave the lock screen as it was.
         lifecycleScope.launch {
-            phone.current.flatMapLatest { it.state }.collect { s ->
-                if (s.call.phase != CallPhase.IDLE) {
+            phone.shownCall.collect { call ->
+                if (call.phase != CallPhase.IDLE) {
                     sawLiveCall = true
                 } else if (sawLiveCall) {
                     finish()
@@ -122,6 +121,6 @@ class IncomingCallActivity : ComponentActivity() {
     private fun handleWakeIntent(intent: Intent?) {
         val callIdHex = intent?.getStringExtra(CallWakeNotifier.EXTRA_WAKE_CALL_ID) ?: return
         intent.removeExtra(CallWakeNotifier.EXTRA_WAKE_CALL_ID)
-        phone.handleCallWake(callIdHex)
+        phone.handleCallWake(callIdHex, intent.getStringExtra(CallWakeNotifier.EXTRA_WAKE_FAMILY_ID))
     }
 }

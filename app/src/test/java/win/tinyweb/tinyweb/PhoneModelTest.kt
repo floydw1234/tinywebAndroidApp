@@ -3,6 +3,7 @@ package win.tinyweb.tinyweb
 import android.app.Application
 import android.content.SharedPreferences
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -12,8 +13,10 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import win.tinyweb.wire.CallPhase
 import win.tinyweb.wire.Identity
 import java.io.File
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 
 /**
@@ -38,10 +41,21 @@ class PhoneModelTest {
         if (path.endsWith("/locations")) {
             if (box == "a") holdA?.await()
             """{"locations":[{"member_pubkey":"$box","latitude":1.0,"longitude":2.0,"accuracy":3.0,"updated_at":4}],"count":1}"""
-        } else null
+        } else if (path == "/b/calls/signals") """{"signals":[${signalsB.joinToString(",")}]}"""
+        else if (path.endsWith("/calls/signals")) """{"signals":[]}"""
+        else null
     }
 
-    @After fun stop() { holdA?.countDown(); server.stop() }
+    private val signalsB = CopyOnWriteArrayList<String>()
+    private val callId = "22".repeat(16)
+    private fun signalB(kind: String) {
+        val print = "AA:".repeat(31) + "AA"
+        val sdp = "v=0\\r\\nm=audio 9 UDP/TLS/RTP/SAVPF 111\\r\\na=fingerprint:sha-256 $print\\r\\n"
+        val invite = kind == "invite"
+        signalsB.add("""{"call_id":"$callId","kind":"$kind","from_member_pubkey":"${"bb".repeat(32)}","from_device_pubkey":"${"cc".repeat(32)}","media_fingerprint":"${if (invite) print else ""}","payload":"${if (invite) sdp else ""}","created_at":${System.currentTimeMillis() / 1000}}""")
+    }
+
+    @After fun stop() { holdA?.countDown(); ActiveCallRegistry.clear(); server.stop() }
 
     private fun family(name: String, box: String, enrolled: Boolean = true) = Family(
         Identity.generate(name).copy(enrolled = enrolled, nodeBaseUrl = "${server.url}/$box"),
@@ -196,5 +210,57 @@ class PhoneModelTest {
         assertNull(phone.current.value.familyId)
         assertEquals(Screen.FIRST_RUN, phone.current.value.state.value.screen)
         assertTrue(saved.families.isEmpty())
+    }
+
+    private fun ringingInB(): Pair<PhoneModel, AppViewModel> {
+        signalB("invite")
+        val phone = phone()
+        phone.handleCallWake(callId, b.id)
+        eventually("B rings") { phone.callModel.value?.state?.value?.call?.phase == CallPhase.INCOMING }
+        return phone to phone.callModel.value!!
+    }
+
+    /** It used to ask the on-screen family's box, find nothing, and show nothing. */
+    @Test
+    fun callToAFamilyThatIsNotOnScreenRingsInThatFamily() {
+        val (phone, calling) = ringingInB()
+        assertEquals(b.id, calling.familyId)
+        assertEquals(a.id, phone.current.value.familyId)
+        assertEquals(CallPhase.IDLE, phone.current.value.state.value.call.phase)
+        assertTrue(phone.hasCall(outside = phone.current.value))
+        assertEquals(CallPhase.INCOMING, runBlocking { phone.shownCall.first() }.phase)
+
+        calling.declineCall()
+        eventually("the decline reached B's box") { server.asked.any { it.startsWith("POST /b/") } }
+        assertNull(phone.callModel.value)
+        assertEquals(CallPhase.IDLE, runBlocking { phone.shownCall.first() }.phase)
+        assertTrue(server.asked.none { it.startsWith("POST /a/") })
+        assertNull(ActiveCallRegistry.activeCall(0))
+    }
+
+    @Test
+    fun callerHangingUpEndsTheRingInAFamilyThatIsNotOnScreen() {
+        val (phone, calling) = ringingInB()
+        signalB("end")
+        eventually("the ring ended") { phone.callModel.value == null }
+        assertEquals(CallPhase.IDLE, calling.state.value.call.phase)
+    }
+
+    @Test
+    fun forgettingTheFamilyThatIsRingingEndsItsCall() {
+        val (phone, _) = ringingInB()
+        phone.forgetFamily(b.id)
+        assertNull(phone.callModel.value)
+        assertEquals(a.id, phone.current.value.familyId)
+    }
+
+    @Test
+    fun wakeForAForgottenFamilyShowsNothing() {
+        val phone = phone()
+        phone.forgetFamily(b.id)
+        ActiveCallRegistry.markRinging(callId, 100)
+        phone.handleCallWake(callId, b.id)
+        assertNull(phone.callModel.value)
+        assertNull(ActiveCallRegistry.activeCall(100))
     }
 }

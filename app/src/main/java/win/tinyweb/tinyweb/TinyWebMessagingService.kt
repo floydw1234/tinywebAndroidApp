@@ -4,7 +4,7 @@ import android.os.PowerManager
 import android.util.Log
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
-import win.tinyweb.wire.Calls
+import win.tinyweb.wire.CallSignalRow
 import win.tinyweb.wire.NodeClient
 
 /**
@@ -82,61 +82,44 @@ class TinyWebMessagingService : FirebaseMessagingService() {
             return
         }
         val now = System.currentTimeMillis() / 1000
-        for (family in families) {
-            val identity = family.identity
-            val nodeUrl = win.tinyweb.wire.NodeUrlGate.resolvedBaseUrl(identity.nodeBaseUrl)
-            if (nodeUrl == null) {
-                Log.i(PUSH_LOG_TAG, "push: call-wake skipped — family box URL not set")
-                continue
-            }
-            // Full list for this device, WITHOUT the foreground poll
-            // cursor: polling may already have advanced past a waiting
-            // invite, so liveness is judged from this list itself.
-            // One retry: a radio/network still waking from doze can
-            // fail the first ask inside the wake's short window.
-            var rows = try {
-                NodeClient(nodeUrl, BuildConfig.TW_DEV_KEY, family.tlsCertSha256)
-                    .callSignals(identity, since = 0L)
-            } catch (e: Exception) {
-                Log.w(PUSH_LOG_TAG, "push: call-wake could not ask the family box for waiting calls (will retry once): ${e.message}")
-                null
-            }
-            if (rows == null) {
-                Thread.sleep(2_000)
-                rows = try {
-                    NodeClient(nodeUrl, BuildConfig.TW_DEV_KEY, family.tlsCertSha256)
-                        .callSignals(identity, since = 0L)
-                } catch (e: Exception) {
-                    Log.w(PUSH_LOG_TAG, "push: call-wake could not ask the family box for waiting calls: ${e.message}")
-                    continue
-                }
-            }
-            val signalRows = rows ?: continue
-            val decision = CallWake.decide(signalRows, now, ActiveCallRegistry.activeCallIdHex)
-            Log.i(
-                PUSH_LOG_TAG,
-                "push: wake check saw ${signalRows.size} signal(s), ${signalRows.count { it.kind == Calls.KIND_INVITE }} invite(s); " +
-                    "decision: ${CallWake.decisionReason(signalRows, decision)}",
-            )
-            when (decision) {
-                is CallWake.Decision.Ring -> {
-                    val callIdHex = decision.invite.callIdHex
-                    Log.i(PUSH_LOG_TAG, "push: live call invite found, raising the incoming call")
-                    ActiveCallRegistry.markActive(callIdHex)
-                    val posted = CallWakeNotifier.showIncomingCall(applicationContext, callIdHex)
-                    Log.i(PUSH_LOG_TAG, "push: incoming-call notification posted=$posted for call=${callIdHex.take(8)}")
-                    return
-                }
-                is CallWake.Decision.AlreadyHandling -> {
-                    Log.i(PUSH_LOG_TAG, "push: call-wake for a call already being shown; not ringing again")
-                    return
-                }
-                CallWake.Decision.NoLiveInvite -> {
-                    // This family has nothing waiting; another family might.
-                }
-            }
+        val answer = kotlinx.coroutines.runBlocking { findWaitingCall(families, now, ::waitingSignals) }
+        if (answer == null) {
+            Log.i(PUSH_LOG_TAG, "push: call-wake checked, no live call invite is waiting; doing nothing")
+            return
         }
-        Log.i(PUSH_LOG_TAG, "push: call-wake checked, no live call invite is waiting; doing nothing")
+        Log.i(PUSH_LOG_TAG, "push: wake check saw ${answer.signals.size} signal(s); decision: ${CallWake.decisionReason(answer.signals, answer.decision)}")
+        val ring = answer.decision as? CallWake.Decision.Ring ?: run {
+            Log.i(PUSH_LOG_TAG, "push: call-wake for a call already being shown; not ringing again")
+            return
+        }
+        val callIdHex = ring.invite.callIdHex
+        Log.i(PUSH_LOG_TAG, "push: live call invite found, raising the incoming call")
+        ActiveCallRegistry.markRinging(callIdHex, now)
+        val posted = CallWakeNotifier.showIncomingCall(applicationContext, callIdHex, answer.family.id)
+        Log.i(PUSH_LOG_TAG, "push: incoming-call notification posted=$posted for call=${callIdHex.take(8)}")
+    }
+
+    /**
+     * One family's full signal list for this device, WITHOUT the
+     * foreground poll cursor: polling may already have advanced past a
+     * waiting invite, so liveness is judged from this list itself. One
+     * retry: a radio still waking from doze can fail the first ask.
+     */
+    private fun waitingSignals(family: Family): List<CallSignalRow>? {
+        val nodeUrl = win.tinyweb.wire.NodeUrlGate.resolvedBaseUrl(family.identity.nodeBaseUrl)
+        if (nodeUrl == null) {
+            Log.i(PUSH_LOG_TAG, "push: call-wake skipped — family box URL not set")
+            return null
+        }
+        fun ask() = NodeClient(nodeUrl, BuildConfig.TW_DEV_KEY, family.tlsCertSha256).callSignals(family.identity, since = 0L)
+        try { return ask() } catch (e: Exception) {
+            Log.w(PUSH_LOG_TAG, "push: call-wake could not ask the family box for waiting calls (will retry once): ${e.message}")
+        }
+        Thread.sleep(2_000)
+        return try { ask() } catch (e: Exception) {
+            Log.w(PUSH_LOG_TAG, "push: call-wake could not ask the family box for waiting calls: ${e.message}")
+            null
+        }
     }
 
     private companion object {

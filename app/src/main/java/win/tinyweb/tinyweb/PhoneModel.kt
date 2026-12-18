@@ -16,11 +16,18 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import win.tinyweb.wire.CallPhase
+import win.tinyweb.wire.CallSnapshot
 
 /**
  * The phone: the top of the model tree, and the only thing that knows
@@ -39,6 +46,7 @@ import kotlinx.coroutines.withContext
  * this is the only in-memory copy of the family list and, with
  * [LocationPublisher]'s stamps merged in, the one that is saved.
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 class PhoneModel(
     val app: Application,
     private val store: FamilyStorage = FamilyStore(app),
@@ -251,8 +259,61 @@ class PhoneModel(
         show(null)
     }
 
-    /** Opens the incoming call a wake notification was tapped for. */
-    fun handleCallWake(callIdHex: String?) = _current.value.handleCallWake(callIdHex)
+    // ---- Calls: any family can ring, one call at a time ----
+
+    private val _callModel = MutableStateFlow<AppViewModel?>(null)
+    /**
+     * A family that is NOT on screen but has a live call. The call screen
+     * shows this one's call; null when the call, if any, is the on-screen
+     * family's own.
+     */
+    val callModel: StateFlow<AppViewModel?> = _callModel.asStateFlow()
+
+    /** The call being shown, whichever family it belongs to. */
+    val shownCall: Flow<CallSnapshot> = combine(_current, _callModel) { onScreen, calling -> calling ?: onScreen }
+        .flatMapLatest { it.state }.map { it.call }
+
+    /** True while a family other than [asking] is in a call. */
+    fun hasCall(outside: AppViewModel): Boolean = everyModel().any { it !== outside && it.isInAnyCall }
+
+    /** A call takes the microphone, so this phone leaves whichever family's lobby it is in. */
+    suspend fun leaveLobbies(callLabel: String) = everyModel().forEach { it.leaveLobbyForCall(callLabel) }
+
+    private fun everyModel(): List<AppViewModel> = synchronized(lock) { models.values.toList() }
+
+    /**
+     * A family's call began, moved on, or ended. One that is not on screen
+     * listens to its box only while its call lasts.
+     */
+    internal fun callChanged(family: AppViewModel) {
+        val inCall = family.state.value.call.phase != CallPhase.IDLE
+        if (inCall && family !== _current.value) {
+            if (_callModel.value === family) return
+            _callModel.value = family
+            family.startCallPolling()
+        } else if (!inCall && _callModel.value === family) {
+            _callModel.value = null
+            if (family !== _current.value) family.stopCallPolling()
+        }
+    }
+
+    /**
+     * Opens the incoming call a wake notification was tapped for, in the
+     * family it rang for: [familyId], on screen or not.
+     */
+    fun handleCallWake(callIdHex: String?, familyId: String?) {
+        if (callIdHex.isNullOrBlank()) return
+        val ringing = when {
+            familyId == null || familyId == activeId -> _current.value
+            family(familyId) == null -> {
+                Log.i(PUSH_LOG_TAG, "push: the family this call was for is no longer on this phone")
+                CallWakeNotifier.cancel(app, callIdHex); ActiveCallRegistry.clear(callIdHex)
+                return
+            }
+            else -> synchronized(lock) { models.getOrPut(familyId) { AppViewModel(this, familyId) } }
+        }
+        ringing.handleCallWake(callIdHex)
+    }
 
     /** The last activity is gone: everything stops, as it did with the screen's own model. */
     private fun shutDown() {
