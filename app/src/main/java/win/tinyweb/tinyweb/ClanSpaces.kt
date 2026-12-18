@@ -28,7 +28,6 @@ object ClanSpaces {
         "photo wall",
         "events",
         "announcements",
-        "games",
     )
 
     /** Features that must not appear in the clan view (brief scope 3). */
@@ -39,6 +38,7 @@ object ClanSpaces {
         "parent controls",
         "monitoring",
         "utility room",
+        "game room",
     )
 
     /** True when this family/dataset is a clan (neighborhood) space. */
@@ -67,7 +67,7 @@ object ClanSpaces {
     fun showsMonitoring(isClan: Boolean): Boolean = !isClan
     fun showsParentControls(isClan: Boolean): Boolean = !isClan
     fun showsUtilityRoom(isClan: Boolean): Boolean = !isClan
-    fun showsFrontDoor(isClan: Boolean): Boolean = !isClan
+    fun showsGames(isClan: Boolean): Boolean = !isClan
     fun showsWatchTv(isClan: Boolean): Boolean = !isClan
 
     // Crossed-feature gates: every one stays available in a clan.
@@ -75,10 +75,12 @@ object ClanSpaces {
     fun showsPhotoWall(isClan: Boolean): Boolean = true
     fun showsEvents(isClan: Boolean): Boolean = true
     fun showsAnnouncements(isClan: Boolean): Boolean = true
-    fun showsGames(isClan: Boolean): Boolean = true
 
     /** House hub title in a clan; the home wording otherwise. */
     fun houseTitle(isClan: Boolean): String = if (isClan) "Neighborhood" else "House"
+
+    /** The shared bulletin's room: a board in a neighborhood, a room at home. */
+    fun livingRoomTitle(isClan: Boolean): String = if (isClan) "Bulletin Board" else "Living Room"
 
     /** Calendar hub title in a clan (events without the chore chart / family map). */
     fun kitchenTitle(isClan: Boolean): String =

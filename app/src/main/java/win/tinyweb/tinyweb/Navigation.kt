@@ -21,13 +21,15 @@ enum class BackAction {
     OpenMonitoringMember,
     OpenPhotoWall,
     OpenStreet,
+    LeaveNeighborhood,
 }
 
 /**
  * The one system-back decision for a state, mirroring each screen's
  * on-screen back/close affordance so system back and the buttons can
  * never disagree:
- * - HOUSE (and FIRST_RUN with nothing scanned) exits the app.
+ * - HOUSE (and FIRST_RUN with nothing scanned) exits the app; a
+ *   neighborhood's front page goes back to the family's house.
  * - CHAT follows its Back button: group chats to the Living Room,
  *   direct chats straight to the House.
  * - FAMILY_MAP follows its "Kitchen" button, players follow their
@@ -45,7 +47,8 @@ fun backActionFor(state: UiState): BackAction {
     // The enrolled name-step sheet dismisses first (dismissing clears the route).
     if (state.showsNameStepSheet()) return BackAction.ClearEntryRoute
     return when (state.screen) {
-        Screen.HOUSE -> BackAction.Exit
+        Screen.HOUSE -> if (state.neighborhoodUrl != null) BackAction.LeaveNeighborhood else BackAction.Exit
+        Screen.NEIGHBORHOODS -> BackAction.GoHouse
         Screen.FIRST_RUN ->
             if (state.entryRoute != null) BackAction.ClearEntryRoute else BackAction.Exit
         Screen.ADD_FAMILY ->

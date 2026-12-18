@@ -189,9 +189,16 @@ sealed class EntryRoute {
     /** The box the scanned code names: the only one this entry may talk to. */
     abstract val nodeUrl: String
 
-    data class Setup(override val nodeUrl: String) : EntryRoute()
+    /**
+     * Set when the code is a neighborhood's (`clan-setup`, `clan-invite`):
+     * the family is set up or joined on the box itself and belongs to this
+     * neighborhood from the start.
+     */
+    open val neighborhoodUrl: String? get() = null
+
+    data class Setup(override val nodeUrl: String, override val neighborhoodUrl: String? = null) : EntryRoute()
     data class Join(override val nodeUrl: String, val inviteCode: String) : EntryRoute()
-    data class Invite(override val nodeUrl: String, val inviteId: String) : EntryRoute()
+    data class Invite(override val nodeUrl: String, val inviteId: String, override val neighborhoodUrl: String? = null) : EntryRoute()
 }
 
 enum class EntryCodeError(val plainMessage: String) {
@@ -211,6 +218,8 @@ class EntryCodeException(val error: EntryCodeError) : Exception(error.plainMessa
  * Setup:  tinyweb://v1/setup?node=<base-url>
  * Join:   tinyweb://v1/join?node=<base-url>&code=<invite-code>
  * Invite: tinyweb://v1/invite?node=<base-url>&inv=<invite-id-hex>
+ * A neighborhood's codes are the same two as `clan-setup` and
+ * `clan-invite`, with the neighborhood's `/d/<name>` base as the node.
  * The node value is a full base URL, so it always rides URL-encoded.
  * An invite id is 16 random bytes as 32 lowercase hex chars; it only
  * identifies which pending enrollment belongs to which person — the
@@ -255,9 +264,10 @@ object EntryCode {
         val pathAndQuery = rest.substring(pathStart)
         val qIdx = pathAndQuery.indexOf('?')
         val path = if (qIdx < 0) pathAndQuery else pathAndQuery.substring(0, qIdx)
-        val isSetup = path == "/setup"
+        val isNeighborhood = path == "/clan-setup" || path == "/clan-invite"
+        val isSetup = path == "/setup" || path == "/clan-setup"
         val isJoin = path == "/join"
-        val isInvite = path == "/invite"
+        val isInvite = path == "/invite" || path == "/clan-invite"
         if (!isSetup && !isJoin && !isInvite) throw EntryCodeException(EntryCodeError.NOT_OUR_CODE)
         val query = if (qIdx < 0) "" else pathAndQuery.substring(qIdx + 1)
         val items = mutableMapOf<String, String>()
@@ -273,12 +283,14 @@ object EntryCode {
         val nodeText = items["node"]?.takeIf { it.isNotEmpty() }
             ?: throw EntryCodeException(EntryCodeError.MISSING_NODE)
         if (!isValidNodeUrl(nodeText)) throw EntryCodeException(EntryCodeError.BAD_NODE)
-        if (isSetup) return EntryRoute.Setup(nodeText)
+        val neighborhood = nodeText.takeIf { isNeighborhood }
+        val box = if (isNeighborhood) NeighborhoodUrls.primaryBase(nodeText) else nodeText
+        if (isSetup) return EntryRoute.Setup(box, neighborhood)
         if (isInvite) {
             val inv = items["inv"]?.takeIf { it.isNotEmpty() }
                 ?: throw EntryCodeException(EntryCodeError.MISSING_INVITE_ID)
             if (!isValidInviteId(inv)) throw EntryCodeException(EntryCodeError.BAD_INVITE_ID)
-            return EntryRoute.Invite(nodeText, inv)
+            return EntryRoute.Invite(box, inv, neighborhood)
         }
         val code = items["code"]?.takeIf { it.isNotEmpty() }
             ?: throw EntryCodeException(EntryCodeError.MISSING_INVITE_CODE)

@@ -16,6 +16,8 @@ class LocalBox(private val answer: (path: String) -> String?) {
     val url = "http://127.0.0.1:${socket.localPort}"
     /** Every request so far, as `METHOD /path`. */
     val asked = CopyOnWriteArrayList<String>()
+    /** Every body sent, with the path it went to. */
+    val sent = CopyOnWriteArrayList<Pair<String, String>>()
 
     init {
         thread(isDaemon = true) {
@@ -44,8 +46,9 @@ class LocalBox(private val answer: (path: String) -> String?) {
             if (header.isEmpty()) break
             if (header.startsWith("content-length:", ignoreCase = true)) length = header.substringAfter(":").trim().toInt()
         }
-        repeat(length) { input.read() }
+        val sentBytes = ByteArray(length) { input.read().toByte() }
         val path = request[1].substringBefore('?')
+        if (length > 0) sent.add(path to String(sentBytes, Charsets.UTF_8))
         asked.add("${request[0]} $path")
         val body = answer(path)
         val bytes = (body ?: """{"error":"not here"}""").toByteArray()

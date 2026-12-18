@@ -61,6 +61,15 @@ object FamilyStateManifest {
     fun photoSeenKey(familyId: String): String =
         "photos.seen.v1.${familyId.lowercase()}"
 
+    /** A neighborhood has its own photo wall, so its own marker under the family's. */
+    fun photoSeenKey(familyId: String, hoodBaseUrl: String): String =
+        "${photoSeenKey(familyId)}.hood.$hoodBaseUrl"
+
+    /** Erases what this phone kept for one of [familyId]'s neighborhoods (leave). */
+    fun eraseNeighborhoodDurableState(context: Context, familyId: String, hoodBaseUrl: String) =
+        context.getSharedPreferences(PHOTO_SEEN_PREFS, Context.MODE_PRIVATE)
+            .edit().remove(photoSeenKey(familyId, hoodBaseUrl)).apply()
+
     /**
      * The value under [namespacedKey], adopting a pre-manifest
      * [legacyKey] value on first read: copied to the owner-keyed name
@@ -97,8 +106,10 @@ object FamilyStateManifest {
         battleship.edit()
             .apply { gameSecretKeysForFamily(battleship.all.keys, fid).forEach { remove(it) } }
             .apply()
-        context.getSharedPreferences(PHOTO_SEEN_PREFS, Context.MODE_PRIVATE)
-            .edit().remove(photoSeenKey(fid)).apply()
+        val photos = context.getSharedPreferences(PHOTO_SEEN_PREFS, Context.MODE_PRIVATE)
+        photos.edit()
+            .apply { photos.all.keys.filter { it == photoSeenKey(fid) || it.startsWith("${photoSeenKey(fid)}.hood.") }.forEach { remove(it) } }
+            .apply()
     }
 
     /** Clears every manifest prefs file whole (erase-all / reset). */

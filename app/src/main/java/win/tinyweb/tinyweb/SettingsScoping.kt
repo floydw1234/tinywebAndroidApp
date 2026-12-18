@@ -1,5 +1,7 @@
 package win.tinyweb.tinyweb
 
+import win.tinyweb.wire.NeighborhoodUrls
+
 /**
  * Scoping rule for Settings and the Front Door (brief
  * `BRIEF-settings-android` / iOS `BRIEF-settings-frontdoor-scoping-ios`):
@@ -54,30 +56,6 @@ enum class FrontDoorItem {
         }
 }
 
-/** Node URL helpers for same-box neighborhood ownership (mirrors iOS `NeighborhoodFoundingURLs`). */
-object FamilyNodeUrls {
-    /** Strip a trailing `/d/<name>` hosted suffix to reach primary routes. */
-    fun primaryBase(nodeBaseUrl: String): String {
-        val trimmed = nodeBaseUrl.trim().trimEnd('/')
-        return try {
-            val uri = java.net.URI(trimmed)
-            val segments = uri.path.trim('/').split('/').filter { it.isNotEmpty() }
-            for (i in 0 until segments.size - 1) {
-                if (segments[i] == "d") {
-                    val prefix = segments.subList(0, i)
-                    val path = if (prefix.isEmpty()) "" else "/" + prefix.joinToString("/")
-                    val host = uri.host ?: return trimmed
-                    val port = if (uri.port > 0) ":${uri.port}" else ""
-                    return "${uri.scheme ?: "https"}://$host$port$path"
-                }
-            }
-            trimmed
-        } catch (_: Exception) {
-            trimmed
-        }
-    }
-}
-
 /**
  * Whether one family's box is the same box as another's: the primary base
  * matches. A clan record only counts as the active home family's own
@@ -85,12 +63,13 @@ object FamilyNodeUrls {
  */
 object FamilyBoxScope {
     fun isSameBox(lhs: Family, rhs: Family): Boolean =
-        FamilyNodeUrls.primaryBase(lhs.identity.nodeBaseUrl) ==
-            FamilyNodeUrls.primaryBase(rhs.identity.nodeBaseUrl)
+        NeighborhoodUrls.primaryBase(lhs.identity.nodeBaseUrl) ==
+            NeighborhoodUrls.primaryBase(rhs.identity.nodeBaseUrl)
 
-    /** True when [active] is a home family that has its own clan sibling on its box. */
+    /** True when [active] is a home family that belongs to a neighborhood, or has its own clan sibling on its box. */
     fun activeFamilyHasOwnNeighborhood(active: Family?, families: List<Family>): Boolean {
         if (active == null || active.kind == FamilyKind.CLAN) return false
+        if (active.neighborhoods.isNotEmpty()) return true
         return families.any { it.kind == FamilyKind.CLAN && isSameBox(it, active) }
     }
 

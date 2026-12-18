@@ -247,7 +247,12 @@ fun TinyWebApp(phone: PhoneModel) {
             notifLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
         }
     }
-    androidx.compose.runtime.key(vm) { FamilyApp(vm) }
+    // A neighborhood takes the place of its family's house until it is left.
+    val neighborhood by vm.openNeighborhood.collectAsState()
+    val shown = neighborhood ?: vm
+    androidx.compose.runtime.key(shown) { FamilyApp(shown) }
+    // The family's own calls still ring over its neighborhood.
+    if (neighborhood != null) androidx.compose.runtime.key(vm) { OffScreenCall(vm) }
     // A call in a family that is not on screen covers the one that is.
     val calling by phone.callModel.collectAsState()
     calling?.takeIf { it !== vm }?.let { other -> androidx.compose.runtime.key(other) { OffScreenCall(other) } }
@@ -314,6 +319,7 @@ private fun FamilyApp(vm: AppViewModel) {
             Screen.PHOTO_DETAIL -> PhotoDetailScreen(vm, s)
             Screen.STREET -> StreetScreen(vm, s)
             Screen.STREET_HOUSE -> StreetHouseScreen(vm, s)
+            Screen.NEIGHBORHOODS -> NeighborhoodsScreen(vm)
         }
     }
     if (s.storeFatalMessage == null && s.call.phase != CallPhase.IDLE) CallOverlay(vm, s)
@@ -919,9 +925,15 @@ private fun HouseScreen(vm: AppViewModel, s: UiState) {
     val apps = s.enabledApps
     fun appOn(name: String) = apps == null || name in apps
     var showIntercom by remember { mutableStateOf(false) }
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    Column(Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(ClanSpaces.houseTitle(vm.isClan()), style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+            if (s.neighborhoodUrl != null) IconButton(onClick = { vm.leaveNeighborhood() }) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back to your house")
+            }
+            Text(
+                s.families.getOrNull(s.activeFamily)?.switcherTitle.takeIf { s.neighborhoodUrl != null } ?: ClanSpaces.houseTitle(vm.isClan()),
+                style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f),
+            )
             if (vm.iAmHouseholdParent()) {
                 TextButton(onClick = { vm.clearIntercomNotice(); showIntercom = true }) { IconText(Icons.Filled.Campaign, "Intercom") }
             }
@@ -960,7 +972,8 @@ private fun HouseScreen(vm: AppViewModel, s: UiState) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Icon(Icons.Filled.Weekend, contentDescription = null, modifier = Modifier.size(28.dp))
                 Column(Modifier.weight(1f)) {
-                    Text("Living Room", fontWeight = FontWeight.SemiBold); Text(if (vm.isClan()) "Clan bulletin" else "Family bulletin")
+                    Text(ClanSpaces.livingRoomTitle(vm.isClan()), fontWeight = FontWeight.SemiBold)
+                    Text(if (vm.isClan()) "Shared with the whole neighborhood" else "Family bulletin")
                     val b = s.bulletin?.let { s.badges[it.groupIdHex.lowercase()] } ?: 0
                     if (b > 0) Text("$b new in bulletin", color = MaterialTheme.colorScheme.primary)
                 }
@@ -973,12 +986,12 @@ private fun HouseScreen(vm: AppViewModel, s: UiState) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Icon(Icons.Filled.Kitchen, contentDescription = null, modifier = Modifier.size(28.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(if (vm.isClan()) "Events" else "Kitchen", fontWeight = FontWeight.SemiBold); Text(if (vm.isClan()) "Clan events" else "Calendar on the fridge")
+                    Text(if (vm.isClan()) "Events" else "Kitchen", fontWeight = FontWeight.SemiBold); Text(if (vm.isClan()) "Neighborhood calendar" else "Calendar on the fridge")
                 }
                 Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
-        GlassRoomCard(onClick = { vm.openGameRoom() }, modifier = Modifier.fillMaxWidth()) {
+        if (ClanSpaces.showsGames(vm.isClan())) GlassRoomCard(onClick = { vm.openGameRoom() }, modifier = Modifier.fillMaxWidth()) {
             // The iPhone's card: game controller icon and
             // its dynamic subtitle, word for word.
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -1004,10 +1017,18 @@ private fun HouseScreen(vm: AppViewModel, s: UiState) {
                 }
             }
         }
+        val neighborhoods = s.families.getOrNull(s.activeFamily)?.neighborhoods.orEmpty()
+        if (!vm.isClan() && neighborhoods.isNotEmpty()) {
+            val only = neighborhoods.singleOrNull()
+            RoomRow(
+                Icons.Filled.Home, only?.displayLabel ?: "Neighborhoods", "Your block — members, bulletin, events",
+            ) { if (only != null) vm.openNeighborhood(only.hoodBaseUrl) else vm.openNeighborhoodList() }
+        }
+        if (vm.isClan()) RoomRow(Icons.Filled.DoorFront, "Front Door", "Invites and membership") { vm.openFrontDoor() }
         // The bottom row of the house, like the
         // iPhone's: the front door (letting people in
         // lives there) and the utility room (settings).
-        // No front door or utility room in a clan (P5).
+        // A neighborhood has its own front door above, and no utility room.
         if (ClanSpaces.showsUtilityRoom(vm.isClan())) Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             GlassRoomCard(onClick = { vm.openFrontDoor() }, modifier = Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1024,6 +1045,29 @@ private fun HouseScreen(vm: AppViewModel, s: UiState) {
         }
     }
     if (showIntercom) IntercomDialog(vm, s, onDismiss = { showIntercom = false })
+}
+
+/** One full-width room card: icon, name, what is in it. */
+@Composable
+private fun RoomRow(icon: ImageVector, title: String, subtitle: String, onClick: () -> Unit) {
+    GlassRoomCard(onClick = onClick, modifier = Modifier.fillMaxWidth()) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Icon(icon, contentDescription = null, modifier = Modifier.size(28.dp))
+            Column(Modifier.weight(1f)) { Text(title, fontWeight = FontWeight.SemiBold); Text(subtitle) }
+            Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+/** Pick a neighborhood when the family belongs to more than one. */
+@Composable
+private fun NeighborhoodsScreen(vm: AppViewModel) {
+    Column(Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        BackTitleRow("Neighborhoods") { vm.goHouse() }
+        vm.neighborhoods().forEach { n ->
+            RoomRow(Icons.Filled.Home, n.displayLabel, n.hoodBaseUrl) { vm.openNeighborhood(n.hoodBaseUrl) }
+        }
+    }
 }
 
 @Composable
@@ -1410,7 +1454,7 @@ private fun LivingRoomScreen(vm: AppViewModel, s: UiState) {
     val apps = s.enabledApps
     fun appOn(name: String) = apps == null || name in apps
     Column(Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        BackTitleRow("Living Room") { vm.goHouse() }
+        BackTitleRow(ClanSpaces.livingRoomTitle(vm.isClan())) { vm.goHouse() }
         // iOS LivingRoomView order: the TV first, then the photo
         // wall, the other groups, and the family bulletin.
         // Watch/TV stays home in this slice (P5 report).
@@ -2562,10 +2606,187 @@ private fun RemoteJoinCard(vm: AppViewModel, s: UiState) {
 private fun FrontDoorScreen(vm: AppViewModel, s: UiState) {
     Column(Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         BackTitleRow("Front Door") { vm.goHouse() }
+        if (vm.isClan()) {
+            // A neighborhood is not a family: its door has member families
+            // and invites, and none of the family's joining or approval tools.
+            NeighborhoodMembersCard(vm, s)
+            // One scanned as its own record has no house to go back to.
+            if (s.neighborhoodUrl == null) YourFamiliesCard(vm, s)
+            return@Column
+        }
         YourFamiliesCard(vm, s)
         SetUpFamilyCard(vm)
         if (s.identity?.enrolled == true) InviteSomeoneSection(vm, s)
         if (s.identity?.enrolled == true && vm.isFamilyFounder()) RemoteInviteFounderCard(vm, s)
+        val canFound = s.identity?.enrolled == true && FrontDoorScoping.showsFoundNeighborhood(
+            isFamilyFounder = vm.isFamilyFounder(), isClanFamily = false, activeFamilyHasOwnNeighborhood = vm.activeFamilyHasNeighborhood(),
+        )
+        if (canFound) FoundNeighborhoodCard(vm, s)
+        // One card per neighborhood, each sending as that one.
+        if (vm.showsNeighborhoodInviteTools()) vm.neighborhoods().forEach { n ->
+            androidx.compose.runtime.key(n.hoodBaseUrl) {
+                vm.neighborhoodModel(n.hoodBaseUrl)?.let { hood ->
+                    val hoodState by hood.state.collectAsState()
+                    Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(12.dp)) { NeighborhoodInvite(hood, hoodState) } }
+                }
+            }
+        }
+        if (s.identity?.enrolled == true && FrontDoorScoping.showsFounderInbox(vm.isFamilyFounder(), isClanFamily = false)) {
+            FrontDoorInboxCard(vm, s, showsMessages = !canFound)
+        }
+    }
+}
+
+@Composable
+private fun FoundingMessages(s: UiState) {
+    s.foundingError?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+    s.foundingNotice?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+}
+
+@Composable
+private fun FoundNeighborhoodCard(vm: AppViewModel, s: UiState) {
+    var name by remember { mutableStateOf("") }
+    var familyName by remember { mutableStateOf("") }
+    val needsFamilyName = s.householdName.isNullOrBlank()
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Start a neighborhood", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            Text("Your family becomes the founding family of the new neighborhood.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (needsFamilyName) {
+                Text("Your family needs a name first. Give it a name here — we save it to your box, then start the neighborhood.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                OutlinedTextField(familyName, { familyName = it }, label = { Text("Your family name") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+            }
+            OutlinedTextField(name, { name = it }, label = { Text("Neighborhood name") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+            FoundingMessages(s)
+            Button(
+                onClick = { vm.foundNeighborhood(name, familyName) },
+                enabled = !s.isFoundingBusy && name.isNotBlank() && (!needsFamilyName || familyName.isNotBlank()),
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text("Found neighborhood") }
+        }
+    }
+}
+
+/** Invites a family into one neighborhood: [vm] is that neighborhood's, at its own door and at the family's. */
+@Composable
+private fun NeighborhoodInvite(vm: AppViewModel, s: UiState) {
+    var target by remember { mutableStateOf("") }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        val name = s.cachedClanConfig?.neighborhoodName ?: s.families.getOrNull(s.activeFamily)?.displayHouseholdName
+        Text(if (name != null) "Invite a family to $name" else "Invite a family", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+        Text(
+            "Enter their box address. That is the only thing we ask for: the invite goes to their Front Door, and their family answers from their own box.",
+            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        OutlinedTextField(
+            target, { target = it }, label = { Text("Their box URL") }, modifier = Modifier.fillMaxWidth(), singleLine = true,
+            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Uri),
+        )
+        s.foundingInvite?.let { invite ->
+            Text("Share these three words:", fontWeight = FontWeight.SemiBold)
+            Text(invite.words.joinToString(" "), fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
+            Text("And this link:", fontWeight = FontWeight.SemiBold)
+            androidx.compose.foundation.text.selection.SelectionContainer {
+                Text(invite.link, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            OutlinedButton(onClick = {
+                val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                    type = "text/plain"; putExtra(android.content.Intent.EXTRA_TEXT, invite.link)
+                }
+                context.startActivity(android.content.Intent.createChooser(send, "Share invite link"))
+            }) { Text("Share link") }
+        }
+        FoundingMessages(s)
+        Button(onClick = { vm.inviteFamilyToNeighborhood(target) }, enabled = !s.isFoundingBusy && target.isNotBlank(), modifier = Modifier.fillMaxWidth()) {
+            Text("Send invite by box address")
+        }
+    }
+}
+
+@Composable
+private fun FrontDoorInboxCard(vm: AppViewModel, s: UiState, showsMessages: Boolean) {
+    var link by remember { mutableStateOf("") }
+    var words by remember { mutableStateOf("") }
+    LaunchedEffect(Unit) { vm.loadFrontDoorInbox() }
+    val incoming = s.frontDoorInbox?.incoming.orEmpty()
+    val outgoing = s.frontDoorInbox?.outgoing.orEmpty()
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Founder inbox", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            Text("Pending neighborhood joins for your family.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            s.frontDoorInboxError?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+            if (showsMessages) FoundingMessages(s)
+            if (incoming.isEmpty() && outgoing.isEmpty()) Text("No invitations yet.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            incoming.forEach { invite ->
+                FrontDoorInviteRow(invite)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = { vm.acceptFrontDoorInvite(invite) }, enabled = !s.isFoundingBusy) { Text("Accept") }
+                    OutlinedButton(onClick = { vm.declineFrontDoorInvite(invite) }, enabled = !s.isFoundingBusy) { Text("Decline") }
+                }
+            }
+            if (outgoing.isNotEmpty()) Text("Sent", fontWeight = FontWeight.SemiBold)
+            outgoing.forEach { FrontDoorInviteRow(it) }
+            OutlinedTextField(link, { link = it }, label = { Text("Received founding invite link") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+            OutlinedTextField(words, { words = it }, label = { Text("Three words from the invite") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+            OutlinedButton(onClick = { vm.redeemFoundingInvite(link, words) { link = ""; words = "" } }, enabled = !s.isFoundingBusy, modifier = Modifier.fillMaxWidth()) {
+                Text("Add invite to inbox")
+            }
+        }
+    }
+}
+
+@Composable
+private fun FrontDoorInviteRow(invite: win.tinyweb.wire.FrontDoorInvite) {
+    val caption = MaterialTheme.typography.bodySmall
+    val quiet = MaterialTheme.colorScheme.onSurfaceVariant
+    Column {
+        Text(invite.neighborhoodName, fontWeight = FontWeight.SemiBold)
+        invite.memberFamilies.firstOrNull()?.let { Text("Founding family: ${it.householdName}", style = caption, color = quiet) }
+        if (invite.memberFamilies.size > 1) Text("Member families: ${invite.memberFamilies.joinToString(", ") { it.householdName }}", style = caption, color = quiet)
+        invite.status?.let { Text("Status: $it", style = caption) }
+    }
+}
+
+@Composable
+private fun NeighborhoodMembersCard(vm: AppViewModel, s: UiState) {
+    var askForget by remember { mutableStateOf(false) }
+    val founded = vm.isNeighborhoodFounder()
+    val me = s.identity?.memberHex()
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Member families", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            s.neighborhoodMembersError?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+            s.neighborhoodMembersNotice?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            if (s.neighborhoodMembers.isEmpty()) Text("No families on the member list yet.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            s.neighborhoodMembers.forEach { row ->
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(row.householdName, fontWeight = FontWeight.SemiBold)
+                        Text(row.status, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    if (founded && row.isCurrent && !row.householdFounderPubkey.equals(me, ignoreCase = true)) {
+                        TextButton(onClick = { vm.removeNeighborhoodFamily(row) }, enabled = !s.isFoundingBusy) { Text("Remove", color = MaterialTheme.colorScheme.error) }
+                    }
+                }
+            }
+            if (vm.canWithdrawFromNeighborhood()) {
+                OutlinedButton(onClick = { vm.withdrawFromNeighborhood() }, enabled = !s.isFoundingBusy, modifier = Modifier.fillMaxWidth()) { Text("Withdraw our family") }
+            }
+            // Always offered, whatever the box says: it needs no answer from it.
+            val forget = if (founded) "Dissolve neighborhood" else "Delete this neighborhood from this phone"
+            if (s.neighborhoodUrl != null) OutlinedButton(onClick = { askForget = true }, modifier = Modifier.fillMaxWidth()) {
+                Text(forget, color = MaterialTheme.colorScheme.error)
+            }
+            if (askForget) androidx.compose.material3.AlertDialog(
+                onDismissRequest = { askForget = false },
+                title = { Text(forget) },
+                text = { Text("This removes the neighborhood from this phone only. Other families keep their neighborhood, and you can join again if you are invited.") },
+                confirmButton = { TextButton(onClick = { askForget = false; vm.forgetNeighborhoodLocally() }) { Text(forget, color = MaterialTheme.colorScheme.error) } },
+                dismissButton = { TextButton(onClick = { askForget = false }) { Text("Cancel") } },
+            )
+            if (founded) { HorizontalDivider(); NeighborhoodInvite(vm, s) }
+        }
     }
 }
 
@@ -2810,6 +3031,10 @@ private fun PeoplePermissionsSection(vm: AppViewModel, s: UiState) {
             Text("People & permissions", fontWeight = FontWeight.SemiBold)
             s.familyVisibilityError?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
             s.familyPermissionsError?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+            if (vm.isFamilyFounder()) s.rosterPushError?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                OutlinedButton(onClick = { vm.pushFamilyRoster() }, enabled = !s.isRosterPushing) { Text("Retry") }
+            }
             if (vm.isFamilyAdminViewer()) {
                 if (s.familyRoles.isEmpty()) {
                     Text("No one is in this household yet.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -3385,7 +3610,7 @@ private fun ChatScreen(vm: AppViewModel, s: UiState) {
                     Text("${headerGroup.membersHex.size} members")
                 }
             }
-            if (s.chatPartner != null) {
+            if (s.chatPartner != null && vm.canCall) {
                 IconButton(onClick = { requestChatCall(false) }) {
                     Icon(Icons.Filled.Call, contentDescription = "Voice call")
                 }
@@ -3394,7 +3619,7 @@ private fun ChatScreen(vm: AppViewModel, s: UiState) {
                 }
             }
         }
-        s.chatGroup?.let { g ->
+        s.chatGroup?.takeIf { vm.canCall }?.let { g ->
             Column(Modifier.align(Alignment.TopCenter).padding(top = 76.dp).fillMaxWidth().glass(RoundedCornerShape(24.dp)).padding(12.dp)) {
                 GroupCallSection(vm, s, g)
             }
