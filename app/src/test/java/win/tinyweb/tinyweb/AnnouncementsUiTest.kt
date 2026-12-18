@@ -146,12 +146,6 @@ class AnnouncementsUiTest {
     assertTrue(load.contains("Announcements.merge"))
     assertTrue(load.contains("Could not load announcements."))
     assertTrue(vmFunction(vm, "loadHouseInternal").contains("loadAnnouncementsInternal"))
-    // Family switch clears the intercom state with the chores state.
-    // Switch clearing is owned by FamilyStateManifest (was SettingsScoping).
-    val scoping = source("FamilyStateManifest.kt")
-    assertTrue(scoping.contains("announcements = emptyList()"))
-    assertTrue(scoping.contains("announcementsError = null"))
-    assertTrue(scoping.contains("intercomNotice = null"))
   }
 
   @Test

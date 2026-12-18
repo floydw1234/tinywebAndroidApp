@@ -401,12 +401,20 @@ object FamilyLineCodec {
     }
 }
 
+/** What [PhoneModel] needs of the saved families; [FamilyStore] is the real one. */
+interface FamilyStorage {
+    fun loadAll(): List<Family>
+    fun activeIndex(): Int
+    fun enqueueSave(families: List<Family>, active: Int)
+    fun clear()
+}
+
 /**
  * Multi-family store: all families encrypted under one Keystore AES-GCM
  * key (same scheme as K1 IdentityStore). Per-family state (keys, node URL,
  * last-entered, own group texts) never leaks across families.
  */
-class FamilyStore(context: Context) {
+class FamilyStore(context: Context) : FamilyStorage {
     private val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
     private val legacy = IdentityStore(context)
 
@@ -417,7 +425,7 @@ class FamilyStore(context: Context) {
      * family line — throws [FamilyStoreOpenException]; no line is dropped
      * and no empty/partial substitute is returned.
      */
-    fun loadAll(): List<Family> {
+    override fun loadAll(): List<Family> {
         // Read-your-writes barrier: every previously enqueued save is visible
         // here, and a failed queued write surfaces instead of being lost.
         WRITER.flush()
@@ -433,7 +441,7 @@ class FamilyStore(context: Context) {
         return plain.split("\n").filter { it.isNotBlank() }.map { FamilyLineCodec.decode(it) }
     }
 
-    fun activeIndex(): Int = prefs.getInt(KEY_ACTIVE, 0)
+    override fun activeIndex(): Int = prefs.getInt(KEY_ACTIVE, 0)
 
     /**
      * The only save path. The record is encoded (and thereby validated) on
@@ -441,13 +449,13 @@ class FamilyStore(context: Context) {
      * save did; the encrypted blob is then written FIFO on the single
      * writer thread shared by every [FamilyStore] instance.
      */
-    fun enqueueSave(families: List<Family>, active: Int) {
+    override fun enqueueSave(families: List<Family>, active: Int) {
         val plain = families.joinToString("\n") { FamilyLineCodec.encode(it) }
         WRITER.enqueue { writePlainNow(plain, active) }
     }
 
     /** Queued behind every pending save, so a save can never resurrect a cleared store. */
-    fun clear() {
+    override fun clear() {
         WRITER.enqueue {
             prefs.edit().clear().apply()
             legacy.clear()

@@ -1,9 +1,8 @@
 package win.tinyweb.tinyweb
 
 import android.app.Application
-import androidx.lifecycle.AndroidViewModel
-import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
@@ -734,15 +733,26 @@ fun familyRoleDetailLines(entry: NodeFamilyRole, nameFor: (String) -> String): L
     if (entry.remoteClearedAt != null) add("Remote mark cleared")
 }
 
-class AppViewModel(app: Application) : AndroidViewModel(app) {
-    private val store = FamilyStore(app)
-    private val _state = MutableStateFlow(UiState())
+/**
+ * One family, for as long as it is on this phone: its identity, keys,
+ * box, house, calls and everything it has loaded. [PhoneModel] makes one
+ * per family and puts one on screen; nothing here is ever refilled with
+ * another family, so a late answer can only land in the family that
+ * asked. With no [familyId] it is the start gate, which founds or joins
+ * the first family.
+ */
+class AppViewModel(private val phone: PhoneModel, val familyId: String?) {
+    private val app: Application = phone.app
+    /** Everything this family is doing; cancelled when it leaves the phone. */
+    private val scope = phone.newModelScope()
+    private val _state = MutableStateFlow(openingState(phone.families, familyId))
     val state: StateFlow<UiState> = _state
-    private var groupSessions: GroupSessions? = null
+    /** This family's group keys; in memory only, learned again from its box. */
+    private val groupSessions: GroupSessions by lazy { GroupSessions(checkNotNull(identity()) { "no family here" }) }
     private var configRefusalShown = false
     private var pollJob: kotlinx.coroutines.Job? = null
-    private val bleAdvertiser by lazy { PresenceAdvertiser(getApplication()) }
-    private val bleScanner by lazy { PresenceScanner(getApplication()) }
+    private val bleAdvertiser by lazy { PresenceAdvertiser(app) }
+    private val bleScanner by lazy { PresenceScanner(app) }
 
     /**
      * The pending enrollment that owns this join's presence answer (its
@@ -755,72 +765,81 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private var sightings: List<BleSighting> = emptyList()
     private val knownPending = LinkedHashMap<String, win.tinyweb.wire.PendingInfo>() // pending key (pairing code or code_hash) -> info
 
-    init {
-        try {
-            restoreFromStore()
-        } catch (e: FamilyStoreOpenException) {
-            enterStoreFatal(e)
+    /** Retry on the blocking error screen. */
+    fun retryStoreOpen() = phone.retryStoreOpen()
+
+    /** The store is the phone's: every family stops, whichever one found it unreadable. */
+    private fun enterStoreFatal(e: FamilyStoreOpenException) = phone.storeBecameFatal(e)
+
+    /** Blocks this screen; [PhoneModel.storeBecameFatal] has stopped every family. */
+    internal fun blockOnUnreadableStore() = _state.update {
+        it.copy(
+            storeFatalMessage = FamilyStoreOpenException.BLOCKING_MESSAGE,
+            families = emptyList(), activeFamily = -1, error = null, houseLoadBanner = null,
+        )
+    }
+
+    /** The phone's family list as this screen shows it; [PhoneModel] is its only writer. */
+    internal fun familiesChanged() = _state.update { it.showingFamilies(phone.families, familyId) }
+
+    internal fun showNotice(message: String) = _state.update { it.copy(notice = message) }
+
+    internal fun showError(message: String) = _state.update { it.copy(error = message) }
+
+    private val isOnScreen: Boolean get() = phone.current.value === this
+
+    /** This family comes on screen, with whatever it had loaded. */
+    internal fun enterScreen() {
+        if (_state.value.storeFatalMessage != null || nodeUrlFor() == null) return
+        if (identity()?.enrolled == true) {
+            startCallPolling()
+            loadHouse()
+        } else {
+            // A pending family is its pending enrollment: hand its code and
+            // device key to this family's presence owner, so a challenge
+            // after a relaunch or a switch signs for the enrollment the box
+            // still holds (main 32addbf; was restoreFromStore before the
+            // per-family models).
+            val pending = family() ?: return
+            val code = pending.pairingCode ?: return
+            pendingPresence.begin(pending.identity, code)
+            startPolling()
         }
     }
 
     /**
-     * Re-open the on-disk store after a fatal open failure (Retry on the
-     * blocking error screen). Success clears the fatal gate and restores
-     * the session exactly like init; failure stays blocked.
+     * This family goes off screen: everything that runs stops and its
+     * live call or lobby ends. What it has loaded stays; the next visit
+     * starts at the front of the house.
      */
-    fun retryStoreOpen() {
-        try {
-            restoreFromStore()
-        } catch (e: FamilyStoreOpenException) {
-            enterStoreFatal(e)
-        }
+    internal fun leaveScreen() {
+        stopEngines()
+        _state.update { it.offScreen(family()) }
     }
 
-    /** Blocks the app on a store-open failure: no screen, poller, or wire proceeds on an assumed store. */
-    private fun enterStoreFatal(e: FamilyStoreOpenException) {
-        android.util.Log.e("TinyWeb", "family store could not be opened; blocking: ${e.cause?.message ?: e.message}", e)
-        // The one gate stops every foreground producer through its own
-        // owner: all poll jobs, the TV auto-off timer, BLE presence both
-        // ways, and both location producers. Each loop also routes the
-        // fatal here when it meets it first, so nothing keeps ticking
-        // inert behind the blocking screen.
-        stopPolling()
-        stopCallPolling()
-        stopTvPolling()
-        stopGamePolling()
+    /** This family is leaving the phone: nothing may be loaded for it again. */
+    internal fun retire() {
+        retiredRecord = family()
+        stopEngines()
+        scope.cancel()
+    }
+
+    private fun stopEngines() {
+        stopJoinerPresence(); stopPolling(); stopTvPolling(); cancelTvAutoOff(); stopCallPolling(); stopGamePolling()
         invitePollJob?.cancel(); invitePollJob = null
-        cancelTvAutoOff()
-        stopJoinerPresence()
-        stopParentPresence()
-        unregisterWhileListener()
-        try { getApplication<Application>().stopService(android.content.Intent(getApplication(), LocationService::class.java)) } catch (err: Exception) { }
-        _state.update {
-            it.copy(
-                storeFatalMessage = FamilyStoreOpenException.BLOCKING_MESSAGE,
-                families = emptyList(), activeFamily = 0, error = null, houseLoadBanner = null,
-            )
+        stopParentPresence(); stopVoiceNotePlayback()
+        teardownGroupCallLocal(); groupRosters.clear(); groupCallNotesSeen.clear(); groupPairIds.clear()
+        callMachine?.endCall(); callMachine = null; callSince = 0L; closeCallEngine()
+        if (lobbySession.isJoined) {
+            // Said on the phone's own time: this family may be on its way out.
+            phone.scope.launch { try { lobbySession.leave() } catch (e: Exception) { android.util.Log.w(CALL_LOG_TAG, "lobby: leave failed: ${e.message}") } }
         }
+        FamilyStateManifest.deleteActiveTempFiles(app)
     }
 
-    private fun restoreFromStore() {
-        val fams = store.loadAll(); val active = store.activeIndex().coerceIn(0, maxOf(0, fams.size - 1))
-        val enrolled = fams.getOrNull(active)?.identity?.enrolled == true
-        val missed = fams.getOrNull(active)?.missedCalls?.toMap() ?: emptyMap()
-        val activeFam = fams.getOrNull(active)
-        val restoredNodeUrl = NodeUrlGate.resolvedBaseUrl(
-            activeFam?.identity?.nodeBaseUrl.orEmpty(),
-            "",
-        ).orEmpty()
-        val missingNodeUrl = enrolled && restoredNodeUrl.isEmpty()
-        // A restored pending family is the pending enrollment: hand its
-        // code and device key to the presence owner so a challenge after
-        // a relaunch signs for the enrollment the box still holds.
-        if (activeFam?.pairingCode != null) pendingPresence.begin(activeFam.identity, activeFam.pairingCode)
-        _state.update { it.copy(storeFatalMessage = null, families = fams, activeFamily = active, screen = if (enrolled) Screen.HOUSE else if (fams.isEmpty()) Screen.FIRST_RUN else Screen.PENDING, nodeUrl = restoredNodeUrl, pairingCode = activeFam?.pairingCode, enrollmentStatus = if (enrolled) null else "pending", parentInviteId = activeFam?.parentInviteId, parentInviteCreatedAt = activeFam?.parentInviteCreatedAt ?: 0L, missedCalls = missed, householdName = activeFam?.displayHouseholdName, error = if (missingNodeUrl) NodeUrlGate.MISSING_MESSAGE else it.error, houseLoadBanner = if (missingNodeUrl) NodeUrlGate.MISSING_MESSAGE else it.houseLoadBanner) }
-        if (enrolled && !missingNodeUrl) { syncLocationRuntime(); loadHouse(); startCallPolling(); PushRegistrar.registerCurrentToken(getApplication()) } else if (fams.getOrNull(active)?.pairingCode != null && !missingNodeUrl) startPolling()
-    }
-
-    private fun family(): Family? = _state.value.families.getOrNull(_state.value.activeFamily)
+    /** The record as it was when this family left, so its last goodbyes are still signed as itself. */
+    private var retiredRecord: Family? = null
+    private fun family(): Family? = familyId?.let { phone.family(it) } ?: retiredRecord
     private fun identity(): Identity? = family()?.identity
     private fun nodeUrlFor(fam: Family? = family()): String? {
         val persisted = (fam ?: family())?.identity?.nodeBaseUrl.orEmpty()
@@ -837,7 +856,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private fun client(fam: Family? = family()): NodeClient {
         // While the on-disk store is unreadable no wire call may proceed
         // on an in-memory identity (shim-familystore-fatal-visible).
-        if (_state.value.storeFatalMessage != null) throw FamilyStoreOpenException()
+        if (phone.storeIsFatal) throw FamilyStoreOpenException()
         val url = nodeUrlFor(fam) ?: throw NodeUrlMissingException()
         val c = NodeClient(url, BuildConfig.TW_DEV_KEY, fam?.tlsCertSha256)
         // Verified rotation write-back (shim-pin-lifecycle): this is the one
@@ -846,68 +865,22 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         // Learning a first pin stays at setup; traffic only rotates.
         val famId = fam?.id
         if (famId != null && fam.tlsCertSha256 != null) {
-            c.onVerifiedPinRotation = { newPin -> persistVerifiedPin(famId, newPin) }
+            c.onVerifiedPinRotation = { newPin -> phone.persistVerifiedPin(famId, newPin) }
         }
         return c
     }
 
-    /** A system-verified pin rotation for [familyId]: update that one record through [persist]. */
-    private fun persistVerifiedPin(familyId: String, newPin: String) {
-        val s = _state.value
-        val idx = s.families.indexOfFirst { it.id == familyId }
-        if (idx < 0) return
-        if (s.families[idx].tlsCertSha256 == newPin) return
-        val fams = s.families.toMutableList()
-        fams[idx] = fams[idx].copy(tlsCertSha256 = newPin)
-        _state.update { it.copy(families = fams) }
-        persist()
-    }
+    private fun persist() = phone.persist()
 
-    private fun persist() {
-        // Never write over a store that could not be opened: saving the
-        // in-memory families would silently replace the unreadable record.
-        if (_state.value.storeFatalMessage != null) return
-        val s = _state.value
-        // The location service/publisher may have advanced a family's stamp
-        // on disk; never clobber a newer stamp with the in-memory copy.
-        val stored = try { store.loadAll() } catch (e: FamilyStoreOpenException) { enterStoreFatal(e); return } catch (e: FamilyCodecException) {
-            // A queued-write failure at the barrier: abort the save, never overwrite.
-            android.util.Log.w("FamilyStore", "save aborted; saved families could not be read: ${e.message}")
-            return
-        }
-        val merged = s.families.map { f ->
-            val st = stored.firstOrNull { it.id == f.id } ?: return@map f
-            if (st.locationStamp > f.locationStamp) f.copy(locationStamp = st.locationStamp, locLastLat = st.locLastLat, locLastLon = st.locLastLon, locLastPublishedAt = st.locLastPublishedAt) else f
-        }
-        if (merged != s.families) _state.update { it.copy(families = merged) }
-        familyEncodeRefusal(merged)?.let { refusal ->
-            surfaceSaveRefusal(refusal)
-            return
-        }
-        try {
-            store.enqueueSave(merged, s.activeFamily)
-        } catch (e: FamilyCodecException) {
-            surfaceSaveRefusal(e)
-        }
-    }
-
-    /** A family record could not be saved: log the field detail, show plain words, never crash the caller. */
-    private fun surfaceSaveRefusal(refusal: FamilyCodecException) {
-        android.util.Log.w("FamilyStore", "save refused; a family record field cannot be stored: ${refusal.message}")
-        _state.update { it.copy(error = STORE_UNSAVEABLE_MESSAGE) }
-    }
-
-    private fun updateActiveFamily(transform: (Family) -> Family) {
-        val s = _state.value; val idx = s.activeFamily
-        val fams = s.families.toMutableList(); if (idx !in fams.indices) return
-        fams[idx] = transform(fams[idx]); _state.update { it.copy(families = fams) }; persist()
+    private fun updateFamily(transform: (Family) -> Family) {
+        familyId?.let { phone.updateFamily(it, transform) }
     }
 
     private fun markMissedCall(peerMemberHex: String, isVideo: Boolean) {
         val note = MissedCallNote(peerMemberHex, System.currentTimeMillis() / 1000, isVideo)
         val key = peerMemberHex.lowercase()
         _state.update { it.copy(missedCalls = it.missedCalls + (key to note)) }
-        updateActiveFamily { fam -> fam.missedCalls[key] = note; fam }
+        updateFamily { fam -> fam.missedCalls[key] = note; fam }
     }
     fun setNodeUrl(url: String) = _state.update { it.copy(nodeUrl = url.trim()) }
 
@@ -915,13 +888,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun runWithError(block: suspend () -> Unit, onError: ((Exception) -> Unit)?) {
         _state.update { it.copy(busy = true, error = null) }
-        viewModelScope.launch {
+        scope.launch {
             try { withContext(Dispatchers.IO) { block() } }
             catch (e: FamilyStoreOpenException) {
                 // Store-open failures block the app; they are never a
                 // per-action error over an assumed empty store.
                 enterStoreFatal(e)
             }
+            catch (e: kotlinx.coroutines.CancellationException) { throw e }
             catch (e: Exception) {
                 android.util.Log.e("TinyWeb", "action failed: ${HumanError.detail(e)}", e)
                 if (onError != null) onError(e) else _state.update { it.copy(error = HumanError.forThrowable(e)) }
@@ -964,9 +938,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         pin = c.tlsPinFromResponse(null) ?: pin
         val fam = Family(id.copy(enrolled = true, nodeBaseUrl = nodeUrl), Hex.encode(recoverySec), tlsCertSha256 = pin, kind = FamilyKind.fromNodeBase(nodeUrl))
         fam.lastEntered["__init__"] = System.currentTimeMillis() / 1000
-        val fams = _state.value.families + fam
-        _state.update { it.copy(families = fams, activeFamily = fams.lastIndex, screen = Screen.HOUSE, notice = "Founder setup complete. You are the first member.", pairingCode = null) }
-        groupSessions = GroupSessions(fam.identity); persist(); PushRegistrar.registerCurrentToken(getApplication()); loadHouseInternal()
+        phone.addFamily(fam, notice = "Founder setup complete. You are the first member.")
     }
 
     fun beginJoin(name: String, inviteCode: String?, inviteId: String?) = run {
@@ -995,11 +967,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             kind = FamilyKind.fromNodeBase(nodeUrl),
         )
         fam.lastEntered["__init__"] = System.currentTimeMillis() / 1000
-        val fams = _state.value.families + fam
-        _state.update { it.copy(families = fams, activeFamily = fams.lastIndex, screen = Screen.PENDING, pairingCode = result.code, enrollmentStatus = "pending", notice = "Keep this screen open. A parent nearby will let you in.", scannedJoinInvite = null, scannedInviteId = null, entryRoute = null) }
-        groupSessions = null; persist()
         android.util.Log.i(BLE_LOG_TAG, "join flow: enroll begin finished, showing pending waiting screen and starting pending poll (every 2 seconds)")
-        startPolling()
+        phone.addFamily(fam, notice = "Keep this screen open. A parent nearby will let you in.")
     }
 
     fun pollEnrollment() = run { pollEnrollmentInternal() }
@@ -1014,12 +983,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (status.status == "approved") {
             android.util.Log.i(BLE_LOG_TAG, "join flow: pending poll says APPROVED, stopping poll and joiner advertising and opening the house")
             stopPolling(); stopJoinerPresence()
-            val fam = family()
-            val fams = _state.value.families.toMutableList()
-            fams[_state.value.activeFamily] = fam?.copy(identity = id.copy(enrolled = true))
-                ?: Family(id.copy(enrolled = true), null, tlsCertSha256 = fam?.tlsCertSha256)
-            _state.update { it.copy(families = fams, screen = Screen.HOUSE, notice = "Approved — welcome to the family.", pairingCode = null) }
-            groupSessions = GroupSessions(fams[_state.value.activeFamily].identity); persist(); PushRegistrar.registerCurrentToken(getApplication()); loadHouseInternal()
+            updateFamily { it.copy(identity = id.copy(enrolled = true)) }
+            _state.update { it.copy(screen = Screen.HOUSE, notice = "Approved — welcome to the family.", pairingCode = null) }
+            PushRegistrar.registerCurrentToken(app); loadHouseInternal()
         } else if (status.status == "expired" || status.status == "unknown") {
             android.util.Log.i(BLE_LOG_TAG, "join flow: pending poll says ${status.status}, stopping poll and joiner advertising")
             stopPolling(); stopJoinerPresence()
@@ -1033,7 +999,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (_state.value.storeFatalMessage != null) return
         android.util.Log.i(BLE_LOG_TAG, "join flow: pending poll started (ticks every 2 seconds)")
         pollJob?.cancel()
-        pollJob = viewModelScope.launch {
+        pollJob = scope.launch {
             while (true) {
                 kotlinx.coroutines.delay(2000)
                 try { withContext(Dispatchers.IO) { pollEnrollmentInternal() } } catch (e: FamilyStoreOpenException) { enterStoreFatal(e); break } catch (e: Exception) { android.util.Log.e(BLE_LOG_TAG, "join flow: pending poll tick failed, will retry on the next tick: ${e.message}", e) /* next tick retries; Check now surfaces errors */ }
@@ -1056,11 +1022,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         android.util.Log.i(BLE_LOG_TAG, "join flow: abandon join requested, stopping pending poll and joiner advertising")
         stopPolling(); stopJoinerPresence()
         if (_state.value.identity?.enrolled == true) return
-        val next = _state.value.afterAbandonJoin()
-        groupSessions = null
-        _state.update { next }
-        persist()
-        if (next.screen == Screen.HOUSE) loadHouse()
+        phone.abandonPendingFamily(this)
     }
 
     // ---- K3: scanned entry (setup / join), no typed codes ----
@@ -1159,7 +1121,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val fam = family()
         val resolved = resolveParentInvite(fam?.parentInviteId, fam?.parentInviteCreatedAt ?: 0L, now) { EntryCode.newInviteId() }
         if (fam != null && (resolved.minted || fam.parentInviteId != resolved.id || fam.parentInviteCreatedAt != resolved.createdAtMillis)) {
-            updateActiveFamily { it.copy(parentInviteId = resolved.id, parentInviteCreatedAt = resolved.createdAtMillis) }
+            updateFamily { it.copy(parentInviteId = resolved.id, parentInviteCreatedAt = resolved.createdAtMillis) }
         }
         if (resolved.minted) {
             // Re-key the watched-pending set to the new invite: enrollments
@@ -1195,7 +1157,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (_state.value.storeFatalMessage != null) return
         android.util.Log.i(BLE_LOG_TAG, "join flow: parent pending poll started (ticks every 2 seconds) inviteIdPrefix=${_state.value.parentInviteId?.take(8)}")
         invitePollJob?.cancel()
-        invitePollJob = viewModelScope.launch {
+        invitePollJob = scope.launch {
             while (true) {
                 try { refreshParentInvitePending() } catch (e: FamilyStoreOpenException) { enterStoreFatal(e); break } catch (e: Exception) { android.util.Log.e(BLE_LOG_TAG, "join flow: parent pending poll tick failed, will retry on the next tick: ${e.message}", e) /* next tick retries */ }
                 kotlinx.coroutines.delay(2000)
@@ -1322,7 +1284,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 nearbyJoiners = it.nearbyJoiners.clearingApprovalError(address),
             )
         }
-        viewModelScope.launch {
+        scope.launch {
             try {
                 android.util.Log.i(BLE_LOG_TAG, "join flow: approve attempt 1 starting address=$address name=${nearby.displayName}")
                 withContext(Dispatchers.IO) { presenceApproveAttempt(approver, nearby) }
@@ -1402,44 +1364,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---- K4: location sharing ----
 
-    private var whileLocationManager: android.location.LocationManager? = null
-    private var whileRegistered = false
-    private val whileListener = object : android.location.LocationListener {
-        override fun onLocationChanged(location: android.location.Location) {
-            viewModelScope.launch {
-                val updated = withContext(Dispatchers.IO) {
-                    LocationPublisher(getApplication()).onFix(
-                        location.latitude, location.longitude,
-                        if (location.hasAccuracy()) location.accuracy.toDouble() else 0.0,
-                        setOf(LocationModes.WHILE_USING),
-                    )
-                }
-                if (updated.isNotEmpty()) {
-                    val byId = updated.associateBy { it.id }
-                    _state.update { s -> s.copy(families = s.families.map { byId[it.id] ?: it }) }
-                    loadLocationsInternal()
-                }
-            }
-        }
-        override fun onProviderEnabled(provider: String) {}
-        override fun onProviderDisabled(provider: String) {}
-    }
+    fun hasFineLocation(): Boolean = phone.hasFineLocation()
 
-    fun hasFineLocation(): Boolean = androidx.core.content.ContextCompat.checkSelfPermission(
-        getApplication(), android.Manifest.permission.ACCESS_FINE_LOCATION,
-    ) == android.content.pm.PackageManager.PERMISSION_GRANTED
-
-    fun hasBackgroundLocation(): Boolean =
-        android.os.Build.VERSION.SDK_INT < 29 || androidx.core.content.ContextCompat.checkSelfPermission(
-            getApplication(), android.Manifest.permission.ACCESS_BACKGROUND_LOCATION,
-        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+    fun hasBackgroundLocation(): Boolean = phone.hasBackgroundLocation()
 
     /** Permission was refused: sharing stays off, said in plain words. */
     fun onLocationPermissionDenied() {
         _state.update { it.copy(locationMessage = "Location sharing stays off because this phone did not allow TinyWeb to use your location. To share, open Settings, tap Apps, TinyWeb, Permissions, Location, and allow it, then choose sharing again here.") }
     }
 
-    fun setLocationPrecise(precise: Boolean) = updateActiveFamily { it.copy(locationPrecise = precise) }
+    fun setLocationPrecise(precise: Boolean) = updateFamily { it.copy(locationPrecise = precise) }
 
     fun setLocationMode(mode: String) {
         val fam = family() ?: return
@@ -1447,64 +1381,27 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (mode == LocationModes.OFF) {
             // Publish the tombstone once, best effort, then stop.
             val before = fam
-            viewModelScope.launch {
-                withContext(Dispatchers.IO) { try { LocationPublisher(getApplication()).publishTombstone(before) } catch (e: Exception) { null } }
-                updateActiveFamily { it.copy(locationMode = LocationModes.OFF) }
-                syncLocationRuntime()
+            scope.launch {
+                withContext(Dispatchers.IO) { try { LocationPublisher(app).publishTombstone(before) } catch (e: Exception) { null } }
+                updateFamily { it.copy(locationMode = LocationModes.OFF) }
+                phone.applyLocationSharing()
                 _state.update { it.copy(locationMessage = "Location sharing is off. Your family can no longer see where you are.") }
                 loadLocationsInternal()
             }
             return
         }
-        updateActiveFamily { it.copy(locationMode = mode) }
-        syncLocationRuntime()
+        updateFamily { it.copy(locationMode = mode) }
+        phone.applyLocationSharing()
         _state.update {
             it.copy(locationMessage = if (mode == LocationModes.WHILE_USING) "Sharing while you use TinyWeb. Your family can see roughly where you are when the app is open."
                 else "Sharing is on, even when TinyWeb is in the background. A note stays in your notifications while it is on, and you can turn it off here any time.")
         }
-        if (mode == LocationModes.WHILE_USING) requestImmediateFix()
-    }
-
-    /** Apply the active family's mode: while-using listener here, Always via the foreground service. */
-    fun syncLocationRuntime() {
-        val fam = family()
-        if (fam?.locationMode == LocationModes.WHILE_USING && fam.identity.enrolled && hasFineLocation()) registerWhileListener() else unregisterWhileListener()
-        try { LocationService.sync(getApplication()) } catch (e: Exception) { }
-    }
-
-    @Suppress("MissingPermission") // Guarded by hasFineLocation() at the call site.
-    private fun registerWhileListener() {
-        if (whileRegistered) return
-        val lm = getApplication<Application>().getSystemService(android.location.LocationManager::class.java)
-        whileLocationManager = lm
-        for (provider in listOf(android.location.LocationManager.GPS_PROVIDER, android.location.LocationManager.NETWORK_PROVIDER)) {
-            try {
-                if (lm.isProviderEnabled(provider)) {
-                    lm.requestLocationUpdates(provider, LocationService.MIN_TIME_MS, LocationService.MIN_DISTANCE_M, whileListener, android.os.Looper.getMainLooper())
-                    whileRegistered = true
-                }
-            } catch (e: Exception) { }
-        }
-    }
-
-    private fun unregisterWhileListener() {
-        try { whileLocationManager?.removeUpdates(whileListener) } catch (e: Exception) { }
-        whileRegistered = false
-    }
-
-    @Suppress("MissingPermission")
-    private fun requestImmediateFix() {
-        try {
-            val lm = getApplication<Application>().getSystemService(android.location.LocationManager::class.java)
-            val last = lm.getLastKnownLocation(android.location.LocationManager.NETWORK_PROVIDER)
-                ?: lm.getLastKnownLocation(android.location.LocationManager.GPS_PROVIDER)
-            if (last != null) whileListener.onLocationChanged(last)
-        } catch (e: Exception) { }
+        if (mode == LocationModes.WHILE_USING) phone.requestImmediateFix()
     }
 
     fun loadLocations() = run { loadLocationsInternal() }
 
-    private suspend fun loadLocationsInternal() {
+    internal suspend fun loadLocationsInternal() {
         try { loadLocationsThrowing() } catch (e: Exception) { /* best-effort outside the house load */ }
     }
 
@@ -1517,7 +1414,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         // Reverse-geocode on this phone, lazily, for rows we have not named yet.
         val missing = rows.filter { !_state.value.placeNames.containsKey(it.memberHex.lowercase()) }
         for (row in missing) {
-            val name = withContext(Dispatchers.IO) { PlaceNames.reverse(getApplication(), row.latitude, row.longitude) }
+            val name = withContext(Dispatchers.IO) { PlaceNames.reverse(app, row.latitude, row.longitude) }
             if (name != null) _state.update { it.copy(placeNames = it.placeNames + (row.memberHex.lowercase() to name)) }
         }
     }
@@ -1555,7 +1452,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val id = identity() ?: return
         val familyId = family()?.id ?: return
         fun currentFamily() = family()?.id == familyId
-        viewModelScope.launch {
+        scope.launch {
             _state.update { it.copy(neighborhoodMembersError = null) }
             try {
                 val membersReply = withContext(Dispatchers.IO) { client().neighborhoodMembers(id) }
@@ -1590,7 +1487,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
         val id = identity() ?: return
         val hostFounder = _state.value.householdFounderHex ?: id.memberHex()
-        viewModelScope.launch {
+        scope.launch {
             try {
                 val visits = withContext(Dispatchers.IO) {
                     client().neighborhoodVisitsByHost(id, hostFounder)
@@ -1625,7 +1522,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val visitorFounder = _state.value.householdFounderHex ?: id.memberHex()
         if (hostHouseholdFounderHex.equals(visitorFounder, ignoreCase = true)) return
         _state.update { it.copy(streetVisitBusy = true, streetVisitError = null) }
-        viewModelScope.launch {
+        scope.launch {
             try {
                 val knockedAt = System.currentTimeMillis() / 1000
                 val sig = withContext(Dispatchers.Default) {
@@ -1648,7 +1545,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun admitHostVisit(visit: NeighborhoodGuestVisit) {
         val id = identity() ?: return
         _state.update { it.copy(streetVisitBusy = true, streetVisitNotice = null) }
-        viewModelScope.launch {
+        scope.launch {
             try {
                 val admittedAt = System.currentTimeMillis() / 1000
                 val sig = withContext(Dispatchers.Default) { Neighborhood.signAdmit(id, visit, admittedAt, null) }
@@ -1670,7 +1567,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun denyHostVisit(visit: NeighborhoodGuestVisit) {
         val id = identity() ?: return
         _state.update { it.copy(streetVisitBusy = true, streetVisitNotice = null) }
-        viewModelScope.launch {
+        scope.launch {
             try {
                 withContext(Dispatchers.IO) { client().neighborhoodVisitDeny(id, visit.visitId) }
                 _state.update { it.copy(streetVisitBusy = false, streetVisitNotice = "Knock declined.") }
@@ -1739,11 +1636,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             _state.update { it.copy(houseLoadBanner = NodeUrlGate.MISSING_MESSAGE, error = NodeUrlGate.MISSING_MESSAGE) }
             return
         }
-        val familyIndex = _state.value.activeFamily
-        // Family-switch guard (as in loadChoresInternal): a step finishing
-        // after a switch must not write the old family's stale state.
-        fun current() = _state.value.activeFamily == familyIndex
-        if (groupSessions == null) groupSessions = GroupSessions(id)
         val c = client()
         val fam = family() ?: return
         if (!fam.lastEntered.containsKey("__init__")) fam.lastEntered["__init__"] = System.currentTimeMillis() / 1000
@@ -1757,16 +1649,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             HouseStep("Members", idempotent = true) {
                 val fetched = c.users(id)
                 users = fetched
-                if (current()) _state.update { it.copy(members = fetched) }
+                _state.update { it.copy(members = fetched) }
             },
             HouseStep("Groups", idempotent = true) {
                 val fetched = c.groups(id)
                 groups = fetched
-                if (current()) _state.update { it.copy(groups = fetched) }
+                _state.update { it.copy(groups = fetched) }
             },
             HouseStep("Conversations", idempotent = true) {
                 val fetched = c.conversations(id, id.memberHex())
-                if (current()) _state.update { it.copy(conversations = fetched) }
+                _state.update { it.copy(conversations = fetched) }
             },
             HouseStep("Household config", idempotent = true) {
                 // householdConfig returns null on a non-200 reply (its contract);
@@ -1783,21 +1675,19 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     householdNameRefusal = BOX_HOUSEHOLD_NAME_SEPARATOR_MESSAGE
                     android.util.Log.w("TinyWeb", "household name from the family box cannot be saved on this phone; keeping the last saved name")
                 }
-                if (current()) {
-                    // P5: a neighborhood dataset makes this family a clan record.
-                    val clanKind = ClanSpaces.kindForDatasetKind(full?.datasetKind, family()?.kind ?: FamilyKind.HOME)
-                    if (clanKind == FamilyKind.CLAN && family()?.kind != FamilyKind.CLAN) {
-                        updateActiveFamily { it.copy(kind = FamilyKind.CLAN, householdName = fetchedName ?: it.householdName) }
-                    } else if (fetchedName != null && family()?.displayHouseholdName != fetchedName) {
-                        updateActiveFamily { it.copy(householdName = fetchedName) }
-                    }
-                    _state.update {
-                        it.copy(
-                            enabledApps = cfg, configWarning = cfg == null,
-                            householdName = fetchedName ?: it.householdName,
-                            datasetKind = full?.datasetKind ?: it.datasetKind,
-                        )
-                    }
+                // P5: a neighborhood dataset makes this family a clan record.
+                val clanKind = ClanSpaces.kindForDatasetKind(full?.datasetKind, family()?.kind ?: FamilyKind.HOME)
+                if (clanKind == FamilyKind.CLAN && family()?.kind != FamilyKind.CLAN) {
+                    updateFamily { it.copy(kind = FamilyKind.CLAN, householdName = fetchedName ?: it.householdName) }
+                } else if (fetchedName != null && family()?.displayHouseholdName != fetchedName) {
+                    updateFamily { it.copy(householdName = fetchedName) }
+                }
+                _state.update {
+                    it.copy(
+                        enabledApps = cfg, configWarning = cfg == null,
+                        householdName = fetchedName ?: it.householdName,
+                        datasetKind = full?.datasetKind ?: it.datasetKind,
+                    )
                 }
             },
             HouseStep("Bulletin", idempotent = true) {
@@ -1805,7 +1695,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 val effGroups = groups ?: _state.value.groups
                 val b = bulletinGroup(effGroups, effUsers)
                 bulletin = b
-                if (current()) _state.update { it.copy(groups = effGroups, bulletin = b) }
+                _state.update { it.copy(groups = effGroups, bulletin = b) }
             },
             HouseStep("Badges", idempotent = true) {
                 val effUsers = users ?: _state.value.members
@@ -1828,12 +1718,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     val since = fam.lastEntered[b.groupIdHex.lowercase()] ?: fam.lastEntered["__init__"] ?: 0L
                     computed[b.groupIdHex.lowercase()] = recent.count { it.sessionId.isNotEmpty() && Hex.encode(it.header.groupId).equals(b.groupIdHex, true) && it.header.timestamp > since && !it.header.senderPubkey.contentEquals(id.memberPubkey) }
                 }
-                if (current()) _state.update { it.copy(badges = computed) }
+                _state.update { it.copy(badges = computed) }
             },
             // P5: chores and locations are house-only (box 404s them in a clan); clan roles
             // are still fetched so the announcement gate checks the CLAN roster.
-            HouseStep("Chores", idempotent = true) { loadChoresThrowing(id, familyIndex) },
-            HouseStep("Announcements", idempotent = true) { loadAnnouncementsInternal(id, familyIndex) },
+            HouseStep("Chores", idempotent = true) { loadChoresThrowing(id) },
+            HouseStep("Announcements", idempotent = true) { loadAnnouncementsInternal(id) },
             HouseStep("Locations", idempotent = true) { if (!isClan()) loadLocationsThrowing() },
             HouseStep("Missed-call notes", idempotent = true) { refreshMissedNotesThrowing(id) },
             // Games can post a finish for an open game, so it keeps the non-idempotent tag.
@@ -1841,21 +1731,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         )
         val failures = linkedMapOf<String, Throwable>()
         for (step in steps) {
-            if (!current()) return
             runHouseStep(step, failures)
-            if (step.name == "Badges" && current()) {
+            if (step.name == "Badges") {
                 persist()
                 startCallPolling()
             }
         }
-        if (!current()) return
         // Post-pass: one more single attempt for each idempotent step that
         // still failed, in the same relative order the steps ran.
         for (step in steps) {
-            if (!current()) return
             if (step.idempotent && failures.containsKey(step.name)) runHouseStepOnce(step, failures)
         }
-        if (!current()) return
         _state.update {
             val banner = RefreshRetry.bannerText(failures.entries.map { e -> e.key to e.value })
             it.copy(houseLoadBanner = listOfNotNull(banner, householdNameRefusal).joinToString(" ").takeIf { text -> text.isNotEmpty() })
@@ -1886,7 +1772,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     // ---- Photo wall (types 184 + 165 + 176) ----
 
     private fun photoSeenPrefs() =
-        getApplication<Application>().getSharedPreferences(FamilyStateManifest.PHOTO_SEEN_PREFS, android.content.Context.MODE_PRIVATE)
+        app.getSharedPreferences(FamilyStateManifest.PHOTO_SEEN_PREFS, android.content.Context.MODE_PRIVATE)
 
     private fun photoSeenKey(familyId: String): String = FamilyStateManifest.photoSeenKey(familyId)
 
@@ -1911,7 +1797,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun openPhotoWall() {
         _state.update { it.copy(screen = Screen.PHOTO_WALL) }
-        viewModelScope.launch {
+        scope.launch {
             try { refreshPhotoPostsInternal() } catch (e: Exception) { /* already surfaced in state */ }
             markPhotoWallSeen()
         }
@@ -1925,7 +1811,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun backToPhotoWall() { _state.update { it.copy(screen = Screen.PHOTO_WALL) } }
 
     fun refreshPhotoPosts() {
-        viewModelScope.launch {
+        scope.launch {
             try { refreshPhotoPostsInternal() } catch (e: Exception) { /* surfaced in state */ }
         }
     }
@@ -1934,30 +1820,25 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private suspend fun refreshPhotoPostsInternal() {
         val id = identity() ?: return
         if (!id.enrolled) return
-        val familyIndex = _state.value.activeFamily
         try {
             val fetched = withContext(Dispatchers.IO) { client().photoPosts(id) }
-            if (_state.value.activeFamily != familyIndex) return
             _state.update { it.copy(wallPosts = Photos.sortedPosts(fetched), photoWallError = null) }
             recomputeUnseenPhotoCount()
         } catch (e: Exception) {
-            if (_state.value.activeFamily != familyIndex) return
             android.util.Log.e("TinyWebPhotos", "photo wall fetch failed; keeping last known wall: ${HumanError.detail(e)}", e)
             _state.update { it.copy(photoWallError = HumanError.forThrowable(e)) }
         }
-        loadPhotoWallStripInternal(id, familyIndex)
+        loadPhotoWallStripInternal(id)
     }
 
     /** Wall strip: live photo announcements via GET /content/recent?content_type=165, newest version per blob wins. */
-    private suspend fun loadPhotoWallStripInternal(id: Identity, familyIndex: Int) {
+    private suspend fun loadPhotoWallStripInternal(id: Identity) {
         try {
             val fetched = withContext(Dispatchers.IO) { client().contentRecent(id, id.memberHex(), win.tinyweb.wire.ContentTypes.BLOB_ANNOUNCEMENT, 100) }
-            if (_state.value.activeFamily != familyIndex) return
             val records = fetched.filter { it.contentType == win.tinyweb.wire.ContentTypes.BLOB_ANNOUNCEMENT }
                 .map { Photos.blobAnnouncementInEnvelope(it.envelope) }
             _state.update { it.copy(wallPhotos = Photos.wallPhotos(records)) }
         } catch (e: Exception) {
-            if (_state.value.activeFamily != familyIndex) return
             android.util.Log.e("TinyWebPhotos", "photo wall strip fetch failed: ${HumanError.detail(e)}", e)
             if (_state.value.wallPosts.isEmpty()) _state.update { it.copy(photoWallError = HumanError.forThrowable(e)) }
         }
@@ -1969,7 +1850,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (idHex.isEmpty() || _state.value.photoImages.containsKey(idHex)) return
         val id = identity() ?: return
         if (!id.enrolled) return
-        viewModelScope.launch {
+        scope.launch {
             try {
                 val bytes = withContext(Dispatchers.IO) { client().getBlob(id, idHex) }
                 if (Hex.encode(Crypto.sha256(bytes)) != idHex) throw IllegalStateException("blob $idHex failed its content-hash check")
@@ -1993,7 +1874,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val id = identity() ?: return
         if (!id.enrolled || idHex.isEmpty()) return
         _state.update { it.copy(feedCommentErrors = it.feedCommentErrors - idHex) }
-        viewModelScope.launch {
+        scope.launch {
             try {
                 val fetched = withContext(Dispatchers.IO) { client().photoComments(id, idHex, 0L) }
                 _state.update { it.copy(feedComments = it.feedComments + (idHex to fetched)) }
@@ -2038,7 +1919,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (trimmed.isEmpty() || idHex.isEmpty()) return
         val id = identity() ?: return
         _state.update { it.copy(feedCommentErrors = it.feedCommentErrors - idHex) }
-        viewModelScope.launch {
+        scope.launch {
             try {
                 withContext(Dispatchers.IO) {
                     val env = Photos.buildPhotoCommentEnvelope(id, idHex, trimmed, System.currentTimeMillis() / 1000)
@@ -2067,7 +1948,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
         _state.update { it.copy(wallPhotoPostError = null, isPostingWallPhoto = true) }
         val trimmedCaption = caption.trim()
-        viewModelScope.launch {
+        scope.launch {
             try {
                 val blobIdHex = withContext(Dispatchers.IO) {
                     val jpeg = PhotoWallImagePrep.prepareJPEG(imageData)
@@ -2104,7 +1985,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun loadWatch() {
         if (isClan()) return
         val id = identity() ?: return; if (!id.enrolled) return
-        viewModelScope.launch {
+        scope.launch {
             try {
                 val c = client()
                 val items = withContext(Dispatchers.IO) { c.watchItems(id) }
@@ -2154,7 +2035,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             if (prev != null && stamp <= prev.updatedAt) s
             else s.copy(watchProgress = s.watchProgress + (key to win.tinyweb.wire.WatchProgressRow(key, id.memberHex(), position, watched, stamp)))
         }
-        viewModelScope.launch {
+        scope.launch {
             try {
                 withContext(Dispatchers.IO) {
                     client().submitWatchProgress(id, win.tinyweb.wire.Watch.buildWatchProgressEnvelope(id, Hex.decode(item.itemIdHex), position, watched, stamp))
@@ -2182,7 +2063,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun deleteWatchItem(item: win.tinyweb.wire.WatchItem) {
         val id = identity() ?: return
         val stamp = maxOf(nextWatchStamp(), item.updatedAt + 1)
-        viewModelScope.launch {
+        scope.launch {
             try {
                 withContext(Dispatchers.IO) {
                     client().deleteWatchItem(id, item.itemIdHex, win.tinyweb.wire.Watch.buildWatchItemTombstone(id, item, stamp))
@@ -2224,9 +2105,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun addVideo(uri: android.net.Uri, title: String, kind: String, showTitle: String, season: Int, episode: Int) {
         val id = identity() ?: return
-        val ctx = getApplication<Application>()
+        val ctx = app
         _state.update { it.copy(watchAdd = WatchAddState(phase = "copying", percent = 0, message = "Looking at the video…")) }
-        viewModelScope.launch {
+        scope.launch {
             try {
                 val picked = withContext(Dispatchers.IO) { WatchAdd.probe(ctx, uri) }
                 val (decision, why) = win.tinyweb.wire.WatchFormats.decide(picked.probe)
@@ -2311,7 +2192,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val fam = family() ?: return System.currentTimeMillis() / 1000
         val stamper = win.tinyweb.wire.MonotonicStamper(fam.watchStamp)
         val stamp = stamper.next(System.currentTimeMillis() / 1000)
-        updateActiveFamily { it.copy(watchStamp = stamp) }
+        updateFamily { it.copy(watchStamp = stamp) }
         return stamp
     }
 
@@ -2322,8 +2203,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun startTvPolling() {
         if (_state.value.storeFatalMessage != null) return
+        if (!isOnScreen) return
         if (tvPollJob?.isActive == true) return
-        tvPollJob = viewModelScope.launch {
+        tvPollJob = scope.launch {
             while (true) {
                 try { withContext(Dispatchers.IO) { loadTvInternal() } } catch (e: FamilyStoreOpenException) { enterStoreFatal(e); break } catch (e: Exception) { /* next tick retries */ }
                 kotlinx.coroutines.delay(3000)
@@ -2333,7 +2215,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun stopTvPolling() { tvPollJob?.cancel(); tvPollJob = null }
 
-    fun loadTv() { if (isClan()) return; viewModelScope.launch { try { withContext(Dispatchers.IO) { loadTvInternal() } } catch (e: Exception) { android.util.Log.e("TinyWebTV", "tv: load failed: ${HumanError.detail(e)}", e); _state.update { it.copy(tvRefusal = HumanError.forThrowable(e)) } } } }
+    fun loadTv() { if (isClan()) return; scope.launch { try { withContext(Dispatchers.IO) { loadTvInternal() } } catch (e: Exception) { android.util.Log.e("TinyWebTV", "tv: load failed: ${HumanError.detail(e)}", e); _state.update { it.copy(tvRefusal = HumanError.forThrowable(e)) } } } }
 
     private suspend fun loadTvInternal() {
         val id = identity() ?: return; if (!id.enrolled) return
@@ -2388,6 +2270,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      * switch or reset cancels it outside a TV state change.
      */
     private fun reconcileTvAutoOff(tv: win.tinyweb.wire.TvStateRow) {
+        // Only the family being watched turns its own TV off.
+        if (!isOnScreen) return
         if (!tv.isOn) { cancelTvAutoOff(); return }
         val id = identity()
         if (id == null) { cancelTvAutoOff(); return }
@@ -2403,7 +2287,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (tvAutoOffJob?.isActive == true && tvAutoOffKey == key) return // already counting to this deadline
         cancelTvAutoOff()
         tvAutoOffKey = key
-        tvAutoOffJob = viewModelScope.launch {
+        tvAutoOffJob = scope.launch {
             val waitMs = (deadline - System.currentTimeMillis() / 1000).coerceAtLeast(0L) * 1000
             if (waitMs > 0) kotlinx.coroutines.delay(waitMs)
             // Deadline reached (or already past on first observation):
@@ -2439,7 +2323,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      * to escape the coroutine and kill the app, and never swallowed.
      */
     private fun launchTvAction(block: suspend () -> Unit) {
-        viewModelScope.launch {
+        scope.launch {
             try { block() } catch (e: Exception) {
                 android.util.Log.e("TinyWebTV", "tv: action failed: ${HumanError.detail(e)}", e)
                 _state.update { it.copy(tvRefusal = HumanError.forThrowable(e)) }
@@ -2661,7 +2545,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (item == null) { _state.update { it.copy(tvRefusal = "That video is no longer on the shelf, so it cannot be joined here.") }; return }
         _state.update { it.copy(screen = Screen.TV_PLAYER, tvPlayerItem = item, tvPlayerUrl = null) }
         startTvPolling()
-        viewModelScope.launch {
+        scope.launch {
             try {
                 val (token, _) = withContext(Dispatchers.IO) { client().streamToken(id, item.mediaBlobHex) }
                 _state.update { it.copy(tvPlayerUrl = client().blobStreamUrl(item.mediaBlobHex, token)) }
@@ -2696,7 +2580,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             override fun sendSignal(kind: String, callId: ByteArray, toMember: ByteArray, toDevice: ByteArray, mediaFingerprint: String, payload: String) {
                 val actor = identity() ?: return
                 val now = System.currentTimeMillis() / 1000
-                viewModelScope.launch {
+                // On the phone's own time: hanging up must still reach the
+                // other side when this family is leaving the phone.
+                phone.scope.launch {
                     try {
                         withContext(Dispatchers.IO) {
                             client().submitContent(actor, Calls.buildCallSignalEnvelope(actor, CallSignal(
@@ -2786,13 +2672,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 val previousActive = ActiveCallRegistry.activeCallIdHex
                 when (snapshot.phase) {
                     CallPhase.IDLE -> {
-                        if (previousActive != null) CallWakeNotifier.cancel(getApplication(), previousActive)
+                        if (previousActive != null) CallWakeNotifier.cancel(app, previousActive)
                         ActiveCallRegistry.clear()
                     }
                     CallPhase.INCOMING -> ActiveCallRegistry.markActive(snapshot.callIdHex)
                     else -> {
                         ActiveCallRegistry.markActive(snapshot.callIdHex)
-                        CallWakeNotifier.cancel(getApplication(), snapshot.callIdHex)
+                        CallWakeNotifier.cancel(app, snapshot.callIdHex)
                     }
                 }
                 if (snapshot.phase == CallPhase.IDLE) closeCallEngine()
@@ -2836,7 +2722,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun startCallStatsPolling() {
         if (callStatsJob?.isActive == true) return
-        callStatsJob = viewModelScope.launch {
+        callStatsJob = scope.launch {
             while (true) {
                 val engine = callEngine
                 val machine = callMachine
@@ -2870,7 +2756,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         callStatsTracker = null
         android.util.Log.i(CALL_LOG_TAG, summary.logLine())
         if (id == null) return
-        viewModelScope.launch {
+        scope.launch {
             try {
                 withContext(Dispatchers.IO) { client().postCallStats(id, summary) }
             } catch (e: Exception) {
@@ -2929,7 +2815,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun newCallEngine(onLocal: (sdp: String, isOffer: Boolean) -> Unit): WebRtcCallEngine {
         closeCallEngine()
-        val engine = WebRtcCallEngine(getApplication(), object : WebRtcCallEngine.Listener {
+        val engine = WebRtcCallEngine(app, object : WebRtcCallEngine.Listener {
             override fun onLocalDescription(sdp: String, isOffer: Boolean) = onLocal(sdp, isOffer)
             override fun onLocalCandidate(payloadJson: String) { callMachine?.onLocalCandidate(payloadJson) }
             override fun onMediaConnected() { callMachine?.onMediaConnected(System.currentTimeMillis() / 1000) }
@@ -2960,7 +2846,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (machine.snapshot.phase != CallPhase.IDLE) { _state.update { it.copy(callError = "You are already in a call.") }; return }
         _state.update { it.copy(callError = null) }
         dismissMissed(member.pubkeyHex)
-        viewModelScope.launch {
+        scope.launch {
             try {
                 val deviceHex = withContext(Dispatchers.IO) {
                     val bulletin = _state.value.bulletin ?: client().groups(id).firstOrNull { g ->
@@ -3003,7 +2889,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val snapshot = machine.snapshot
         if (snapshot.phase != CallPhase.INCOMING) return
         _state.update { it.copy(callError = null) }
-        viewModelScope.launch {
+        scope.launch {
             try {
                 leaveLobbyForCall("incoming")
                 val relayServers = fetchRelayServers()
@@ -3051,7 +2937,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun dismissMissed(memberHex: String) {
         val key = memberHex.lowercase()
         _state.update { it.copy(missedCalls = it.missedCalls - key) }
-        updateActiveFamily { fam -> fam.missedCalls.remove(key); fam }
+        updateFamily { fam -> fam.missedCalls.remove(key); fam }
     }
 
     // ---- K34: missed-call voice notes ----
@@ -3059,7 +2945,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Fetches the missed-call notes addressed to me (newest first). Failures are silent: the banner falls back to the plain local note. */
     fun refreshMissedNotes() {
         val id = identity() ?: return
-        viewModelScope.launch {
+        scope.launch {
             try { refreshMissedNotesThrowing(id) } catch (e: Exception) { /* best-effort, like badges */ }
         }
     }
@@ -3084,10 +2970,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun toggleVoiceNotePlayback(note: NodeClient.MissedNoteRow) {
         if (_state.value.playingVoiceNoteCallId == note.callId) { stopVoiceNotePlayback(); return }
         val id = identity() ?: return
-        viewModelScope.launch {
+        scope.launch {
             try {
                 val bytes = withContext(Dispatchers.IO) { client().getBlob(id, note.voiceBlobId) }
-                val file = java.io.File(getApplication<android.app.Application>().cacheDir, "voice-note-play.m4a")
+                val file = java.io.File(app.cacheDir, "voice-note-play.m4a")
                 withContext(Dispatchers.IO) { file.writeBytes(bytes) }
                 stopVoiceNotePlayback()
                 val mp = android.media.MediaPlayer()
@@ -3110,7 +2996,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun sendVoiceNote(offer: VoiceNoteOffer, audio: ByteArray, durationSeconds: Long) {
         val id = identity()
         if (id == null) { dismissVoiceNoteOffer(); return }
-        viewModelScope.launch {
+        scope.launch {
             try {
                 withContext(Dispatchers.IO) {
                     val blobId = win.tinyweb.wire.Hex.encode(win.tinyweb.wire.Crypto.sha256(audio))
@@ -3143,12 +3029,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Poll GET /calls/signals while the app is open (about every 2 s) and drive ring timeouts. */
     fun startCallPolling() {
         if (_state.value.storeFatalMessage != null) return
+        if (!isOnScreen) return
         if (callPollJob?.isActive == true) return
         val id = identity() ?: return
         if (!id.enrolled) return
         ensureCallMachine()
         if (callSince == 0L) callSince = System.currentTimeMillis() / 1000
-        callPollJob = viewModelScope.launch {
+        callPollJob = scope.launch {
             while (true) {
                 try {
                     val rows = withContext(Dispatchers.IO) { client().callSignals(id, callSince) }
@@ -3196,7 +3083,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (!id.enrolled) return
         val machine = ensureCallMachine() ?: return
         // The in-app UI is taking over presentation from the notification.
-        CallWakeNotifier.cancel(getApplication(), callIdHex)
+        CallWakeNotifier.cancel(app, callIdHex)
         val current = machine.snapshot
         if (current.phase != CallPhase.IDLE) {
             if (!current.callIdHex.equals(callIdHex, ignoreCase = true)) {
@@ -3204,7 +3091,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
             return
         }
-        viewModelScope.launch {
+        scope.launch {
             try {
                 // Full list without the poll cursor (see TinyWebMessagingService).
                 val rows = withContext(Dispatchers.IO) { client().callSignals(id, 0L) }
@@ -3332,7 +3219,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun refreshGroupCallNotes() {
         val id = identity() ?: return
         if (!id.enrolled) return
-        viewModelScope.launch {
+        scope.launch {
             try {
                 val fetched = withContext(Dispatchers.IO) {
                     client().contentRecent(id, id.deviceHex(), win.tinyweb.wire.ContentTypes.GROUP_CALL_NOTE, 200)
@@ -3378,7 +3265,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val roster = rosterFor(group.groupIdHex)
         if (roster.isLive) { joinGroupCall(group); return }
         _state.update { it.copy(groupCallError = null) }
-        viewModelScope.launch {
+        scope.launch {
             try {
                 groupCallRelayServers = fetchRelayServers()
                 val callId = GroupCalls.newGroupCallId()
@@ -3402,7 +3289,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             _state.update { it.copy(groupCallError = "Finish your current call before joining a group call.") }; return
         }
         _state.update { it.copy(groupCallError = null) }
-        viewModelScope.launch {
+        scope.launch {
             try {
                 // Non-terminal: notes refresh retries on the call poll; joining proceeds on the roster read below.
                 try { refreshGroupCallNotesSuspending() } catch (e: Exception) { android.util.Log.w(CALL_LOG_TAG, "group call: refreshing call notes on join failed, will retry on poll: ${e.message}") }
@@ -3459,7 +3346,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
         val roster = groupRosters[groupHex]
         val meHex = identity()?.memberHex()?.lowercase()
-        viewModelScope.launch {
+        scope.launch {
             try {
                 if (roster != null && meHex != null && roster.groupCallIdHex.isNotEmpty()) {
                     val callId = Hex.decode(roster.groupCallIdHex)
@@ -3561,7 +3448,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             override fun sendSignal(kind: String, callId: ByteArray, toMember: ByteArray, toDevice: ByteArray, mediaFingerprint: String, payload: String) {
                 val actor = identity() ?: return
                 val now = System.currentTimeMillis() / 1000
-                viewModelScope.launch {
+                // On the phone's own time: hanging up must still reach the
+                // other side when this family is leaving the phone.
+                phone.scope.launch {
                     try {
                         withContext(Dispatchers.IO) {
                             client().submitContent(actor, Calls.buildCallSignalEnvelope(actor, CallSignal(
@@ -3630,7 +3519,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         groupPairs[plan.peerMemberHex] = pair
         groupPairPeerByCallId[plan.pairCallIdHex.lowercase()] = plan.peerMemberHex
         updateGroupCallTiles()
-        viewModelScope.launch {
+        scope.launch {
             try {
                 val deviceHex = withContext(Dispatchers.IO) {
                     client().groupShareRecipients(me, groupHex).devices
@@ -3670,7 +3559,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun answerGroupPair(pair: GroupPair, remoteSdp: String) {
         if (pair.engine != null || remoteSdp.isEmpty()) return
-        viewModelScope.launch {
+        scope.launch {
             try {
                 val engine = newGroupPairEngine(pair) { sdp, isOffer ->
                     if (isOffer) return@newGroupPairEngine
@@ -3701,7 +3590,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         // Teardown guard: replacing a pair engine must not fail because the
         // old engine's close threw; the engine logs per-step failures.
         try { pair.engine?.close() } catch (e: Exception) { android.util.Log.e(CALL_LOG_TAG, "group call: closing replaced pair engine failed peer=${pair.peerMemberHex}: ${e.message}", e) }
-        val engine = WebRtcCallEngine(getApplication(), object : WebRtcCallEngine.Listener {
+        val engine = WebRtcCallEngine(app, object : WebRtcCallEngine.Listener {
             override fun onLocalDescription(sdp: String, isOffer: Boolean) = onLocal(sdp, isOffer)
             override fun onLocalCandidate(payloadJson: String) { pair.machine.onLocalCandidate(payloadJson) }
             override fun onMediaConnected() { pair.machine.onMediaConnected(System.currentTimeMillis() / 1000) }
@@ -3758,8 +3647,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private val lobbySession: LobbySession by lazy {
         LobbySession(
-            appContext = getApplication(),
-            scope = viewModelScope,
+            appContext = app,
+            scope = scope,
             clientProvider = { client() },
             identityProvider = { identity() },
             iceServersProvider = { fetchRelayServers() },
@@ -3786,7 +3675,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         _state.update { it.copy(lobbyError = null) }
-        viewModelScope.launch {
+        scope.launch {
             try {
                 lobbySession.join()
                 _state.update { it.copy(inLobby = true, lobbyMuted = false, lobbyAudioRoute = CallAudioPolicy.LOBBY_DEFAULT_ROUTE) }
@@ -3819,7 +3708,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Leave the voice lobby: posts the 177 leave record and tears down the mesh. */
     fun leaveLobby() {
-        viewModelScope.launch {
+        scope.launch {
             // Teardown guard: leaving must reset lobby UI state even if
             // leave() throws past its own record-failure handling. The
             // failure is logged; LobbySession surfaces record failures via
@@ -3840,7 +3729,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Who is in the game-room voice lobby right now; drives the occupant line and, while joined, the mesh. */
     fun refreshLobbyPresence() {
-        viewModelScope.launch {
+        scope.launch {
             try { refreshLobbyPresenceSuspending() } catch (e: FamilyStoreOpenException) { enterStoreFatal(e) }
         }
     }
@@ -3926,7 +3815,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      */
     private fun markLobbyJoinedOnce() {
         if (family()?.hasJoinedLobbyOnce == true) return
-        updateActiveFamily { it.copy(hasJoinedLobbyOnce = true) }
+        updateFamily { it.copy(hasJoinedLobbyOnce = true) }
     }
 
     fun openGame(gameIdHex: String) {
@@ -3942,8 +3831,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun startGamePolling() {
         if (_state.value.storeFatalMessage != null) return
+        if (!isOnScreen) return
         if (gamePollJob?.isActive == true) return
-        gamePollJob = viewModelScope.launch {
+        gamePollJob = scope.launch {
             while (true) {
                 kotlinx.coroutines.delay(3000)
                 try { withContext(Dispatchers.IO) { refreshGamesInternal() } } catch (e: FamilyStoreOpenException) { enterStoreFatal(e); break } catch (e: Exception) { /* next tick retries */ }
@@ -3962,7 +3852,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun stopGamePolling() { gamePollJob?.cancel(); gamePollJob = null }
 
     fun refreshGames() {
-        viewModelScope.launch {
+        scope.launch {
             try { withContext(Dispatchers.IO) { refreshGamesInternal() } }
             catch (e: Exception) { _state.update { it.copy(gameError = HumanError.forThrowable(e)) } }
         }
@@ -4258,7 +4148,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     // ---- Crazy Eights salts and automatic reveals ----
 
     private fun eightsPrefs() =
-        getApplication<Application>().getSharedPreferences(FamilyStateManifest.EIGHTS_PREFS, android.content.Context.MODE_PRIVATE)
+        app.getSharedPreferences(FamilyStateManifest.EIGHTS_PREFS, android.content.Context.MODE_PRIVATE)
 
     /** The salt lives only on this phone, under the owning family
      *  and game id (manifest key), until it is revealed. A
@@ -4393,7 +4283,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     // ---- Battleship local fleets and automatic answers ----
 
     private fun battleshipPrefs() =
-        getApplication<Application>().getSharedPreferences(FamilyStateManifest.BATTLESHIP_PREFS, android.content.Context.MODE_PRIVATE)
+        app.getSharedPreferences(FamilyStateManifest.BATTLESHIP_PREFS, android.content.Context.MODE_PRIVATE)
 
     /** The fleet and salt live only on this phone, under the owning
      *  family and game id (manifest keys), until the end-of-game
@@ -4520,14 +4410,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun loadSyncStatus() {
         val id = identity() ?: return
         if (!id.enrolled) return
-        val familyIndex = _state.value.activeFamily
-        viewModelScope.launch {
+        scope.launch {
             try {
                 val status = withContext(Dispatchers.IO) { client().syncStatus(id) }
-                if (_state.value.activeFamily != familyIndex) return@launch
                 _state.update { it.copy(syncStatus = status, syncStatusError = null) }
             } catch (e: Exception) {
-                if (_state.value.activeFamily != familyIndex) return@launch
                 _state.update { it.copy(syncStatus = null, syncStatusError = "Couldn't reach the box to check sync.") }
             }
         }
@@ -4654,7 +4541,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      * poll stays silent until the next one.
      */
     fun pollChat() {
-        viewModelScope.launch {
+        scope.launch {
             try { withContext(Dispatchers.IO) { loadChatInternal() } } catch (e: Exception) { }
         }
     }
@@ -4666,7 +4553,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (group != null) {
             // Accept pending shares, then filter recent by group.
             try {
-                for (f in c.contentRecent(id, id.deviceHex(), win.tinyweb.wire.ContentTypes.GROUP_KEY_SHARE, 200)) groupSessions?.acceptShare(f.envelope)
+                for (f in c.contentRecent(id, id.deviceHex(), win.tinyweb.wire.ContentTypes.GROUP_KEY_SHARE, 200)) groupSessions.acceptShare(f.envelope)
             } catch (e: Exception) { }
             raw = c.recentMessages(id, id.memberHex(), 100).filter { it.sessionId.isNotEmpty() && Hex.encode(it.header.groupId).equals(group.groupIdHex, true) }
         } else {
@@ -4681,7 +4568,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val mine = msg.header.senderPubkey.contentEquals(id.memberPubkey)
             val line = if (group != null) {
                 val groupIdBytes = Hex.decode(group.groupIdHex)
-                val payload: GroupMessagePayload? = groupSessions?.decryptPayload(msg)
+                val payload: GroupMessagePayload? = groupSessions.decryptPayload(msg)
                     ?: if (mine) family()?.ownTexts?.get(ThreadIds.itemId(msg))?.let {
                         GroupMessagePayload(it, groupIdBytes)
                     } else null
@@ -4756,7 +4643,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val group = s.chatGroup
             if (group != null) {
                 try {
-                    val gs = groupSessions ?: GroupSessions(id).also { groupSessions = it }
+                    val gs = groupSessions
                     val session = ensureOwnGroupSessionForSend(gs, c, id, group.groupIdHex)
                     val replyTs = s.replyTo?.timestamp ?: 0L
                     val groupIdBytes = Hex.decode(group.groupIdHex)
@@ -4816,7 +4703,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val partner = _state.value.chatPartner ?: return
         if (_state.value.isSendingChatMedia) return
         _state.update { it.copy(isSendingChatMedia = true, error = null) }
-        viewModelScope.launch {
+        scope.launch {
             try {
                 withContext(Dispatchers.IO) {
                     val kind = ChatMedia.validate(mimeType, mediaData.size)
@@ -4881,7 +4768,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val group = _state.value.chatGroup ?: return
         if (_state.value.isSendingChatMedia) return
         _state.update { it.copy(isSendingChatMedia = true, error = null) }
-        viewModelScope.launch {
+        scope.launch {
             try {
                 withContext(Dispatchers.IO) {
                     val kind = ChatMedia.validate(mimeType, mediaData.size)
@@ -4915,7 +4802,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     val c = client()
                     c.submitContent(id, envelope)
                     c.putBlob(id, Hex.encode(encrypted.blobId), encrypted.blobBytes)
-                    val gs = groupSessions ?: GroupSessions(id).also { groupSessions = it }
+                    val gs = groupSessions
                     val session = ensureOwnGroupSessionForSend(gs, c, id, group.groupIdHex)
                     val replyTs = _state.value.replyTo?.timestamp ?: 0L
                     val groupIdBytes = Hex.decode(group.groupIdHex)
@@ -4958,7 +4845,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
             return
         }
-        viewModelScope.launch {
+        scope.launch {
             // A switch/forget mid-fetch must not repaint the old
             // family's media into the new family's chat (manifest
             // cleared the projection); the keyed byte cache keeps the
@@ -5002,7 +4889,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 if (kind == "video") {
                     val file = withContext(Dispatchers.IO) {
                         val ext = if ((announcement?.filename ?: "").lowercase().endsWith(".webm")) "webm" else "mp4"
-                        val f = java.io.File(getApplication<Application>().cacheDir, FamilyStateManifest.chatMediaFileName(familyId, blobId, ext))
+                        val f = java.io.File(app.cacheDir, FamilyStateManifest.chatMediaFileName(familyId, blobId, ext))
                         if (!f.exists()) f.writeBytes(plaintext)
                         f
                     }
@@ -5114,7 +5001,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         // Tapping your current answer again posts nothing new.
         if (myRsvpStatus(key) == status) return
         _state.update { it.copy(rsvpPostingEventIds = it.rsvpPostingEventIds + key) }
-        viewModelScope.launch {
+        scope.launch {
             try {
                 val now = System.currentTimeMillis() / 1000
                 val envelope = withContext(Dispatchers.IO) {
@@ -5146,8 +5033,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun loadAnnouncements() {
         val id = identity() ?: return
         if (!id.enrolled) return
-        val familyIndex = _state.value.activeFamily
-        viewModelScope.launch { loadAnnouncementsInternal(id, familyIndex) }
+        scope.launch { loadAnnouncementsInternal(id) }
     }
 
     /**
@@ -5161,12 +5047,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      * equivalent of iOS's refresh-step warning, following how
      * chores surface `choresError`).
      */
-    private suspend fun loadAnnouncementsInternal(id: Identity, familyIndex: Int = _state.value.activeFamily) {
+    private suspend fun loadAnnouncementsInternal(id: Identity) {
         var firstError: Exception? = null
         var fromEndpoint: List<NodeAnnouncement> = emptyList()
         try {
             val listed = withContext(Dispatchers.IO) { client().announcements(id) }
-            if (_state.value.activeFamily != familyIndex) return
             fromEndpoint = listed.sortedByDescending { it.createdAt }
         } catch (e: Exception) {
             firstError = e
@@ -5176,12 +5061,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val envelopes = withContext(Dispatchers.IO) {
                 client().contentRecent(id, id.deviceHex(), ContentTypes.ANNOUNCEMENT, 20)
             }
-            if (_state.value.activeFamily != familyIndex) return
             var roster = _state.value.householdDevices
             if (roster.isEmpty()) {
                 try {
                     val devices = withContext(Dispatchers.IO) { client().householdDevices(id) }
-                    if (_state.value.activeFamily != familyIndex) return
                     roster = devices.members
                     _state.update { it.copy(householdDevices = devices.members, householdFounderHex = devices.founderMemberPubkey) }
                 } catch (e: Exception) { /* recent members stay empty when the roster cannot be read */ }
@@ -5193,7 +5076,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         } catch (e: Exception) {
             if (firstError == null) firstError = e
         }
-        if (_state.value.activeFamily != familyIndex) return
         val error = firstError
         if (error != null) {
             android.util.Log.w("TinyWeb", "announcements fetch failed: ${HumanError.detail(error)}")
@@ -5215,23 +5097,20 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
         val identity = id ?: return
         _state.update { it.copy(intercomNotice = null) }
-        val familyIndex = _state.value.activeFamily
         val trimmed = text.trim()
-        viewModelScope.launch {
+        scope.launch {
             try {
                 val now = System.currentTimeMillis() / 1000
                 val envelope = withContext(Dispatchers.IO) {
                     Announcements.buildEnvelope(identity, trimmed, now)
                 }
                 withContext(Dispatchers.IO) { client().submitAnnouncement(identity, envelope) }
-                if (_state.value.activeFamily != familyIndex) return@launch
-                updateActiveFamily { it.copy(dismissedAnnouncementId = null) }
+                updateFamily { it.copy(dismissedAnnouncementId = null) }
                 _state.update { it.copy(intercomNotice = null) }
-                loadAnnouncementsInternal(identity, familyIndex)
-                if (_state.value.activeFamily == familyIndex) onSuccess()
+                loadAnnouncementsInternal(identity)
+                onSuccess()
             } catch (e: Exception) {
                 android.util.Log.w("TinyWeb", "announcement post failed: ${HumanError.detail(e)}")
-                if (_state.value.activeFamily != familyIndex) return@launch
                 _state.update { it.copy(intercomNotice = HumanError.forThrowable(e)) }
             }
         }
@@ -5239,7 +5118,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Dismisses the banner: the announcement's id is kept per family on this device. */
     fun dismissHouseAnnouncement(announcement: NodeAnnouncement) {
-        updateActiveFamily { it.copy(dismissedAnnouncementId = announcement.id) }
+        updateFamily { it.copy(dismissedAnnouncementId = announcement.id) }
     }
 
     // ---- Chore chart (Kitchen fridge; definitions 181, updates 182) ----
@@ -5271,21 +5150,19 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun loadChores() {
         val id = identity() ?: return
         if (!id.enrolled) return
-        val familyIndex = _state.value.activeFamily
-        viewModelScope.launch { loadChoresInternal(id, familyIndex) }
+        scope.launch { loadChoresInternal(id) }
     }
 
-    private suspend fun loadChoresInternal(id: Identity, familyIndex: Int = _state.value.activeFamily) {
-        try { loadChoresThrowing(id, familyIndex) } catch (e: Exception) { /* choresError already recorded */ }
+    private suspend fun loadChoresInternal(id: Identity) {
+        try { loadChoresThrowing(id) } catch (e: Exception) { /* choresError already recorded */ }
     }
 
     /** Chores fetch that rethrows the chart failure (after recording `choresError`), for the house load's Chores step. */
-    private suspend fun loadChoresThrowing(id: Identity, familyIndex: Int = _state.value.activeFamily) {
+    private suspend fun loadChoresThrowing(id: Identity) {
         // House-only on a clan model: fetch the CLAN roster (the announcement
         // gate checks it) and never issue the house-only chores route.
         try {
             val roles = withContext(Dispatchers.IO) { client().familyRoles(id) }
-            if (_state.value.activeFamily != familyIndex) return
             _state.update { it.copy(familyRoles = roles) }
         } catch (e: Exception) {
             android.util.Log.w("TinyWeb", "family roles fetch failed: ${HumanError.detail(e)}")
@@ -5293,11 +5170,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (!ClanSpaces.houseLoaderMayRun(isClan())) return
         try {
             val fetched = withContext(Dispatchers.IO) { client().chores(id) }
-            if (_state.value.activeFamily != familyIndex) return
             _state.update { it.copy(chores = fetched, choresError = null) }
         } catch (e: Exception) {
             android.util.Log.w("TinyWeb", "chores fetch failed: ${HumanError.detail(e)}")
-            if (_state.value.activeFamily != familyIndex) return
             _state.update { it.copy(choresError = HumanError.forThrowable(e)) }
             throw e
         }
@@ -5314,15 +5189,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (id == null) { _state.update { it.copy(choreNotice = "Not connected to the family box.") }; return }
         if (_state.value.chorePostingIds.contains("new")) return
         _state.update { it.copy(choreNotice = null, chorePostingIds = it.chorePostingIds + "new") }
-        val familyIndex = _state.value.activeFamily
-        viewModelScope.launch {
+        scope.launch {
             try {
                 val now = System.currentTimeMillis() / 1000
                 val envelope = withContext(Dispatchers.IO) {
                     Chores.buildDefinitionEnvelope(id, trimmed, kidPubkeyHex, repeat, now)
                 }
                 withContext(Dispatchers.IO) { client().submitChoreDefinition(id, envelope) }
-                loadChoresInternal(id, familyIndex)
+                loadChoresInternal(id)
             } catch (e: Exception) {
                 android.util.Log.w("TinyWeb", "chore add failed: ${HumanError.detail(e)}")
                 _state.update { it.copy(choreNotice = HumanError.forThrowable(e)) }
@@ -5365,15 +5239,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (id == null) { _state.update { it.copy(choreNotice = "Not connected to the family box.") }; return }
         if (_state.value.chorePostingIds.contains(chore.choreId)) return
         _state.update { it.copy(choreNotice = null, chorePostingIds = it.chorePostingIds + chore.choreId) }
-        val familyIndex = _state.value.activeFamily
-        viewModelScope.launch {
+        scope.launch {
             try {
                 val now = System.currentTimeMillis() / 1000
                 val envelope = withContext(Dispatchers.IO) {
                     Chores.buildUpdateEnvelope(id, chore.choreId, action, now)
                 }
                 withContext(Dispatchers.IO) { client().submitChoreUpdate(id, envelope) }
-                loadChoresInternal(id, familyIndex)
+                loadChoresInternal(id)
             } catch (e: Exception) {
                 android.util.Log.w("TinyWeb", "chore update failed chore=${chore.choreId.take(8)}: ${HumanError.detail(e)}")
                 _state.update { it.copy(choreNotice = HumanError.forThrowable(e)) }
@@ -5497,19 +5370,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (!isFamilyFounder()) return
         val id = identity() ?: return
         if (!id.enrolled) return
-        val familyIndex = _state.value.activeFamily
-        viewModelScope.launch {
+        scope.launch {
             _state.update { it.copy(isRemoteInviteBusy = true, remoteInviteError = null) }
             try {
                 val enabled = withContext(Dispatchers.IO) { client().remoteAdd(id) }.enabled
-                if (_state.value.activeFamily != familyIndex) return@launch
                 _state.update { it.copy(remoteAddEnabled = enabled) }
             } catch (e: Exception) {
-                if (_state.value.activeFamily != familyIndex) return@launch
                 _state.update { it.copy(remoteInviteError = remoteBoxMessage(e), isRemoteInviteBusy = false) }
                 return@launch
             } finally {
-                if (_state.value.activeFamily == familyIndex) {
+                {
                     _state.update { it.copy(isRemoteInviteBusy = false) }
                 }
             }
@@ -5520,11 +5390,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun refreshRemoteInviteStatus() {
         val id = identity() ?: return
         if (!id.enrolled) return
-        val familyIndex = _state.value.activeFamily
-        viewModelScope.launch {
+        scope.launch {
             try {
                 val status = withContext(Dispatchers.IO) { client().remoteInviteStatus(id) }
-                if (_state.value.activeFamily != familyIndex) return@launch
                 val invite = status.invite
                 val sealed = invite?.sealedPayload
                 _state.update {
@@ -5539,10 +5407,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 }
             } catch (e: Exception) {
                 if (e is NodeHttpException && e.statusCode == 404) {
-                    if (_state.value.activeFamily == familyIndex) _state.update { it.copy(remoteInviteStatus = null) }
+                    _state.update { it.copy(remoteInviteStatus = null) }
                     return@launch
                 }
-                if (_state.value.activeFamily != familyIndex) return@launch
                 // A status refresh failure keeps the last known card.
                 if (_state.value.remoteInviteStatus == null) {
                     _state.update { it.copy(remoteInviteError = remoteBoxMessage(e)) }
@@ -5557,15 +5424,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         val id = identity() ?: return
-        val familyIndex = _state.value.activeFamily
-        viewModelScope.launch {
+        scope.launch {
             _state.update { it.copy(isRemoteInviteBusy = true, remoteInviteError = null) }
             try {
                 val stored = withContext(Dispatchers.IO) { client().setRemoteAdd(id, enabled) }
-                if (_state.value.activeFamily != familyIndex) return@launch
                 _state.update { it.copy(remoteAddEnabled = stored.enabled) }
             } catch (e: Exception) {
-                if (_state.value.activeFamily == familyIndex) _state.update { it.copy(remoteInviteError = remoteBoxMessage(e)) }
+                _state.update { it.copy(remoteInviteError = remoteBoxMessage(e)) }
             } finally {
                 _state.update { it.copy(isRemoteInviteBusy = false) }
             }
@@ -5583,8 +5448,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         val id = identity() ?: return
-        val familyIndex = _state.value.activeFamily
-        viewModelScope.launch {
+        scope.launch {
             _state.update { it.copy(isRemoteInviteBusy = true, remoteInviteError = null) }
             try {
                 val prepared = withContext(Dispatchers.IO) {
@@ -5599,7 +5463,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     c.issueRemoteInvite(id, p.body)
                     p
                 }
-                if (_state.value.activeFamily != familyIndex) return@launch
                 _state.update {
                     it.copy(
                         remoteInviteWords = prepared.words, remoteInviteLink = prepared.link,
@@ -5607,7 +5470,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     )
                 }
             } catch (e: Exception) {
-                if (_state.value.activeFamily != familyIndex) return@launch
                 _state.update { it.copy(remoteInviteError = remoteBoxMessage(e)) }
                 if (e is NodeHttpException && e.statusCode == 409) refreshRemoteInviteStatus()
             } finally {
@@ -5623,15 +5485,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         val id = identity() ?: return
-        val familyIndex = _state.value.activeFamily
-        viewModelScope.launch {
+        scope.launch {
             _state.update { it.copy(isRemoteInviteBusy = true, remoteInviteError = null) }
             try {
                 withContext(Dispatchers.IO) { client().cancelRemoteInvite(id, inviteId) }
-                if (_state.value.activeFamily != familyIndex) return@launch
                 _state.update { it.copy(remoteInviteStatus = null, remoteInviteLink = null, remoteInviteWords = null) }
             } catch (e: Exception) {
-                if (_state.value.activeFamily == familyIndex) _state.update { it.copy(remoteInviteError = remoteBoxMessage(e)) }
+                _state.update { it.copy(remoteInviteError = remoteBoxMessage(e)) }
             } finally {
                 _state.update { it.copy(isRemoteInviteBusy = false) }
             }
@@ -5699,7 +5559,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
             return
         }
-        viewModelScope.launch {
+        scope.launch {
             _state.update { it.copy(busy = true, remoteJoinError = null) }
             try {
                 val fam = withContext(Dispatchers.IO) {
@@ -5712,17 +5572,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     Family(joiner.copy(enrolled = true, nodeBaseUrl = nodeBase), null, tlsCertSha256 = pin, kind = FamilyKind.fromNodeBase(nodeBase))
                 }
                 fam.lastEntered["__init__"] = System.currentTimeMillis() / 1000
-                val fams = _state.value.families + fam
-                _state.update {
-                    it.copy(
-                        families = fams, activeFamily = fams.lastIndex, screen = Screen.HOUSE,
-                        remoteJoinLink = null, remoteJoinError = null, remoteJoinPreview = null,
-                        remoteJoinPreviewFailed = false, pairingCode = null, enrollmentStatus = null,
-                    )
-                }
-                groupSessions = GroupSessions(fam.identity); persist()
-                PushRegistrar.registerCurrentToken(getApplication())
-                try { loadHouseInternal() } catch (e: Exception) { /* house reload is best-effort after enrollment */ }
+                phone.addFamily(fam)
             } catch (e: Exception) {
                 android.util.Log.w("TinyWeb", "remote redeem failed: ${HumanError.detail(e)}")
                 _state.update { it.copy(remoteJoinError = remoteBoxMessage(e)) }
@@ -5736,11 +5586,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun loadPeoplePermissions() {
         val id = identity() ?: return
         if (!id.enrolled) return
-        val familyIndex = _state.value.activeFamily
-        viewModelScope.launch {
+        scope.launch {
             try {
                 val roles = withContext(Dispatchers.IO) { client().familyRoles(id) }
-                if (_state.value.activeFamily != familyIndex) return@launch
                 _state.update { it.copy(familyRoles = roles) }
             } catch (e: Exception) {
                 android.util.Log.w("TinyWeb", "family roles fetch failed: ${HumanError.detail(e)}")
@@ -5750,37 +5598,32 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     if (FamilyPermissions.isAdminRole(myFamilyRole())) client().familyVisibility(id)
                     else client().familyVisibilityFor(id, id.memberHex())
                 }
-                if (_state.value.activeFamily != familyIndex) return@launch
                 _state.update {
                     it.copy(familyVisibility = reply.settings, familyVisibilityMonitoringEnabled = reply.monitoringEnabled, familyVisibilityError = null)
                 }
             } catch (e: Exception) {
                 android.util.Log.w("TinyWeb", "family visibility fetch failed: ${HumanError.detail(e)}")
-                if (_state.value.activeFamily != familyIndex) return@launch
                 _state.update { it.copy(familyVisibilityError = HumanError.forThrowable(e)) }
             }
             try {
                 val monitoring = withContext(Dispatchers.IO) { client().familyMonitoring(id) }
-                if (_state.value.activeFamily != familyIndex) return@launch
                 _state.update { it.copy(familyMonitoring = monitoring, familyPermissionsError = null) }
             } catch (e: Exception) {
                 android.util.Log.w("TinyWeb", "family monitoring fetch failed: ${HumanError.detail(e)}")
-                if (_state.value.activeFamily != familyIndex) return@launch
                 _state.update { it.copy(familyPermissionsError = HumanError.forThrowable(e)) }
             }
             try {
                 val devices = withContext(Dispatchers.IO) { client().householdDevices(id) }
-                if (_state.value.activeFamily != familyIndex) return@launch
                 _state.update { it.copy(householdDevices = devices.members, householdFounderHex = devices.founderMemberPubkey) }
             } catch (e: Exception) {
                 android.util.Log.w("TinyWeb", "household devices fetch failed: ${HumanError.detail(e)}")
             }
-            loadMonitoringFlagCountsInternal(id, familyIndex)
+            loadMonitoringFlagCountsInternal(id)
         }
     }
 
     /** Best-effort flag counts for every `user`-role member; a 403 simply leaves no badge. */
-    private suspend fun loadMonitoringFlagCountsInternal(id: Identity, familyIndex: Int) {
+    private suspend fun loadMonitoringFlagCountsInternal(id: Identity) {
         if (!ClanSpaces.houseLoaderMayRun(isClan())) return
         val counts = mutableMapOf<String, Int>()
         for (entry in _state.value.familyRoles) {
@@ -5790,7 +5633,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 counts[entry.memberHex] = reply.flags.size
             } catch (e: Exception) { /* best effort: no badge */ }
         }
-        if (_state.value.activeFamily != familyIndex) return
         _state.update { it.copy(monitoringFlagCounts = counts) }
     }
 
@@ -5821,12 +5663,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private fun loadMonitoringMember(memberHex: String) {
         val id = identity() ?: return
         if (!id.enrolled) return
-        val familyIndex = _state.value.activeFamily
-        viewModelScope.launch {
+        scope.launch {
             val conversationsReply = try {
                 withContext(Dispatchers.IO) { client().monitoringConversations(id, memberHex) }
             } catch (e: Exception) {
-                if (_state.value.activeFamily != familyIndex) return@launch
                 if (e is NodeHttpException && e.statusCode == 403) {
                     _state.update { it.copy(monitoringNotViewable = true, monitoringError = null) }
                 } else {
@@ -5835,7 +5675,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 return@launch
             }
-            if (_state.value.activeFamily != familyIndex) return@launch
             _state.update {
                 it.copy(
                     monitoringLevel = conversationsReply.level,
@@ -5845,10 +5684,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
             try {
                 val flagsReply = withContext(Dispatchers.IO) { client().monitoringFlags(id, memberHex) }
-                if (_state.value.activeFamily != familyIndex) return@launch
                 _state.update { it.copy(monitoringFlags = flagsReply.flags) }
             } catch (e: Exception) {
-                if (_state.value.activeFamily != familyIndex) return@launch
                 if (e is NodeHttpException && e.statusCode == 403) {
                     _state.update { it.copy(monitoringNotViewable = true) }
                     return@launch
@@ -5860,7 +5697,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             if (conversationsReply.level != VisibilityLevel.FULL) return@launch
             try {
                 val feedReply = withContext(Dispatchers.IO) { client().monitoringMessages(id, memberHex, MonitoringLogic.searchIndexLimit) }
-                if (_state.value.activeFamily != familyIndex) return@launch
                 acceptGroupShares(id)
                 val texts = mutableMapOf<Long, String>()
                 for (record in feedReply.messages) decryptMonitoringText(record)?.let { texts[record.id] = it }
@@ -5877,7 +5713,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         try {
             val c = client()
             val shares = withContext(Dispatchers.IO) { c.contentRecent(id, id.deviceHex(), win.tinyweb.wire.ContentTypes.GROUP_KEY_SHARE, 200) }
-            for (f in shares) groupSessions?.acceptShare(f.envelope)
+            for (f in shares) groupSessions.acceptShare(f.envelope)
         } catch (e: Exception) { }
     }
 
@@ -5894,8 +5730,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val raw: String? = if (message.sessionId.isEmpty()) {
             Chat.decryptDirectMessage(message, id)
         } else {
-            if (groupSessions == null) groupSessions = GroupSessions(id)
-            groupSessions?.decrypt(message)
+                groupSessions.decrypt(message)
         }
         return raw?.let { PayloadV2.parse(it).text }
     }
@@ -5920,12 +5755,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val id = identity() ?: return
         val memberHex = _state.value.monitoringMemberHex
         val groupHex = _state.value.monitoringThreadGroupHex
-        val familyIndex = _state.value.activeFamily
-        viewModelScope.launch {
+        scope.launch {
             acceptGroupShares(id)
             try {
                 val reply = withContext(Dispatchers.IO) { client().monitoringThread(id, memberHex, groupHex, MonitoringLogic.threadPageLimit, null) }
-                if (_state.value.activeFamily != familyIndex) return@launch
                 val texts = mutableMapOf<Long, String>()
                 for (record in reply.messages) decryptMonitoringText(record)?.let { texts[record.id] = it }
                 _state.update {
@@ -5937,7 +5770,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 locateMonitoringTarget()
             } catch (e: Exception) {
                 android.util.Log.w("TinyWeb", "monitoring thread failed: ${HumanError.detail(e)}")
-                if (_state.value.activeFamily != familyIndex) return@launch
                 _state.update { it.copy(monitoringThreadError = HumanError.forThrowable(e)) }
             }
         }
@@ -5948,11 +5780,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val s = _state.value
         if (s.monitoringThreadReachedStart || s.monitoringThreadRecords.isEmpty()) return
         val id = identity() ?: return
-        val familyIndex = _state.value.activeFamily
-        viewModelScope.launch { pageMonitoringOlder(id, familyIndex) }
+        scope.launch { pageMonitoringOlder(id) }
     }
 
-    private suspend fun pageMonitoringOlder(id: Identity, familyIndex: Int): Boolean {
+    private suspend fun pageMonitoringOlder(id: Identity): Boolean {
         val s = _state.value
         val oldest = s.monitoringThreadRecords.minOfOrNull { it.id } ?: return false
         if (s.monitoringThreadReachedStart) return false
@@ -5960,7 +5791,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val reply = withContext(Dispatchers.IO) {
                 client().monitoringThread(id, s.monitoringMemberHex, s.monitoringThreadGroupHex, MonitoringLogic.threadPageLimit, oldest)
             }
-            if (_state.value.activeFamily != familyIndex) return false
             val texts = _state.value.monitoringThreadTexts.toMutableMap()
             for (record in reply.messages) if (!texts.containsKey(record.id)) decryptMonitoringText(record)?.let { texts[record.id] = it }
             val known = _state.value.monitoringThreadRecords.map { it.id }.toSet()
@@ -5974,7 +5804,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             true
         } catch (e: Exception) {
             android.util.Log.w("TinyWeb", "monitoring thread page failed: ${HumanError.detail(e)}")
-            if (_state.value.activeFamily == familyIndex) _state.update { it.copy(monitoringThreadError = HumanError.forThrowable(e)) }
+            _state.update { it.copy(monitoringThreadError = HumanError.forThrowable(e)) }
             false
         }
     }
@@ -5989,12 +5819,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val targetMessageId = s.monitoringThreadTargetMessageId
         if (targetId == null && targetMessageId != null) {
             val id = identity() ?: return
-            val familyIndex = _state.value.activeFamily
             while (true) {
                 val found = _state.value.monitoringThreadRecords.firstOrNull { it.messageId == targetMessageId }
                 if (found != null) { targetId = found.id; break }
                 if (_state.value.monitoringThreadReachedStart) break
-                if (!pageMonitoringOlder(id, familyIndex)) break
+                if (!pageMonitoringOlder(id)) break
                 if (_state.value.monitoringThreadRecords.isEmpty()) break
             }
         }
@@ -6034,15 +5863,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Level change: PUT carries the level only (monitored omitted, box keeps the switch). Renders stored values. */
     fun setFamilyVisibilityLevel(memberHex: String, level: VisibilityLevel) {
         val id = identity() ?: return
-        val familyIndex = _state.value.activeFamily
         _state.update { it.copy(familyVisibilityError = null, familyVisibilityNotice = null) }
-        viewModelScope.launch {
+        scope.launch {
             try {
                 val written = withContext(Dispatchers.IO) { client().setFamilyVisibility(id, memberHex, level, null) }
-                if (_state.value.activeFamily != familyIndex) return@launch
                 applyVisibilityWrite(written)
             } catch (e: Exception) {
-                if (_state.value.activeFamily != familyIndex) return@launch
                 surfaceVisibilityRefusal(e); return@launch
             }
             loadPeoplePermissions()
@@ -6062,13 +5888,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         val id = identity() ?: return
-        val familyIndex = _state.value.activeFamily
         _state.update { it.copy(familyPermissionsError = null, isFamilyAdminBusy = true) }
-        viewModelScope.launch {
+        scope.launch {
             try {
                 withContext(Dispatchers.IO) { client().setFamilyRole(id, memberHex, role, sponsorHex) }
             } catch (e: Exception) {
-                if (_state.value.activeFamily != familyIndex) return@launch
                 _state.update { it.copy(familyPermissionsError = HumanError.forThrowable(e), isFamilyAdminBusy = false) }
                 return@launch
             } finally {
@@ -6086,13 +5910,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         val id = identity() ?: return
-        val familyIndex = _state.value.activeFamily
         _state.update { it.copy(familyPermissionsError = null, isFamilyAdminBusy = true) }
-        viewModelScope.launch {
+        scope.launch {
             try {
                 withContext(Dispatchers.IO) { client().removeFamilyMember(id, memberHex) }
             } catch (e: Exception) {
-                if (_state.value.activeFamily != familyIndex) return@launch
                 _state.update { it.copy(familyPermissionsError = HumanError.forThrowable(e), isFamilyAdminBusy = false) }
                 return@launch
             } finally {
@@ -6129,13 +5951,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         val id = identity() ?: return
-        val familyIndex = _state.value.activeFamily
         _state.update { it.copy(familyPermissionsError = null, isFamilyAdminBusy = true) }
-        viewModelScope.launch {
+        scope.launch {
             try {
                 withContext(Dispatchers.IO) { client().revokeDevice(id, memberHex, device.devicePubkey) }
             } catch (e: Exception) {
-                if (_state.value.activeFamily != familyIndex) return@launch
                 _state.update { it.copy(familyPermissionsError = revokeRefusalMessage(e), isFamilyAdminBusy = false) }
                 return@launch
             } finally {
@@ -6165,15 +5985,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         val id = identity() ?: return
-        val familyIndex = _state.value.activeFamily
         _state.update { it.copy(familyPermissionsError = null, isChangingFamilyMonitoring = true) }
-        viewModelScope.launch {
+        scope.launch {
             try {
                 val stored = withContext(Dispatchers.IO) { client().setFamilyMonitoring(id, enabled) }
-                if (_state.value.activeFamily != familyIndex) return@launch
                 _state.update { it.copy(familyMonitoring = stored) }
             } catch (e: Exception) {
-                if (_state.value.activeFamily != familyIndex) return@launch
                 _state.update { it.copy(familyPermissionsError = HumanError.forThrowable(e)) }
             } finally {
                 _state.update { it.copy(isChangingFamilyMonitoring = false) }
@@ -6198,15 +6015,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         val id = identity() ?: return
-        val familyIndex = _state.value.activeFamily
         _state.update { it.copy(familyPermissionsError = null, isFamilyAdminBusy = true) }
-        viewModelScope.launch {
+        scope.launch {
             try {
                 val stored = withContext(Dispatchers.IO) { client().setHouseholdConfigFull(id, null, trimmed) }
-                if (_state.value.activeFamily != familyIndex) return@launch
                 when (val admission = householdNameAdmission(stored.householdName)) {
                     is HouseholdNameAdmission.Accepted -> {
-                        updateActiveFamily { it.copy(householdName = admission.name) }
+                        updateFamily { it.copy(householdName = admission.name) }
                         _state.update { it.copy(householdName = admission.name, enabledApps = stored.enabledApps, datasetKind = stored.datasetKind) }
                     }
                     is HouseholdNameAdmission.Absent ->
@@ -6217,7 +6032,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     }
                 }
             } catch (e: Exception) {
-                if (_state.value.activeFamily != familyIndex) return@launch
                 _state.update { it.copy(familyPermissionsError = HumanError.forThrowable(e)) }
             } finally {
                 _state.update { it.copy(isFamilyAdminBusy = false) }
@@ -6233,15 +6047,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         val id = identity() ?: return
-        val familyIndex = _state.value.activeFamily
         _state.update { it.copy(familyVisibilityError = null, familyVisibilityNotice = null) }
-        viewModelScope.launch {
+        scope.launch {
             try {
                 val written = withContext(Dispatchers.IO) { client().setFamilyVisibility(id, memberHex, current.level, monitored) }
-                if (_state.value.activeFamily != familyIndex) return@launch
                 applyVisibilityWrite(written)
             } catch (e: Exception) {
-                if (_state.value.activeFamily != familyIndex) return@launch
                 surfaceVisibilityRefusal(e); return@launch
             }
             loadPeoplePermissions()
@@ -6254,11 +6065,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun loadBackupKeyStatus() {
         val id = identity() ?: return
         if (!id.enrolled) return
-        val familyIndex = _state.value.activeFamily
-        viewModelScope.launch { loadBackupKeyStatusInternal(id, familyIndex) }
+        scope.launch { loadBackupKeyStatusInternal(id) }
     }
 
-    private suspend fun loadBackupKeyStatusInternal(id: Identity, familyIndex: Int) {
+    private suspend fun loadBackupKeyStatusInternal(id: Identity) {
         _state.update { it.copy(isBackupKeyBusy = true) }
         try {
             val status = withContext(Dispatchers.IO) {
@@ -6268,11 +6078,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     if (e.statusCode == 404) BackupKeyStatus() else throw e
                 }
             }
-            if (_state.value.activeFamily != familyIndex) return
             _state.update { it.copy(backupKeyStatus = status, backupKeyError = null) }
         } catch (e: Exception) {
             android.util.Log.w("TinyWeb", "backup key status failed: ${HumanError.detail(e)}")
-            if (_state.value.activeFamily != familyIndex) return
             _state.update { it.copy(backupKeyError = HumanError.forThrowable(e)) }
         } finally {
             _state.update { it.copy(isBackupKeyBusy = false) }
@@ -6289,8 +6097,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val guard = backupCreateGuardError(passphrase, id != null && id.enrolled)
         if (guard != null) { _state.update { it.copy(backupKeyError = guard) }; return }
         if (_state.value.isBackupKeyBusy) return
-        val familyIndex = _state.value.activeFamily
-        viewModelScope.launch {
+        scope.launch {
             _state.update { it.copy(isBackupKeyBusy = true) }
             try {
                 val now = System.currentTimeMillis() / 1000
@@ -6301,11 +6108,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     client().registerBackupKey(id, registration)
                     TinyWebBackupFile.make(id, backup.first, backup.second, passphrase, now).encoded()
                 }
-                if (_state.value.activeFamily != familyIndex) return@launch
                 _state.update { it.withPendingBackupFile(data) }
             } catch (e: Exception) {
                 android.util.Log.w("TinyWeb", "backup key create failed: ${HumanError.detail(e)}")
-                if (_state.value.activeFamily != familyIndex) return@launch
                 _state.update { it.copy(backupKeyError = backupPlainMessage(e)) }
             } finally {
                 _state.update { it.copy(isBackupKeyBusy = false) }
@@ -6333,22 +6138,19 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         if (_state.value.isBackupKeyBusy) return
-        val familyIndex = _state.value.activeFamily
-        viewModelScope.launch {
+        scope.launch {
             _state.update { it.copy(isBackupKeyBusy = true) }
             try {
                 withContext(Dispatchers.IO) { client().deleteBackupKey(id) }
-                if (_state.value.activeFamily != familyIndex) return@launch
                 _state.update { it.copy(pendingBackupFileData = null, backupKeyError = null) }
             } catch (e: Exception) {
                 android.util.Log.w("TinyWeb", "backup key remove failed: ${HumanError.detail(e)}")
-                if (_state.value.activeFamily != familyIndex) return@launch
                 _state.update { it.copy(backupKeyError = backupPlainMessage(e), isBackupKeyBusy = false) }
                 return@launch
             } finally {
                 _state.update { it.copy(isBackupKeyBusy = false) }
             }
-            loadBackupKeyStatusInternal(id, familyIndex)
+            loadBackupKeyStatusInternal(id)
         }
     }
 
@@ -6369,7 +6171,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             _state.update { it.copy(backupRecoveryError = NodeUrlGate.MISSING_MESSAGE) }
             return
         }
-        viewModelScope.launch {
+        scope.launch {
             _state.update { it.copy(isRecoveringWithBackup = true, backupRecoveryError = null) }
             try {
                 val fam = withContext(Dispatchers.IO) {
@@ -6382,16 +6184,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     val restored = Identity(keys.memberPubkey, keys.memberSeed, devicePub, deviceSec, name, "android", true, nodeUrl)
                     Family(restored, null, kind = FamilyKind.fromNodeBase(nodeUrl))
                 }
-                val fams = _state.value.families + fam
-                _state.update {
-                    it.copy(
-                        families = fams, activeFamily = fams.lastIndex, screen = Screen.HOUSE,
-                        backupRecoveryError = null, pairingCode = null, enrollmentStatus = null,
-                    )
-                }
-                groupSessions = GroupSessions(fam.identity); persist()
-                PushRegistrar.registerCurrentToken(getApplication())
-                try { loadHouseInternal() } catch (e: Exception) { /* house reload is best-effort after enrollment */ }
+                phone.addFamily(fam)
             } catch (e: Exception) {
                 android.util.Log.w("TinyWeb", "backup recovery failed: ${HumanError.detail(e)}")
                 _state.update { it.copy(backupRecoveryError = backupPlainMessage(e)) }
@@ -6401,95 +6194,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /**
-     * Removes one family's record from this phone (keys and TLS pin included).
-     * Node-side enrollment is untouched. Forgetting the active family switches
-     * to the first remaining family, or returns to the gate when none remain.
-     */
-    fun forgetFamily(index: Int) {
-        val fams = _state.value.families.toMutableList()
-        if (index !in fams.indices) return
-        val removed = fams.removeAt(index)
-        PushRegistrar.unregister(getApplication(), listOf(removed))
-        // Manifest: erase exactly the removed family's durable and
-        // cached state, whichever family is active afterwards.
-        FamilyStateManifest.eraseFamilyDurableState(getApplication(), removed.id)
-        FamilyStateManifest.eraseChatMediaForFamily(chatMediaCache, removed.id)
-        FamilyStateManifest.deleteChatMediaFiles(
-            getApplication<Application>().cacheDir, removed.id,
-        )
-        turnCaches.eraseFamily(removed.id)
-        val wasActive = index == _state.value.activeFamily
-        val newActive = when {
-            fams.isEmpty() -> 0
-            wasActive -> minOf(index, fams.lastIndex)
-            index < _state.value.activeFamily -> _state.value.activeFamily - 1
-            else -> _state.value.activeFamily
-        }
-        if (wasActive) {
-            teardownGroupCallLocal(); groupRosters.clear(); groupCallNotesSeen.clear(); groupPairIds.clear()
-            groupSessions = null; configRefusalShown = false
-            stopJoinerPresence(); stopPolling(); stopTvPolling(); cancelTvAutoOff(); stopCallPolling()
-            callMachine?.endCall(); callMachine = null; callSince = 0L; closeCallEngine()
-            if (lobbySession.isJoined) {
-                viewModelScope.launch { try { lobbySession.leave() } catch (e: Exception) { } }
-            }
-            FamilyStateManifest.deleteActiveTempFiles(getApplication())
-        }
-        val next = fams.getOrNull(newActive)?.identity
-        val missed = fams.getOrNull(newActive)?.missedCalls?.toMap() ?: emptyMap()
-        val screen = when {
-            fams.isEmpty() -> Screen.FIRST_RUN
-            next?.enrolled == true -> Screen.HOUSE
-            else -> Screen.PENDING
-        }
-        _state.update { state ->
-            if (wasActive) {
-                // Active family changed: clear exactly the manifest.
-                FamilyStateManifest.cleared(state, newActive, fams, missed, screen)
-            } else {
-                // Active family unchanged: list/index bookkeeping only
-                // (same screen/missed/pairing recompute as before).
-                state.copy(
-                    families = fams,
-                    activeFamily = newActive,
-                    missedCalls = missed,
-                    screen = screen,
-                    pairingCode = fams.getOrNull(newActive)?.pairingCode,
-                )
-            }
-        }
-        if (wasActive && next?.enrolled == true) {
-            groupSessions = GroupSessions(next)
-            syncLocationRuntime()
-            loadHouse()
-        } else if (wasActive && fams.getOrNull(newActive)?.pairingCode != null) {
-            startPolling()
-        }
-        persist()
-    }
+    /** Rows of the family list, by position; see [PhoneModel] for what each does. */
+    fun forgetFamily(index: Int) { _state.value.families.getOrNull(index)?.let { phone.forgetFamily(it.id) } }
 
-    fun switchFamily(index: Int) {
-        if (index == _state.value.activeFamily) return
-        teardownGroupCallLocal(); groupRosters.clear(); groupCallNotesSeen.clear(); groupPairIds.clear()
-        groupSessions = null; configRefusalShown = false
-        val fams = _state.value.families; val id = fams.getOrNull(index)?.identity
-        stopJoinerPresence(); stopPolling(); stopTvPolling(); cancelTvAutoOff(); stopCallPolling()
-        callMachine?.endCall(); callMachine = null; callSince = 0L; closeCallEngine()
-        if (lobbySession.isJoined) {
-            viewModelScope.launch { try { lobbySession.leave() } catch (e: Exception) { } }
-        }
-        FamilyStateManifest.deleteActiveTempFiles(getApplication())
-        val missed = fams.getOrNull(index)?.missedCalls?.toMap() ?: emptyMap()
-        val screen = if (id?.enrolled == true) Screen.HOUSE else Screen.PENDING
-        _state.update {
-            it.clearedForFamilySwitch(index, fams, missed, screen)
-        }
-        val boxUrl = NodeUrlGate.resolvedBaseUrl(id?.nodeBaseUrl.orEmpty(), _state.value.nodeUrl)
-        persist(); syncLocationRuntime()
-        if (id?.enrolled == true && boxUrl != null) loadHouse()
-        else if (fams.getOrNull(index)?.pairingCode != null && boxUrl != null) startPolling()
-    }
+    fun switchFamily(index: Int) { _state.value.families.getOrNull(index)?.let { phone.switchFamily(it.id) } }
 
     fun addFamily() = _state.update { it.copy(screen = Screen.ADD_FAMILY, pairingCode = null) }
 
@@ -6502,7 +6210,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 val admission = householdNameAdmission(stored?.householdName)
                 val acceptedName = (admission as? HouseholdNameAdmission.Accepted)?.name
                 if (acceptedName != null && family()?.displayHouseholdName != acceptedName) {
-                    updateActiveFamily { it.copy(householdName = acceptedName) }
+                    updateFamily { it.copy(householdName = acceptedName) }
                 }
                 if (admission is HouseholdNameAdmission.Refused) {
                     android.util.Log.w("TinyWeb", "household name from the family box cannot be saved on this phone; keeping the last saved name")
@@ -6524,5 +6232,5 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun resetAll() { PushRegistrar.unregister(getApplication(), _state.value.families); ActiveCallRegistry.clear(); stopPolling(); stopCallPolling(); teardownGroupCallLocal(); groupRosters.clear(); groupCallNotesSeen.clear(); groupPairIds.clear(); cancelTvAutoOff(); callMachine = null; closeCallEngine(); stopJoinerPresence(); stopParentPresence(); unregisterWhileListener(); try { LocationService.sync(getApplication()) } catch (e: Exception) { }; knownPending.clear(); sightings = emptyList(); FamilyStateManifest.clearAllDurableState(getApplication()); FamilyStateManifest.clearAllTempFiles(getApplication()); turnCaches.clearAll(); chatMediaCache.clear(); if (lobbySession.isJoined) { viewModelScope.launch { try { lobbySession.leave() } catch (e: Exception) { } } }; store.clear(); try { getApplication<Application>().stopService(android.content.Intent(getApplication(), LocationService::class.java)) } catch (e: Exception) { }; groupSessions = null; _state.update { UiState(nodeUrl = it.nodeUrl) } }
+    fun resetAll() = phone.resetAll()
 }

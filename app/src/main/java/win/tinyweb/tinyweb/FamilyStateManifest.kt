@@ -3,30 +3,12 @@ package win.tinyweb.tinyweb
 import android.content.Context
 import android.content.SharedPreferences
 import java.io.File
-import win.tinyweb.wire.CallSnapshot
 import win.tinyweb.wire.TurnCredentialsCache
 
 /**
- * The one declared list of what a family owns on this phone
- * (brief `BRIEF-shim-switch-forget-manifest-android`, shim audit
- * CB-4/CS-7/T6/T9). Switch and forget both clear exactly this
- * manifest through this owner; no call site keeps its own clear list.
- *
- * Classification of every [UiState] field, exactly once:
- * - Per-family projection: reset to its `UiState` default whenever the
- *   active family changes or the active family is forgotten (see
- *   [cleared]). This includes monitoring, TV/watch, games, chat media,
- *   badges, call/group-call/lobby projections, street, and photo wall.
- * - Re-derived from the target [Family] record: `pairingCode`,
- *   `parentInviteId`/`parentInviteCreatedAt`, `householdName`,
- *   `missedCalls`, `nodeUrl`.
- * - Global device state, kept: `families` (set from the caller's list),
- *   `storeFatalMessage` (device store health), and the pre-join
- *   scanner/remote-join flow (`entryRoute`, `scanMessage`,
- *   `setupFresh`, `scannedJoinInvite`, `scannedInviteId`,
- *   `remoteJoinLink`, `remoteJoinError`, `remoteJoinPreview`,
- *   `remoteJoinPreviewFailed`), which has no family owner yet.
- * A new `UiState` field must be classified here in the same change.
+ * What a family keeps on this phone outside its own [AppViewModel], and
+ * how forgetting it erases that. Nothing on screen is listed here: each
+ * family has its own model ([PhoneModel]), so switching clears nothing.
  *
  * Durable per-family stores: the `Family` record itself belongs to
  * `FamilyStore` (the single writer; forget drops the record through
@@ -41,201 +23,11 @@ import win.tinyweb.wire.TurnCredentialsCache
  * key deleted) so committed in-flight games keep their secret;
  * writes only ever use the owner-keyed format.
  *
- * In-memory caches gain owners here: TURN credentials are cached per
- * family id ([TurnCaches]), decrypted chat-media bytes and files are
- * keyed by family id + blob id. Owner-keyed caches cannot paint
- * another family because reads resolve under the active family only;
- * forget erases the removed family's entries either way.
+ * TURN credentials and decrypted chat-media bytes are held by the
+ * family's own model and go with it; decrypted media files are named by
+ * family id + blob id.
  */
 object FamilyStateManifest {
-
-    // MARK: UiState projection (active-family view)
-
-    /**
-     * [state] cleared for [index] in [families]: every per-family
-     * projection field back to its default, record-owned fields
-     * re-derived from the target family, declared global fields kept.
-     * Used by family switch and by forgetting the active family.
-     */
-    fun cleared(
-        state: UiState,
-        index: Int,
-        families: List<Family>,
-        missedCalls: Map<String, MissedCallNote>,
-        screen: Screen,
-    ): UiState {
-        val activeFam = families.getOrNull(index)
-        val resolvedNode = win.tinyweb.wire.NodeUrlGate.resolvedBaseUrl(
-            activeFam?.identity?.nodeBaseUrl.orEmpty(),
-            "",
-        )
-        val missingNode = activeFam?.identity?.enrolled == true && resolvedNode == null
-        val missingMessage = win.tinyweb.wire.NodeUrlGate.MISSING_MESSAGE
-        return state.copy(
-            families = families,
-            activeFamily = index,
-            screen = screen,
-            nodeUrl = resolvedNode.orEmpty(),
-            busy = false,
-            error = if (missingNode) missingMessage else null,
-            notice = null,
-            enrollmentStatus = null,
-            members = emptyList(),
-            groups = emptyList(),
-            conversations = emptyList(),
-            bulletin = null,
-            badges = emptyMap(),
-            chatTitle = "",
-            chatContext = "",
-            chatGroup = null,
-            chatPartner = null,
-            bedroomMember = null,
-            chatLines = emptyList(),
-            replyTo = null,
-            events = emptyList(),
-            rsvpsByEvent = emptyMap(),
-            rsvpErrorsByEvent = emptyMap(),
-            rsvpPostingEventIds = emptySet(),
-            chores = emptyList(),
-            choresError = null,
-            choreNotice = null,
-            chorePostingIds = emptySet(),
-            familyRoles = emptyList(),
-            announcements = emptyList(),
-            announcementsError = null,
-            intercomNotice = null,
-            enabledApps = null,
-            configWarning = false,
-            configRefusal = null,
-            houseLoadBanner = if (missingNode) missingMessage else null,
-            bleJoinerMessage = null,
-            bleParentMessage = null,
-            nearbyJoiners = emptyList(),
-            isPresenceApproving = false,
-            approvingAddress = null,
-            joinApprovalStatus = null,
-            expectedJoinerName = null,
-            locations = emptyList(),
-            placeNames = emptyMap(),
-            locationMessage = null,
-            mapFocusMemberHex = null,
-            watchItems = emptyList(),
-            watchProgress = emptyMap(),
-            watchWarning = null,
-            watchAdd = WatchAddState(),
-            posters = emptyMap(),
-            tvState = null,
-            couchSeats = emptyList(),
-            couchChat = emptyList(),
-            tvRefusal = null,
-            tvNotice = null,
-            tvSeated = false,
-            tvPlayerItem = null,
-            tvPlayerUrl = null,
-            call = CallSnapshot(),
-            missedNotes = emptyList(),
-            voiceNoteOffer = null,
-            playingVoiceNoteCallId = null,
-            callMuted = false,
-            callCameraOn = true,
-            callSpeakerOn = false,
-            callError = null,
-            callQualityLabel = "",
-            callPath = "",
-            groupCallLiveByGroup = emptyMap(),
-            groupCallSummaries = emptyMap(),
-            inGroupCall = false,
-            lobbyOccupants = emptyList(),
-            inLobby = false,
-            lobbyMuted = false,
-            lobbyError = null,
-            lobbyAudioRoute = CallAudioPolicy.LOBBY_DEFAULT_ROUTE,
-            groupCallGroupIdHex = "",
-            groupCallTiles = emptyList(),
-            groupCallError = null,
-            games = emptyList(),
-            openGameIdHex = "",
-            gameChat = emptyList(),
-            gameError = null,
-            groupCallMinimized = false,
-            syncStatus = null,
-            syncStatusError = null,
-            familyVisibility = emptyList(),
-            familyVisibilityMonitoringEnabled = null,
-            familyMonitoring = null,
-            isChangingFamilyMonitoring = false,
-            familyPermissionsError = null,
-            householdDevices = emptyList(),
-            householdFounderHex = null,
-            datasetKind = null,
-            isFamilyAdminBusy = false,
-            familyVisibilityError = null,
-            familyVisibilityNotice = null,
-            monitoringFlagCounts = emptyMap(),
-            monitoringPersonHex = "",
-            monitoringMemberHex = "",
-            monitoringMemberName = "",
-            monitoringLevel = null,
-            monitoringConversations = emptyList(),
-            monitoringFlags = emptyList(),
-            monitoringFeed = emptyList(),
-            monitoringTexts = emptyMap(),
-            monitoringPreviews = emptyMap(),
-            monitoringNotViewable = false,
-            monitoringError = null,
-            monitoringThreadGroupHex = "",
-            monitoringThreadRecords = emptyList(),
-            monitoringThreadTexts = emptyMap(),
-            monitoringThreadReachedStart = false,
-            monitoringThreadError = null,
-            monitoringThreadNote = null,
-            monitoringHighlightId = null,
-            monitoringThreadTargetMessageId = null,
-            monitoringThreadTargetRecordId = null,
-            monitoringThreadTargetIsJumpable = true,
-            wallPosts = emptyList(),
-            wallPhotos = emptyList(),
-            unseenPhotoCount = 0,
-            photoWallError = null,
-            wallPhotoPostError = null,
-            isPostingWallPhoto = false,
-            feedComments = emptyMap(),
-            feedCommentErrors = emptyMap(),
-            photoImages = emptyMap(),
-            wallPhotoFailedIds = emptySet(),
-            photoDetailBlobId = "",
-            chatMediaByBlob = emptyMap(),
-            chatMediaImages = emptyMap(),
-            chatMediaVideoUris = emptyMap(),
-            isSendingChatMedia = false,
-            remoteAddEnabled = null,
-            remoteInviteStatus = null,
-            remoteInviteWords = null,
-            remoteInviteLink = null,
-            remoteInviteError = null,
-            isRemoteInviteBusy = false,
-            backupKeyStatus = null,
-            backupKeyError = null,
-            isBackupKeyBusy = false,
-            pendingBackupFileData = null,
-            backupRecoveryError = null,
-            isRecoveringWithBackup = false,
-            neighborhoodMembers = emptyList(),
-            cachedClanConfig = null,
-            neighborhoodMembersError = null,
-            streetFounderHex = "",
-            streetVisit = null,
-            streetVisitError = null,
-            streetVisitBusy = false,
-            hostPendingVisits = emptyList(),
-            streetVisitNotice = null,
-            pairingCode = activeFam?.pairingCode,
-            parentInviteId = activeFam?.parentInviteId,
-            parentInviteCreatedAt = activeFam?.parentInviteCreatedAt ?: 0L,
-            householdName = activeFam?.displayHouseholdName,
-            missedCalls = missedCalls,
-        )
-    }
 
     // MARK: Durable prefs (game secrets, photo-seen marker)
 

@@ -45,6 +45,11 @@ object PlaceNames {
     } catch (e: Exception) { null }
 }
 
+/** This record with [other]'s publish state, when that is the newer of the two. */
+fun Family.withNewerLocationState(other: Family): Family =
+    if (other.locationStamp <= locationStamp) this
+    else copy(locationStamp = other.locationStamp, locLastLat = other.locLastLat, locLastLon = other.locLastLon, locLastPublishedAt = other.locLastPublishedAt)
+
 /**
  * Publishes fixes for families whose mode matches [modes]. Owns the
  * per-family monotonic stamp and last-published state on disk, so the
@@ -68,13 +73,12 @@ class LocationPublisher(context: Context) {
         }
         if (families.isEmpty()) return emptyList()
         val updated = mutableListOf<Family>()
-        val next = families.map { fam ->
-            if (!fam.identity.enrolled || fam.locationMode !in modes) return@map fam
-            if (!PublishPolicy.shouldPublish(fam.locLastLat, fam.locLastLon, fam.locLastPublishedAt, latitude, longitude, now)) return@map fam
-            val published = publish(fam, latitude, longitude, accuracyMeters, sharingOff = false, now) ?: return@map fam
-            updated.add(published); published
+        for (fam in families) {
+            if (!fam.identity.enrolled || fam.locationMode !in modes) continue
+            if (!PublishPolicy.shouldPublish(fam.locLastLat, fam.locLastLon, fam.locLastPublishedAt, latitude, longitude, now)) continue
+            publish(fam, latitude, longitude, accuracyMeters, sharingOff = false, now)?.let { updated.add(it) }
         }
-        if (updated.isNotEmpty()) store.enqueueSave(next, store.activeIndex())
+        if (updated.isNotEmpty()) store.enqueueSave(stampedWith(updated), store.activeIndex())
         return updated
     }
 
@@ -90,8 +94,17 @@ class LocationPublisher(context: Context) {
             return null
         }
         val updated = publish(family, 0.0, 0.0, 0.0, sharingOff = true, now) ?: return null
-        store.enqueueSave(families.map { if (it.id == family.id) updated else it }, store.activeIndex())
+        store.enqueueSave(stampedWith(listOf(updated)), store.activeIndex())
         return updated
+    }
+
+    /**
+     * The saved families as they are NOW with only [published]'s stamps
+     * added. Sending took time: a family forgotten or changed meanwhile
+     * must not be put back by the list this started from.
+     */
+    private fun stampedWith(published: List<Family>): List<Family> = store.loadAll().map { saved ->
+        published.firstOrNull { it.id == saved.id }?.let { saved.withNewerLocationState(it) } ?: saved
     }
 
     private fun publish(fam: Family, lat: Double, lon: Double, acc: Double, sharingOff: Boolean, now: Long): Family? {

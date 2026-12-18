@@ -9,18 +9,10 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import win.tinyweb.wire.CallPhase
-import win.tinyweb.wire.ChatMediaState
-import win.tinyweb.wire.CallSnapshot
-import win.tinyweb.wire.EntryRoute
 import win.tinyweb.wire.Identity
-import win.tinyweb.wire.NodeGroup
-import win.tinyweb.wire.NodeUser
-import win.tinyweb.wire.RemoteInviteLink
-import win.tinyweb.wire.RemoteSealedPayload
 import win.tinyweb.wire.TurnCredentials
 
-/** One manifest owns switch + forget (brief `BRIEF-shim-switch-forget-manifest-android`). */
+/** What a family keeps on the phone outside its model, and forgetting it. */
 class FamilyStateManifestTest {
 
     private fun source(fileName: String): String {
@@ -37,222 +29,6 @@ class FamilyStateManifestTest {
             Identity.generate(name).copy(enrolled = true, nodeBaseUrl = url),
             null,
         )
-
-    // MARK: UiState projection cleared exactly by the manifest
-
-    @Test
-    fun clearedResetsPerFamilyFieldsAndKeepsDeclaredGlobals() {
-        val old = family("Old", "https://a.test/api")
-        val target = Family(
-            identity = Identity.generate("Target").copy(enrolled = true, nodeBaseUrl = "https://b.test/api"),
-            recoverySecretHex = null,
-            pairingCode = "pair-b",
-            parentInviteId = "invite-b",
-            parentInviteCreatedAt = 7L,
-            householdName = "Bee House",
-        )
-        val fams = listOf(old, target)
-        val missed = mapOf("aa" to MissedCallNote("aa", 3L, true))
-        val seeded = UiState(
-            families = fams,
-            // Declared global device state: must survive untouched.
-            storeFatalMessage = "fatal-junk",
-            entryRoute = EntryRoute.Setup("https://junk.test"),
-            scanMessage = "junk",
-            setupFresh = true,
-            scannedJoinInvite = "junk",
-            scannedInviteId = "junk",
-            remoteJoinLink = RemoteInviteLink(null, "junk", "junk"),
-            remoteJoinError = "junk",
-            remoteJoinPreview = RemoteSealedPayload(
-                inviteId = "junk", householdId = "junk", role = "user",
-                membershipKind = "resident", sponsor = "junk", issuer = "junk",
-                expiresAt = 1L, signature = "junk",
-            ),
-            remoteJoinPreviewFailed = true,
-            // Per-family projection junk: must all reset to defaults.
-            busy = true,
-            error = "junk",
-            notice = "junk",
-            enrollmentStatus = "junk",
-            members = listOf(NodeUser("aa", "A")),
-            groups = listOf(NodeGroup("gg", "G", "cc", listOf("aa"))),
-            bulletin = NodeGroup("bb", "B", "cc", listOf("aa")),
-            badges = mapOf("aa" to 3),
-            chatTitle = "junk",
-            chatContext = "junk",
-            chatGroup = NodeGroup("gg", "G", "cc", listOf("aa")),
-            chatPartner = NodeUser("aa", "A"),
-            bedroomMember = NodeUser("bb", "B"),
-            rsvpErrorsByEvent = mapOf("ev" to "junk"),
-            rsvpPostingEventIds = setOf("ev"),
-            choresError = "junk",
-            choreNotice = "junk",
-            chorePostingIds = setOf("co"),
-            announcementsError = "junk",
-            intercomNotice = "junk",
-            configWarning = true,
-            configRefusal = "junk",
-            houseLoadBanner = "junk",
-            bleJoinerMessage = "junk",
-            bleParentMessage = "junk",
-            nearbyJoiners = listOf(
-                NearbyJoinerUi(address = "a", displayName = "d", bandLabel = "b", isWeak = false, rssi = -1),
-            ),
-            isPresenceApproving = true,
-            approvingAddress = "junk",
-            joinApprovalStatus = "junk",
-            placeNames = mapOf("k" to "v"),
-            locationMessage = "junk",
-            mapFocusMemberHex = "junk",
-            watchWarning = "junk",
-            watchAdd = WatchAddState(phase = "copying", percent = 9, message = "junk"),
-            tvRefusal = "junk",
-            tvNotice = "junk",
-            tvSeated = true,
-            tvPlayerUrl = "junk",
-            call = CallSnapshot(phase = CallPhase.OUTGOING, callIdHex = "junk"),
-            playingVoiceNoteCallId = "junk",
-            callMuted = true,
-            callCameraOn = false,
-            callSpeakerOn = true,
-            callError = "junk",
-            callQualityLabel = "junk",
-            callPath = "junk",
-            inGroupCall = true,
-            inLobby = true,
-            lobbyMuted = true,
-            lobbyError = "junk",
-            lobbyAudioRoute = CallAudioPolicy.LobbyAudioRoute.EARPIECE,
-            groupCallGroupIdHex = "junk",
-            groupCallError = "junk",
-            openGameIdHex = "junk",
-            gameError = "junk",
-            groupCallMinimized = true,
-            syncStatusError = "junk",
-            familyVisibilityMonitoringEnabled = true,
-            isChangingFamilyMonitoring = true,
-            familyPermissionsError = "junk",
-            householdFounderHex = "junk",
-            isFamilyAdminBusy = true,
-            familyVisibilityError = "junk",
-            familyVisibilityNotice = "junk",
-            monitoringFlagCounts = mapOf("aa" to 2),
-            monitoringPersonHex = "junk",
-            monitoringMemberHex = "junk",
-            monitoringMemberName = "junk",
-            monitoringNotViewable = true,
-            monitoringError = "junk",
-            monitoringThreadGroupHex = "junk",
-            monitoringThreadReachedStart = true,
-            monitoringThreadError = "junk",
-            monitoringThreadNote = "junk",
-            monitoringHighlightId = 9L,
-            monitoringThreadTargetMessageId = "junk",
-            monitoringThreadTargetRecordId = 9L,
-            monitoringThreadTargetIsJumpable = false,
-            unseenPhotoCount = 5,
-            photoWallError = "junk",
-            wallPhotoPostError = "junk",
-            isPostingWallPhoto = true,
-            photoDetailBlobId = "junk",
-            chatMediaByBlob = mapOf("blob" to ChatMediaResolutionUi(ChatMediaState.READY)),
-            chatMediaVideoUris = mapOf("blob" to "file:///junk"),
-            isSendingChatMedia = true,
-            remoteAddEnabled = true,
-            remoteInviteWords = listOf("w"),
-            remoteInviteLink = "junk",
-            remoteInviteError = "junk",
-            isRemoteInviteBusy = true,
-            backupKeyError = "junk",
-            isBackupKeyBusy = true,
-            pendingBackupFileData = "junk",
-            backupRecoveryError = "junk",
-            isRecoveringWithBackup = true,
-            neighborhoodMembersError = "junk",
-            streetFounderHex = "junk",
-            streetVisitError = "junk",
-            streetVisitBusy = true,
-            streetVisitNotice = "junk",
-        )
-        val cleared = seeded.clearedForFamilySwitch(1, fams, missed, Screen.HOUSE)
-        val expected = UiState(
-            families = fams,
-            activeFamily = 1,
-            screen = Screen.HOUSE,
-            nodeUrl = "https://b.test/api",
-            storeFatalMessage = "fatal-junk",
-            entryRoute = EntryRoute.Setup("https://junk.test"),
-            scanMessage = "junk",
-            setupFresh = true,
-            scannedJoinInvite = "junk",
-            scannedInviteId = "junk",
-            remoteJoinLink = RemoteInviteLink(null, "junk", "junk"),
-            remoteJoinError = "junk",
-            remoteJoinPreview = RemoteSealedPayload(
-                inviteId = "junk", householdId = "junk", role = "user",
-                membershipKind = "resident", sponsor = "junk", issuer = "junk",
-                expiresAt = 1L, signature = "junk",
-            ),
-            remoteJoinPreviewFailed = true,
-            pairingCode = "pair-b",
-            parentInviteId = "invite-b",
-            parentInviteCreatedAt = 7L,
-            householdName = "Bee House",
-            missedCalls = missed,
-        )
-        assertEquals(expected, cleared)
-    }
-
-    @Test
-    fun everyUiStateFieldIsClassifiedInTheManifest() {
-        val vm = source("AppViewModel.kt")
-        val uiStart = vm.indexOf("data class UiState(")
-        val uiEnd = vm.indexOf("\n) {", uiStart)
-        val params = Regex("""\bval (\w+):""").findAll(vm.substring(uiStart, uiEnd))
-            .map { it.groupValues[1] }.toSet()
-        val manifest = source("FamilyStateManifest.kt")
-        val clearedFn = manifest.substring(
-            manifest.indexOf("fun cleared("),
-            manifest.indexOf("// MARK: Durable prefs"),
-        )
-        val assigned = Regex("""(?m)^\s+(\w+) =""").findAll(clearedFn)
-            .map { it.groupValues[1] }.toSet()
-        // Declared global keepers (manifest KDoc): pre-join device flow
-        // with no family owner yet, plus the store-fatal gate.
-        val globalKept = setOf(
-            "storeFatalMessage", "entryRoute", "scanMessage", "setupFresh",
-            "scannedJoinInvite", "scannedInviteId", "remoteJoinLink",
-            "remoteJoinError", "remoteJoinPreview", "remoteJoinPreviewFailed",
-        )
-        val unclassified = params - assigned - globalKept
-        assertTrue("unclassified UiState fields: $unclassified", unclassified.isEmpty())
-        val doubleClassified = globalKept.intersect(assigned)
-        assertTrue("fields both kept-global and cleared: $doubleClassified", doubleClassified.isEmpty())
-        assertTrue(globalKept.all { it in params })
-    }
-
-    @Test
-    fun switchAndForgetRouteThroughTheOneManifestOwner() {
-        val vm = source("AppViewModel.kt")
-        val switchFn = vm.substring(vm.indexOf("fun switchFamily"))
-            .substringBefore("fun addFamily")
-        assertTrue(switchFn.contains("clearedForFamilySwitch("))
-        assertFalse("switch keeps no private call-site clear list", switchFn.contains("CallSnapshot()"))
-        val forgetFn = vm.substring(vm.indexOf("fun forgetFamily"))
-            .substringBefore("fun switchFamily")
-        assertTrue(forgetFn.contains("FamilyStateManifest.cleared("))
-        assertTrue(forgetFn.contains("eraseFamilyDurableState"))
-        assertTrue(forgetFn.contains("eraseChatMediaForFamily"))
-        assertTrue(forgetFn.contains("turnCaches.eraseFamily"))
-        assertTrue(forgetFn.contains("deleteChatMediaFiles"))
-        val resetFn = vm.substring(vm.indexOf("fun resetAll()"))
-        assertTrue(resetFn.contains("clearAllDurableState"))
-        assertTrue(resetFn.contains("clearAllTempFiles"))
-        assertTrue(resetFn.contains("turnCaches.clearAll()"))
-        assertTrue(resetFn.contains("chatMediaCache.clear()"))
-        assertTrue(source("SettingsScoping.kt").contains("FamilyStateManifest.cleared(this"))
-    }
 
     // MARK: Owner-keyed durable prefs
 
@@ -282,7 +58,7 @@ class FamilyStateManifestTest {
         )
     }
 
-    private class FakePrefs : SharedPreferences {
+    internal class FakePrefs : SharedPreferences {
         val backing = mutableMapOf<String, Any?>()
         override fun getAll(): MutableMap<String, *> = backing
         override fun getString(key: String, defValue: String?): String? =

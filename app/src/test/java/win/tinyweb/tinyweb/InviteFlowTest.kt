@@ -64,24 +64,4 @@ class InviteFlowTest {
         assertEquals(EntryRoute.Invite(node, inviteId), EntryCode.parse(payload))
     }
 
-    @Test
-    fun abandonClearsScannedInviteId() {
-        val pending = Family(
-            Identity(
-                ByteArray(32) { 1 }, ByteArray(32) { 1 },
-                ByteArray(32) { 2 }, ByteArray(32) { 2 },
-                "Joiner", "android", false, "https://dev.tinyweb.win/api",
-            ),
-            null, pairingCode = "CODE-1", pairingCertHex = "ab",
-        )
-        val state = UiState(
-            families = listOf(pending), activeFamily = 0,
-            screen = Screen.PENDING, pairingCode = "CODE-1", enrollmentStatus = "pending",
-            scannedInviteId = inviteId,
-        )
-        val next = state.afterAbandonJoin()
-        assertEquals(Screen.FIRST_RUN, next.screen)
-        assertNull(next.scannedInviteId)
-        assertNull(next.pairingCode)
-    }
 }

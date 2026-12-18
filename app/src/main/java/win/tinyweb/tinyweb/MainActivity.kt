@@ -136,7 +136,6 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -174,7 +173,7 @@ import java.util.Date
 import java.util.Locale
 
 class MainActivity : ComponentActivity() {
-    private val appViewModel: AppViewModel by lazy { androidx.lifecycle.ViewModelProvider(this)[AppViewModel::class.java] }
+    private val phone: PhoneModel by lazy { androidx.lifecycle.ViewModelProvider(this)[PhoneViewModel::class.java].phone }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -197,7 +196,7 @@ class MainActivity : ComponentActivity() {
                 // call overlay) draws under the status bar. The surface
                 // background still fills the inset area; only content is held below it.
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-                    Box(Modifier.fillMaxSize().statusBarsPadding()) { TinyWebApp(appViewModel) }
+                    Box(Modifier.fillMaxSize().statusBarsPadding()) { TinyWebApp(phone) }
                 }
             }
         }
@@ -216,23 +215,24 @@ class MainActivity : ComponentActivity() {
     private fun handleRemoteIntent(intent: android.content.Intent?) {
         val raw = intent?.dataString ?: return
         if (!raw.contains("/remote/")) return
-        appViewModel.handleRemoteInviteText(raw)
+        phone.current.value.handleRemoteInviteText(raw)
     }
 
     /** K24: a call wake's full-screen intent hands its call id to the call engine paths. */
     private fun handleWakeIntent(intent: android.content.Intent?) {
         val callIdHex = intent?.getStringExtra(CallWakeNotifier.EXTRA_WAKE_CALL_ID) ?: return
         intent.removeExtra(CallWakeNotifier.EXTRA_WAKE_CALL_ID)
-        appViewModel.handleCallWake(callIdHex)
+        phone.handleCallWake(callIdHex)
     }
 }
 
 private fun fmtTime(ts: Long): String = SimpleDateFormat("EEE HH:mm", Locale.getDefault()).format(Date(ts * 1000))
 private fun fmtEvent(ts: Long): String = SimpleDateFormat("EEE d MMM HH:mm", Locale.getDefault()).format(Date(ts * 1000))
 
+/** The app: whichever family the phone has on screen, each with its own screen state. */
 @Composable
-fun TinyWebApp(vm: AppViewModel = viewModel()) {
-    val s by vm.state.collectAsState()
+fun TinyWebApp(phone: PhoneModel) {
+    val vm by phone.current.collectAsState()
     // K24: call wake notifications need POST_NOTIFICATIONS on Android 13+;
     // requested once, in the same launcher style as the other permissions.
     val notifContext = androidx.compose.ui.platform.LocalContext.current
@@ -247,6 +247,12 @@ fun TinyWebApp(vm: AppViewModel = viewModel()) {
             notifLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
         }
     }
+    androidx.compose.runtime.key(vm) { FamilyApp(vm) }
+}
+
+@Composable
+private fun FamilyApp(vm: AppViewModel) {
+    val s by vm.state.collectAsState()
     // System back goes up one level (see Navigation.kt); only at the
     // House home / untouched first-run is it left to the system to exit.
     // A live call overlay swallows it so a call is never hung up by back.

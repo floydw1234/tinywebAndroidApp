@@ -70,10 +70,6 @@ fun List<NearbyJoinerUi>.withApprovalKind(address: String, kind: String): List<N
 fun List<NearbyJoinerUi>.withApprovalSponsor(address: String, sponsorHex: String?): List<NearbyJoinerUi> =
     map { if (it.address == address) it.copy(selectedSponsorHex = sponsorHex) else it }
 
-/** Families left after abandoning the pending join at [active]: that not-yet-enrolled entry is dropped, enrolled families are untouched. */
-fun familiesAfterAbandoningPending(families: List<Family>, active: Int): List<Family> =
-    families.filterIndexed { index, family -> !(index == active && !family.identity.enrolled) }
-
 /**
  * True when the scanned-code name step is presented as a sheet: the current
  * identity is enrolled and a scan has produced an entry route. Unenrolled
@@ -115,34 +111,5 @@ fun UiState.withScannedEntryRoute(route: win.tinyweb.wire.EntryRoute): UiState {
             scannedJoinInvite = null, scanMessage = null, setupFresh = null, screen = nameStepScreen,
             notice = "Nearly there — we just need your name.",
         )
-    }
-}
-
-/**
- * State after abandoning a pending join. An enrolled active family is left
- * alone; otherwise the pending entry is dropped and the UI lands on the
- * enrolled family's house if one remains, else the first-run screen.
- */
-fun UiState.afterAbandonJoin(): UiState {
-    if (identity?.enrolled == true) return this
-    val remaining = familiesAfterAbandoningPending(families, activeFamily)
-    val enrolledIndex = remaining.indexOfFirst { it.identity.enrolled }
-    val cleared = copy(
-        families = remaining,
-        pairingCode = null,
-        enrollmentStatus = null,
-        busy = false,
-        error = null,
-        notice = null,
-        bleJoinerMessage = null,
-        entryRoute = null,
-        scannedJoinInvite = null,
-        scannedInviteId = null,
-        scanMessage = null,
-    )
-    return if (enrolledIndex >= 0) {
-        cleared.copy(activeFamily = enrolledIndex, screen = Screen.HOUSE)
-    } else {
-        cleared.copy(activeFamily = 0, screen = Screen.FIRST_RUN)
     }
 }
