@@ -186,9 +186,12 @@ enum class PresenceBluetoothState {
 // ---- First-scan entry codes (mirror of iOS QRPayload.swift) ------
 
 sealed class EntryRoute {
-    data class Setup(val nodeUrl: String) : EntryRoute()
-    data class Join(val nodeUrl: String, val inviteCode: String) : EntryRoute()
-    data class Invite(val nodeUrl: String, val inviteId: String) : EntryRoute()
+    /** The box the scanned code names: the only one this entry may talk to. */
+    abstract val nodeUrl: String
+
+    data class Setup(override val nodeUrl: String) : EntryRoute()
+    data class Join(override val nodeUrl: String, val inviteCode: String) : EntryRoute()
+    data class Invite(override val nodeUrl: String, val inviteId: String) : EntryRoute()
 }
 
 enum class EntryCodeError(val plainMessage: String) {
