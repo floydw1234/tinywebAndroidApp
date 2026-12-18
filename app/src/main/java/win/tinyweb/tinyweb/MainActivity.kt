@@ -1499,7 +1499,7 @@ private fun LivingRoomScreen(vm: AppViewModel, s: UiState) {
             // No voice lobby in the living room (William,
             // Nov 20, 2026): the lobby lives in the game
             // room only. The bulletin card above is chat.
-        } ?: Text("No bulletin yet — it is created once a second member joins.")
+        } ?: Text(if (vm.isClan()) "No bulletin board yet. The neighborhood's box sets it up, and it will appear here once it's ready." else "No family chat yet. Your family box sets it up, and it will appear here once it's ready.")
         Text("Other groups", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
         s.groups.filter { it.groupIdHex != s.bulletin?.groupIdHex }.forEach { g ->
             Card(onClick = { vm.openGroupChat(g) }, modifier = Modifier.fillMaxWidth()) { Column(Modifier.padding(14.dp)) {
@@ -3700,13 +3700,23 @@ private fun GroupMembersDialog(vm: AppViewModel, s: UiState, group: win.tinyweb.
                         Text(vm.memberDisplayName(hex), modifier = Modifier.weight(1f))
                         if (hex.equals(meHex, ignoreCase = true)) {
                             Text("You", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        } else {
+                        } else if (!live.isBulletin) {
                             TextButton(onClick = { memberToRemove = hex }) { Text("Remove", color = MaterialTheme.colorScheme.error) }
                         }
                     }
                 }
-                TextButton(onClick = { showAdd = true }) { IconText(Icons.Filled.PersonAdd, "Add people") }
-                if (meHex != null && live.membersHex.any { it.equals(meHex, ignoreCase = true) }) {
+                if (live.isBulletin) {
+                    // The box keeps the bulletin's members in step with
+                    // the family (or roster) and refuses hand edits.
+                    Text(
+                        if (vm.isClan()) "Everyone in the neighborhood is on this board. It follows the neighborhood's families, so nobody is added or removed by hand."
+                        else "Everyone in the family is in this chat. It follows who is in the family, so nobody is added or removed by hand.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    TextButton(onClick = { showAdd = true }) { IconText(Icons.Filled.PersonAdd, "Add people") }
+                }
+                if (!live.isBulletin && meHex != null && live.membersHex.any { it.equals(meHex, ignoreCase = true) }) {
                     HorizontalDivider()
                     TextButton(onClick = { showLeave = true }) { Text("Leave group", color = MaterialTheme.colorScheme.error) }
                 }

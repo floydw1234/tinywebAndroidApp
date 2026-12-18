@@ -447,21 +447,14 @@ fun isBulletinGroup(group: NodeGroup, bulletin: NodeGroup?): Boolean =
     bulletin != null && group.groupIdHex.equals(bulletin.groupIdHex, ignoreCase = true)
 
 /**
- * The family bulletin, matching iOS `House.bulletinGroup`: the first
- * group whose members contain every known member (a subset match —
- * the group may hold extra members), else the first group, else null
- * when there are no groups. With no known members, the first group.
- * Selection only: this never creates a group.
+ * The bulletin, matching iOS `House.bulletinGroup`: the group the box
+ * marks as this dataset's own (`"bulletin": true`) — the family's
+ * Living Room chat or the neighborhood's Bulletin Board. The box
+ * creates it and keeps its members in step with the family or roster,
+ * so the phone never guesses from member sets: a hand-made group is
+ * never promoted. Null until the box has one. Selection only.
  */
-fun bulletinGroup(groups: List<NodeGroup>, users: List<NodeUser>): NodeGroup? {
-    if (groups.isEmpty()) return null
-    val memberKeys = users.map { it.pubkeyHex.lowercase() }.toSet()
-    if (memberKeys.isNotEmpty()) {
-        val allFamily = groups.firstOrNull { g -> memberKeys.all { key -> g.membersHex.any { it.equals(key, ignoreCase = true) } } }
-        if (allFamily != null) return allFamily
-    }
-    return groups.first()
-}
+fun bulletinGroup(groups: List<NodeGroup>): NodeGroup? = groups.firstOrNull { it.isBulletin }
 
 /**
  * True when the full-screen group-call surface should show. Real
@@ -1800,9 +1793,8 @@ class AppViewModel(
                 }
             },
             HouseStep("Bulletin", idempotent = true) {
-                val effUsers = users ?: _state.value.members
                 val effGroups = groups ?: _state.value.groups
-                val b = bulletinGroup(effGroups, effUsers)
+                val b = bulletinGroup(effGroups)
                 bulletin = b
                 _state.update { it.copy(groups = effGroups, bulletin = b) }
             },
