@@ -501,12 +501,15 @@ fun houseAnnouncementBanner(announcements: List<NodeAnnouncement>, dismissedId: 
  * order, or null when the announcement may be posted. The
  * 500-character rule counts the trimmed text's characters.
  */
+/** Shown when a knock is tried before the family's founder is known. */
+const val FAMILY_NOT_LOADED_FOR_KNOCK = "Your family's details are still loading. Try knocking again in a moment."
+
 fun announcementPostNotice(text: String, isParent: Boolean, hasClient: Boolean, isClan: Boolean = false): String? {
     val trimmed = text.trim()
     return when {
         trimmed.isEmpty() -> "Write something to announce."
         trimmed.length > Announcements.MAX_TEXT_LENGTH -> "That announcement is too long."
-        !isParent -> if (isClan) "Only clan admins can post announcements." else "Only parents can use the intercom."
+        !isParent -> if (isClan) "Only a family's founder can post announcements in the neighborhood." else "Only parents can use the intercom."
         !hasClient -> "Not connected to the family box."
         else -> null
     }
@@ -1495,8 +1498,21 @@ class AppViewModel(
     /** True when the active family is a clan (neighborhood) space (P5). */
     fun isClan(): Boolean = _state.value.isClanSpace()
 
-    /** Clan-admin gate: founder/super_user in the CLAN roster (familyRoles are fetched from the clan dataset). */
-    fun iAmClanAdmin(): Boolean = isClan() && iAmHouseholdParent()
+    /**
+     * Neighborhood admin for knocks at the family's door: founder or super
+     * user of this phone's own family, the box's host approvers
+     * (`is_host_approver`). Read from the family's roles, never the
+     * neighborhood dataset's, which has no users and so no roles.
+     */
+    fun iAmClanAdmin(): Boolean = isClan() && FamilyPermissions.isAdminRole(myFamilyRole())
+
+    /**
+     * Who may post an announcement here: a parent at home; in a
+     * neighborhood only a family's founder, as the box rules (family
+     * founders hold the founder role there, every other member the plain
+     * member role, and only admins may post).
+     */
+    fun canPostAnnouncement(): Boolean = if (isClan()) myFamilyRole() == "founder" else iAmHouseholdParent()
 
     fun neighborhoodName(): String? = _state.value.cachedClanConfig?.neighborhoodName
 
@@ -1561,7 +1577,13 @@ class AppViewModel(
             return
         }
         val id = identity() ?: return
-        val hostFounder = householdFounder() ?: id.memberHex()
+        // Knocks at the door are addressed to the family by its founder's
+        // key; with the founder unknown there is no door to ask about.
+        val hostFounder = householdFounder()
+        if (hostFounder == null) {
+            _state.update { it.copy(hostPendingVisits = emptyList()) }
+            return
+        }
         scope.launch {
             try {
                 val visits = withContext(Dispatchers.IO) {
@@ -1594,7 +1616,14 @@ class AppViewModel(
 
     fun knockOnHouse(hostHouseholdFounderHex: String) {
         val id = identity() ?: return
-        val visitorFounder = householdFounder() ?: id.memberHex()
+        // The knock names this family by its founder's key, never this
+        // phone's in its place: for a parent or kid that names no family
+        // and the box refuses the knock.
+        val visitorFounder = householdFounder()
+        if (visitorFounder == null) {
+            _state.update { it.copy(streetVisitError = FAMILY_NOT_LOADED_FOR_KNOCK) }
+            return
+        }
         if (hostHouseholdFounderHex.equals(visitorFounder, ignoreCase = true)) return
         _state.update { it.copy(streetVisitBusy = true, streetVisitError = null) }
         scope.launch {
@@ -5197,7 +5226,7 @@ class AppViewModel(
     /** Posts one house-wide announcement (parents only on the box). */
     fun postAnnouncement(text: String, onSuccess: () -> Unit = {}) {
         val id = identity()
-        val notice = announcementPostNotice(text, iAmHouseholdParent(), id != null, isClan())
+        val notice = announcementPostNotice(text, canPostAnnouncement(), id != null, isClan())
         if (notice != null) {
             _state.update { it.copy(intercomNotice = notice) }
             return
@@ -5419,10 +5448,16 @@ class AppViewModel(
 
     // ---- People & permissions + parent monitoring (A2/A3) ----
 
-    /** This phone's flat family role string, or null when roles have not loaded. */
+    /**
+     * This phone's flat role in its own family, or null when the family's
+     * roles have not loaded. A neighborhood model reads its family's roles:
+     * a neighborhood dataset has no users, so its own roles list is empty,
+     * and the box judges neighborhood actions by family role too.
+     */
     fun myFamilyRole(): String? {
         val me = identity()?.memberHex() ?: return null
-        return _state.value.familyRoles.firstOrNull { it.memberHex.equals(me, ignoreCase = true) }?.role
+        val roles = home?._state?.value?.familyRoles ?: _state.value.familyRoles
+        return roles.firstOrNull { it.memberHex.equals(me, ignoreCase = true) }?.role
     }
 
     fun isFamilyAdminViewer(): Boolean = FamilyPermissions.isAdminRole(myFamilyRole())

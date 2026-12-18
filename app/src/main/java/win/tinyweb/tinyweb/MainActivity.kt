@@ -934,7 +934,7 @@ private fun HouseScreen(vm: AppViewModel, s: UiState) {
                 s.families.getOrNull(s.activeFamily)?.switcherTitle.takeIf { s.neighborhoodUrl != null } ?: ClanSpaces.houseTitle(vm.isClan()),
                 style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f),
             )
-            if (vm.iAmHouseholdParent()) {
+            if (vm.canPostAnnouncement()) {
                 TextButton(onClick = { vm.clearIntercomNotice(); showIntercom = true }) { IconText(Icons.Filled.Campaign, "Intercom") }
             }
             IconButton(onClick = { vm.loadHouse() }, enabled = !s.busy) { Icon(Icons.Filled.Refresh, contentDescription = "Refresh") }

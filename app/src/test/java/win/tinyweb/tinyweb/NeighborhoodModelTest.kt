@@ -290,4 +290,94 @@ class NeighborhoodModelTest {
         assertTrue(FoundingName.plan(null, "x".repeat(81)) is FoundingName.Refused)
         assertTrue(FoundingName.plan(null, "a|b") is FoundingName.Refused)
     }
+
+    // ---- Standing in a neighborhood comes from the family's own roles ----
+
+    /** The family's neighborhood, opened, with the box's real (empty) hood roles and its member list in. */
+    private fun openHoodAs(myRole: String, founder: String? = null): Pair<AppViewModel, Family> {
+        val a = family("Ay", "a", hood)
+        val familyFounder = founder ?: a.id
+        answers["/a/family/roles"] = if (founder == null) roles(a.id to myRole) else roles(founder to "founder", a.id to myRole)
+        answers["/a/d/hood/family/roles"] = """{"members":[],"residents":[]}"""
+        answers["/a/d/hood/neighborhood/clan"] = clan(familyFounder)
+        answers["/a/d/hood/neighborhood/members"] = members(familyFounder, "ee".repeat(32))
+        answers["/a/d/hood/neighborhood/visits"] = """{"visits":[]}"""
+        answers["/a/d/hood/neighborhood/visit/knock"] = """{"visit_id":"v1","visitor_member_pubkey":"aa","visitor_household_founder_pubkey":"bb","host_household_founder_pubkey":"cc","status":"pending","knocked_at":1,"knock_signature":"ss"}"""
+        val home = phone(Saved(listOf(a))).current.value
+        eventually("family roles") { home.state.value.familyRoles.any { it.memberHex == a.id } }
+        home.openNeighborhood(hood)
+        val open = home.openNeighborhood.value!!
+        open.loadNeighborhoodMembers()
+        eventually("members") { open.state.value.neighborhoodMembers.isNotEmpty() }
+        return open to a
+    }
+
+    private fun doorAskedFor(founder: String) = eventuallyTrue {
+        server.targets.any { it.startsWith("GET /a/d/hood/neighborhood/visits?") && it.endsWith("host_household_founder_pubkey=$founder") }
+    }
+
+    private fun eventuallyTrue(check: () -> Boolean): Boolean {
+        val end = System.currentTimeMillis() + 2_000
+        while (System.currentTimeMillis() < end) { if (check()) return true; Thread.sleep(10) }
+        return check()
+    }
+
+    @Test
+    fun familyFounderAnnouncesAndSeesKnocksAtTheDoor() {
+        val (open, a) = openHoodAs("founder")
+        assertEquals("founder", open.myFamilyRole())
+        assertTrue(open.iAmClanAdmin())
+        assertTrue(open.canPostAnnouncement())
+        assertTrue(open.canWithdrawFromNeighborhood())
+        assertTrue("the founder's door list loads", doorAskedFor(a.id))
+    }
+
+    @Test
+    fun familySuperUserSeesKnocksButDoesNotAnnounce() {
+        val founder = "dd".repeat(32)
+        val (open, _) = openHoodAs("super_user", founder)
+        assertEquals("super_user", open.myFamilyRole())
+        assertTrue(open.iAmClanAdmin())
+        assertTrue("the door list is the family's, by its founder", doorAskedFor(founder))
+        assertFalse(open.canPostAnnouncement())
+        assertFalse(open.canWithdrawFromNeighborhood())
+    }
+
+    @Test
+    fun familyMemberIsNoNeighborhoodAdmin() {
+        val (open, _) = openHoodAs("user", "dd".repeat(32))
+        assertFalse(open.iAmClanAdmin())
+        assertFalse(open.canPostAnnouncement())
+        assertFalse(open.canWithdrawFromNeighborhood())
+        assertFalse(server.targets.any { it.startsWith("GET /a/d/hood/neighborhood/visits") })
+    }
+
+    @Test
+    fun aParentsKnockNamesTheFamilyFounder() {
+        val founder = "dd".repeat(32)
+        val host = "ee".repeat(32)
+        val (open, a) = openHoodAs("user", founder)
+        open.knockOnHouse(host)
+        eventually("knock sent") { sentTo("/a/d/hood/neighborhood/visit/knock").isNotEmpty() }
+        val body = sentTo("/a/d/hood/neighborhood/visit/knock").single()
+        assertEquals(founder, field(body, "visitor_household_founder_pubkey"))
+        assertEquals(a.id, field(body, "visitor_member_pubkey"))
+        assertEquals(host, field(body, "host_household_founder_pubkey"))
+    }
+
+    @Test
+    fun withTheFamilyFounderUnknownNoKnockIsSent() {
+        val a = family("Ay", "a", hood)
+        answers["/a/family/roles"] = roles(a.id to "user")
+        answers["/a/d/hood/family/roles"] = """{"members":[],"residents":[]}"""
+        val home = phone(Saved(listOf(a))).current.value
+        eventually("family roles") { home.state.value.familyRoles.any { it.memberHex == a.id } }
+        home.openNeighborhood(hood)
+        val open = home.openNeighborhood.value!!
+        open.knockOnHouse("ee".repeat(32))
+        eventually("refused") { open.state.value.streetVisitError != null }
+        assertEquals(FAMILY_NOT_LOADED_FOR_KNOCK, open.state.value.streetVisitError)
+        assertTrue(sentTo("/a/d/hood/neighborhood/visit/knock").isEmpty())
+    }
+
 }

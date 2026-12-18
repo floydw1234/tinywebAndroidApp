@@ -105,8 +105,10 @@ class AnnouncementsUiTest {
     assertTrue(house.contains("AnnouncementBanner"))
     assertTrue(house.indexOf("AnnouncementBanner") < house.indexOf("\"Bedrooms\""))
     assertTrue(house.contains("vm.houseAnnouncementBanner()"))
-    // The Intercom button is parents-only.
-    assertTrue(house.contains("vm.iAmHouseholdParent()"))
+    // The Intercom button follows the posting rule: parents at home,
+    // a family's founder in a neighborhood.
+    assertTrue(house.contains("vm.canPostAnnouncement()"))
+    assertTrue(source("AppViewModel.kt").contains("if (isClan()) myFamilyRole() == \"founder\" else iAmHouseholdParent()"))
     assertTrue(house.contains("\"Intercom\""))
     assertTrue(house.contains("IntercomDialog"))
     val banner = section(main, "AnnouncementBanner")
