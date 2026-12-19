@@ -85,14 +85,14 @@ class NeighborhoodModelTest {
         answers["/a/household/config"] = """{"enabled_apps":[],"household_name":"","dataset_kind":"home"}"""
         val model = home(phone(saved), a.id)
 
-        model.foundNeighborhood("Maple", "")
+        model.frontDoor.foundNeighborhood("Maple", "")
         model.settled()
         assertNotNull(model.state.value.foundingError)
         assertTrue(sentTo("/a/d/hood/neighborhood/found").isEmpty())
 
         answers["/a/household/config"] = """{"enabled_apps":[],"household_name":"The Ays","dataset_kind":"home"}"""
         answers["/a/d/hood/neighborhood/found"] = """{"error":"Not today"}"""
-        model.foundNeighborhood(" Maple ", "The Ays")
+        model.frontDoor.foundNeighborhood(" Maple ", "The Ays")
         model.settled()
         assertEquals("Not today", model.state.value.foundingError)
         assertEquals("The Ays", saved.families.single().householdName)
@@ -100,7 +100,7 @@ class NeighborhoodModelTest {
 
         answers["/a/d/hood/neighborhood/found"] = clan(a.id)
         answers["/a/d/hood/neighborhood/clan"] = clan(a.id)
-        model.foundNeighborhood(" Maple ", null)
+        model.frontDoor.foundNeighborhood(" Maple ", null)
         eventually("saved") { saved.families.single().neighborhoods.isNotEmpty() }
         val body = sentTo("/a/d/hood/neighborhood/found").last()
         assertEquals("Maple", field(body, "neighborhood_name"))
@@ -153,7 +153,7 @@ class NeighborhoodModelTest {
         answers["/a/d/elm/neighborhood/members"] = members(a.id)
         answers["/a/neighborhood/invite"] = """{"transport":"words","delivered":false}"""
         val elmModel = phone(Saved(listOf(a))).current.value.neighborhoodModel(elm)!!
-        elmModel.inviteFamilyToNeighborhood(" https://other.test/api/ ")
+        elmModel.hood.inviteFamilyToNeighborhood(" https://other.test/api/ ")
         eventually("words to share") { elmModel.state.value.foundingInvite != null }
         val body = sentTo("/a/neighborhood/invite").single()
         assertEquals("elm", field(body, "neighborhood_dataset"))
@@ -164,7 +164,7 @@ class NeighborhoodModelTest {
         // Whoever did not found it is refused before anything is sent.
         elmModel.settled()
         answers["/a/d/elm/neighborhood/clan"] = clan("ee".repeat(32))
-        elmModel.inviteFamilyToNeighborhood("https://other.test")
+        elmModel.hood.inviteFamilyToNeighborhood("https://other.test")
         eventually("refused") { elmModel.state.value.foundingError == "Only the neighborhood founder can send invites." }
         assertEquals(1, sentTo("/a/neighborhood/invite").size)
     }
@@ -180,10 +180,10 @@ class NeighborhoodModelTest {
         val phone = phone(saved)
         val model = home(phone, a.id)
         eventually("may answer") { Capability.REPRESENT_FAMILY in model.state.value.houseCan }
-        model.loadFrontDoorInbox()
+        model.frontDoor.loadFrontDoorInbox()
         eventually("inbox") { model.state.value.frontDoorInbox != null }
         held["/a/frontdoor/inbox/accept"] = CountDownLatch(1)
-        model.acceptFrontDoorInvite(model.state.value.frontDoorInbox!!.incoming.single())
+        model.frontDoor.acceptFrontDoorInvite(model.state.value.frontDoorInbox!!.incoming.single())
         eventually("asked") { server.asked.contains("POST /a/frontdoor/inbox/accept") }
         phone.switchFamily(b.id)
         held["/a/frontdoor/inbox/accept"]!!.countDown()
@@ -207,12 +207,12 @@ class NeighborhoodModelTest {
 
         answers["/a/d/hood/neighborhood/clan"] = clan(founder)
         answers["/a/d/hood/neighborhood/members"] = members(founder)
-        open.loadNeighborhoodMembers()
+        open.hood.loadNeighborhoodMembers()
         eventually("still in") { open.state.value.neighborhoodMembers.isNotEmpty() }
         assertEquals(2, saved.families.single().neighborhoods.size)
 
         answers["/a/d/hood/neighborhood/members"] = members("ee".repeat(32))
-        open.loadNeighborhoodMembers()
+        open.hood.loadNeighborhoodMembers()
         eventually("gone") { saved.families.single().neighborhoods.size == 1 }
         assertNull(home.openNeighborhood.value)
         assertNull(home.neighborhoodModel(hood))
@@ -231,7 +231,7 @@ class NeighborhoodModelTest {
         home.openNeighborhood(hood)
         val open = home.openNeighborhood.value!!
         eventually("loaded") { open.state.value.neighborhoodMembers.isNotEmpty() }
-        open.forgetNeighborhoodLocally()
+        open.hood.forgetNeighborhoodLocally()
         assertTrue(saved.families.single().neighborhoods.isEmpty())
         assertNull(home.openNeighborhood.value)
         eventually("the box was told") { server.asked.contains("POST /a/d/hood/neighborhood/withdraw") }
@@ -248,19 +248,19 @@ class NeighborhoodModelTest {
         answers["/a/family/roles"] = roles(a.id to "founder", kid to "user")
         answers["/a/d/hood/neighborhood/roster"] = """{"ok":true}"""
         val home = home(phone(Saved(listOf(a))), a.id)
-        home.pushFamilyRoster()
+        home.frontDoor.pushFamilyRoster()
         eventually("elm refused") { home.state.value.rosterPushError != null }
         assertEquals(1, sentTo("/a/d/elm/neighborhood/roster").size)
         assertTrue(sentTo("/a/d/hood/neighborhood/roster").single().contains(kid))
 
         answers.remove("/a/family/roles")
-        home.pushFamilyRoster()
+        home.frontDoor.pushFamilyRoster()
         eventually("gave up") { !home.state.value.isRosterPushing }
         assertEquals("nothing is signed from roles the box did not confirm", 1, sentTo("/a/d/hood/neighborhood/roster").size)
 
         answers["/a/family/roles"] = roles(a.id to "founder")
         answers["/a/d/elm/neighborhood/roster"] = """{"ok":true}"""
-        home.pushFamilyRoster()
+        home.frontDoor.pushFamilyRoster()
         eventually("retry worked") { home.state.value.rosterPushError == null && !home.state.value.isRosterPushing }
         val both = sentTo("/a/d/hood/neighborhood/roster")
         assertFalse(both.last().contains(kid))
@@ -310,7 +310,7 @@ class NeighborhoodModelTest {
         eventually("family roles") { home.state.value.familyRoles.any { it.memberHex == a.id } }
         home.openNeighborhood(hood)
         val open = home.openNeighborhood.value!!
-        open.loadNeighborhoodMembers()
+        open.hood.loadNeighborhoodMembers()
         eventually("members") { open.state.value.neighborhoodMembers.isNotEmpty() }
         return open to a
     }
@@ -336,7 +336,7 @@ class NeighborhoodModelTest {
         assertTrue(open.state.value.hostPendingVisits.isEmpty())
         answers["/a/d/hood/neighborhood/visits"] =
             """{"visits":[${visit("v1", "pending", true)},${visit("v2", "pending", false)},${visit("v3", "admitted", true)}]}"""
-        open.loadNeighborhoodMembers()
+        open.hood.loadNeighborhoodMembers()
         eventually("knock") { open.state.value.hostPendingVisits.isNotEmpty() }
         assertEquals(listOf("v1"), open.state.value.hostPendingVisits.map { it.visitId })
     }
@@ -346,7 +346,7 @@ class NeighborhoodModelTest {
         val founder = "dd".repeat(32)
         val host = "ee".repeat(32)
         val (open, a) = openHoodAs("user", founder)
-        open.knockOnHouse(host)
+        open.hood.knockOnHouse(host)
         eventually("knock sent") { sentTo("/a/d/hood/neighborhood/visit/knock").isNotEmpty() }
         val body = sentTo("/a/d/hood/neighborhood/visit/knock").single()
         assertEquals(founder, field(body, "visitor_household_founder_pubkey"))
@@ -363,7 +363,7 @@ class NeighborhoodModelTest {
         eventually("family roles") { home.state.value.familyRoles.any { it.memberHex == a.id } }
         home.openNeighborhood(hood)
         val open = home.openNeighborhood.value!!
-        open.knockOnHouse("ee".repeat(32))
+        open.hood.knockOnHouse("ee".repeat(32))
         eventually("refused") { open.state.value.streetVisitError != null }
         assertEquals(FAMILY_NOT_LOADED_FOR_KNOCK, open.state.value.streetVisitError)
         assertTrue(sentTo("/a/d/hood/neighborhood/visit/knock").isEmpty())

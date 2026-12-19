@@ -123,7 +123,7 @@ internal fun HouseScreen(vm: AppViewModel, s: UiState) {
             }
         }
         if (vm.isClan()) {
-            GlassRoomCard(onClick = { vm.openStreet() }, modifier = Modifier.fillMaxWidth()) {
+            GlassRoomCard(onClick = { vm.hood.openStreet() }, modifier = Modifier.fillMaxWidth()) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Icon(Icons.Filled.Home, contentDescription = null, modifier = Modifier.size(28.dp))
                     Column(Modifier.weight(1f)) {

@@ -1,0 +1,278 @@
+package win.tinyweb.tinyweb
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import win.tinyweb.wire.Capability
+import win.tinyweb.wire.NeighborhoodFounding
+import win.tinyweb.wire.NeighborhoodMemberFamily
+import win.tinyweb.wire.NeighborhoodMemberRow
+import win.tinyweb.wire.NeighborhoodUrls
+import win.tinyweb.wire.Identity
+import win.tinyweb.wire.NodeClient
+import win.tinyweb.wire.HumanError
+import win.tinyweb.wire.Neighborhood
+import win.tinyweb.wire.NeighborhoodGuestVisit
+
+/** One neighborhood, seen from this family: its member families, its street, knocks and visits. */
+class NeighborhoodController internal constructor(private val host: FeatureHost, private val ties: NeighborhoodTies, private val actions: NeighborhoodActions) {
+
+    private val state: UiState get() = host.state.value
+
+    fun neighborhoodName(): String? = state.cachedClanConfig?.neighborhoodName
+
+    fun streetHouses(): List<StreetHouse> {
+        if (!state.isClanSpace()) return emptyList()
+        val mine = ties.householdFounder()
+        return StreetViewModel.houses(state.neighborhoodMembers, state.cachedClanConfig, mine)
+    }
+
+    fun streetHouse(forFounderPubkey: String): StreetHouse? =
+        StreetViewModel.house(forFounderPubkey, streetHouses())
+
+    fun loadNeighborhoodMembers() {
+        if (!state.isClanSpace()) {
+            host.update {
+                it.copy(neighborhoodMembers = emptyList(), cachedClanConfig = null, neighborhoodMembersError = null)
+            }
+            return
+        }
+        val id = host.identity() ?: return
+        val familyId = host.family()?.id ?: return
+        fun currentFamily() = host.family()?.id == familyId
+        host.scope.launch {
+            host.update { it.copy(neighborhoodMembersError = null) }
+            try {
+                val membersReply = withContext(Dispatchers.IO) { host.client().neighborhoodMembers(id) }
+                val clanReply = withContext(Dispatchers.IO) { host.client().neighborhoodClan(id) }
+                // Both lists count: either one showing this family proves it is still in.
+                val url = host.neighborhoodUrl
+                if (url != null && NeighborhoodFounding.isGone(clanReply.clanConfig, membersReply.members + clanReply.members, ties.householdFounder())) {
+                    ties.forgetHere(
+                        url,
+                        "That neighborhood is no longer on your box, so it has been removed from this phone. You can start a new neighborhood or join one again from the Front Door.",
+                    )
+                    return@launch
+                }
+                val members = if (membersReply.members.isEmpty()) {
+                    clanReply.members.ifEmpty { membersReply.members }
+                } else {
+                    membersReply.members
+                }
+                if (!currentFamily()) return@launch
+                host.update {
+                    it.copy(
+                        neighborhoodMembers = members,
+                        neighborhoodCan = membersReply.can,
+                        cachedClanConfig = clanReply.clanConfig ?: it.cachedClanConfig,
+                        neighborhoodMembersError = null,
+                    )
+                }
+                refreshHostPendingVisits()
+            } catch (e: Exception) {
+                if (!currentFamily()) return@launch
+                host.update {
+                    it.copy(neighborhoodMembersError = remoteBoxMessage(e))
+                }
+            }
+        }
+    }
+
+    /** Knocks waiting at this family's door that this person may answer. */
+    internal fun refreshHostPendingVisits() {
+        val id = host.identity() ?: return
+        // Knocks at the door are addressed to the family by its founder's
+        // key; with the founder unknown there is no door to ask about.
+        val hostFounder = ties.householdFounder()
+        if (hostFounder == null) {
+            host.update { it.copy(hostPendingVisits = emptyList()) }
+            return
+        }
+        host.scope.launch {
+            try {
+                val visits = withContext(Dispatchers.IO) {
+                    host.client().neighborhoodVisitsByHost(id, hostFounder)
+                }
+                host.update {
+                    it.copy(hostPendingVisits = visits.filter { v -> v.status == "pending" && Capability.DECIDE in v.can })
+                }
+            } catch (_: Exception) {
+                host.update { it.copy(hostPendingVisits = emptyList()) }
+            }
+        }
+    }
+
+    fun openStreet() {
+        host.update { it.copy(screen = Screen.STREET) }
+        loadNeighborhoodMembers()
+    }
+
+    fun openStreetHouse(founderHex: String) {
+        host.update {
+            it.copy(screen = Screen.STREET_HOUSE, streetFounderHex = founderHex, streetVisit = null, streetVisitError = null)
+        }
+        loadNeighborhoodMembers()
+        val house = streetHouse(founderHex)
+        if (house != null && house.isVisitable) {
+            knockOnHouse(founderHex)
+        }
+    }
+
+    fun knockOnHouse(hostHouseholdFounderHex: String) {
+        // The knock names this family by its founder's key, never this
+        // phone's in its place: for a parent or kid that names no family
+        // and the box refuses the knock.
+        val visitorFounder = ties.householdFounder()
+        if (visitorFounder == null) {
+            host.update { it.copy(streetVisitError = FAMILY_NOT_LOADED_FOR_KNOCK) }
+            return
+        }
+        if (hostHouseholdFounderHex.equals(visitorFounder, ignoreCase = true)) return
+        host.update { it.copy(streetVisitBusy = true, streetVisitError = null) }
+        host.request(
+            failing = { e ->
+                host.update {
+                    it.copy(
+                        streetVisitBusy = false,
+                        streetVisitError = HumanError.forThrowable(e),
+                    )
+                }
+            },
+        ) { id ->
+            val knockedAt = System.currentTimeMillis() / 1000
+            val sig = withContext(Dispatchers.Default) {
+                Neighborhood.signKnock(id, id.memberHex(), visitorFounder, hostHouseholdFounderHex, knockedAt)
+            }
+            val body = Neighborhood.knockBody(id.memberHex(), visitorFounder, hostHouseholdFounderHex, knockedAt, sig)
+            val visit = withContext(Dispatchers.IO) { host.client().neighborhoodVisitKnock(id, body) }
+            host.update { it.copy(streetVisit = visit, streetVisitBusy = false, streetVisitNotice = null) }
+        }
+    }
+
+    fun admitHostVisit(visit: NeighborhoodGuestVisit) {
+        host.update { it.copy(streetVisitBusy = true, streetVisitNotice = null) }
+        host.request(
+            failing = { e ->
+                host.update {
+                    it.copy(
+                        streetVisitBusy = false,
+                        streetVisitNotice = HumanError.forThrowable(e),
+                    )
+                }
+            },
+        ) { id ->
+            val admittedAt = System.currentTimeMillis() / 1000
+            val sig = withContext(Dispatchers.Default) { Neighborhood.signAdmit(id, visit, admittedAt, null) }
+            val body = Neighborhood.admitBody(visit.visitId, admittedAt, sig, null)
+            withContext(Dispatchers.IO) { host.client().neighborhoodVisitAdmit(id, body) }
+            host.update { it.copy(streetVisitBusy = false, streetVisitNotice = "Guest admitted for the day.") }
+            loadNeighborhoodMembers()
+        }
+    }
+
+    fun denyHostVisit(visit: NeighborhoodGuestVisit) {
+        host.update { it.copy(streetVisitBusy = true, streetVisitNotice = null) }
+        host.request(
+            failing = { e ->
+                host.update {
+                    it.copy(
+                        streetVisitBusy = false,
+                        streetVisitNotice = HumanError.forThrowable(e),
+                    )
+                }
+            },
+        ) { id ->
+            withContext(Dispatchers.IO) { host.client().neighborhoodVisitDeny(id, visit.visitId) }
+            host.update { it.copy(streetVisitBusy = false, streetVisitNotice = "Knock declined.") }
+            loadNeighborhoodMembers()
+        }
+    }
+
+    /**
+     * Invites the family whose box is [rawTarget] to THIS neighborhood. Only
+     * the address is asked for. The neighborhood is asked first who may
+     * invite: the family's own box, which sends it, does not know.
+     */
+    fun inviteFamilyToNeighborhood(rawTarget: String) = actions.run({ copy(foundingError = it) }) { id ->
+        val target = NeighborhoodUrls.normalize(rawTarget).ifEmpty { refuse("Enter the other family’s box address.") }
+        if (!state.isClanSpace()) refuse("Choose which neighborhood to invite them to.")
+        val hoodBase = ties.baseUrl()
+        host.update { it.copy(foundingInvite = null) }
+        val clan = withContext(Dispatchers.IO) { host.client().neighborhoodClan(id) }
+        val config = clan.clanConfig ?: refuse("Found a neighborhood on your box first.")
+        if (Capability.APPROVE_FAMILIES !in clan.can) throw BoxRefusal("Only the neighborhood founder can send invites.")
+        host.update { it.copy(cachedClanConfig = config) }
+        val (built, reply) = withContext(Dispatchers.IO) {
+            val members = clan.members.ifEmpty { host.client().neighborhoodMembers(id).members }
+            val built = NeighborhoodFounding.buildInvite(
+                id, config.neighborhoodName, NeighborhoodUrls.datasetOf(hoodBase) ?: NeighborhoodUrls.DEFAULT_DATASET,
+                foundingBoxUrl = ties.primaryBase(), targetBoxUrl = target,
+                memberFamilies = members.filter { it.isCurrent }.map { NeighborhoodMemberFamily(it.householdFounderPubkey, it.householdName) },
+                nowSeconds = nowSeconds(),
+            )
+            built to ties.clientAt(ties.primaryBase()).inviteToNeighborhood(id, built.body)
+        }
+        refuseIf(reply.error)
+        if (reply.transport == "direct" && reply.delivered) {
+            host.update { it.copy(foundingNotice = "Invite sent to $target. Delivered to their Front Door inbox. They can accept or decline there.") }
+        } else {
+            host.update { it.copy(foundingInvite = built, foundingNotice = "Could not deliver directly. Share the link and three words below.") }
+        }
+        // The sent list is on the family's own door.
+        ties.reloadFrontDoor()
+        loadNeighborhoodMembers()
+    }
+
+    fun removeNeighborhoodFamily(row: NeighborhoodMemberRow) = actions.run({ copy(neighborhoodMembersError = it) }) { id ->
+        val peerNode = withContext(Dispatchers.IO) { peerNodePubkey(id, row) }
+        refuseIf(withContext(Dispatchers.IO) {
+            host.client().removeNeighborhoodFamily(id, NeighborhoodFounding.removeBody(id, row.householdFounderPubkey, nowSeconds(), peerNode))
+        })
+        if (peerNode == null) host.update {
+            it.copy(neighborhoodMembersNotice = "Removed ${row.householdName}. This phone does not know that family’s box node key, so the founding box could not unpair it directly; the removal still applies and the removed box drops itself when it sees it.")
+        }
+        loadNeighborhoodMembers()
+    }
+
+    /** The key of a member family's box, asked of the box its invitation went to; null when unknown. */
+    private fun peerNodePubkey(id: Identity, row: NeighborhoodMemberRow): String? = try {
+        val target = ties.clientAt(ties.primaryBase()).frontDoorInbox(id).outgoing
+            .firstOrNull { it.invitedHouseholdFounderPubkey.equals(row.householdFounderPubkey, ignoreCase = true) }?.targetBoxUrl
+        // Another family's box: unsigned, and not under this box's pin.
+        target?.ifEmpty { null }?.let { NodeClient(it, BuildConfig.TW_DEV_KEY).nodeInfo().nodePubkey?.ifEmpty { null } }
+    } catch (e: Exception) {
+        android.util.Log.w("TinyWeb", "neighborhood: the other family's box key is not known: ${HumanError.detail(e)}")
+        null
+    }
+
+    private fun neighborhoodFounderHex(): String? = state.cachedClanConfig?.neighborhoodFounderPubkey
+        ?: state.neighborhoodMembers.firstOrNull()?.neighborhoodFounderPubkey
+
+    fun withdrawFromNeighborhood() = actions.run({ copy(neighborhoodMembersError = it) }) { id ->
+        val founder = neighborhoodFounderHex() ?: refuse("The neighborhood's details are still loading. Try again in a moment.")
+        refuseIf(withContext(Dispatchers.IO) {
+            host.client().withdrawFromNeighborhood(id, NeighborhoodFounding.withdrawBody(id, founder, nowSeconds()))
+        })
+        host.update { it.copy(neighborhoodMembersNotice = "Your family withdrew from the neighborhood.") }
+        loadNeighborhoodMembers()
+    }
+
+    /**
+     * Takes this neighborhood off this phone, box or no box. The box is
+     * told afterwards if it can be; its answer changes nothing here.
+     */
+    fun forgetNeighborhoodLocally() {
+        val url = host.neighborhoodUrl ?: return
+        val id = host.identity() ?: return
+        val named = (state.cachedClanConfig?.neighborhoodName ?: ties.savedName(url))
+            ?.let { "“$it”" } ?: "The neighborhood"
+        val founder = neighborhoodFounderHex()
+        val box = try { host.client() } catch (e: Exception) { null }
+        ties.forgetHere(url, "$named has been removed from this phone. You can start a new neighborhood or join one again from the Front Door.")
+        if (founder != null && box != null) ties.phoneScope.launch(Dispatchers.IO) {
+            try { box.withdrawFromNeighborhood(id, NeighborhoodFounding.withdrawBody(id, founder, nowSeconds())) }
+            catch (e: Exception) { android.util.Log.w("TinyWeb", "neighborhood: the box was not told it was forgotten: ${HumanError.detail(e)}") }
+        }
+    }
+}

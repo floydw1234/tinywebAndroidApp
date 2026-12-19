@@ -98,7 +98,7 @@ private fun FoundNeighborhoodCard(vm: AppViewModel, s: UiState) {
             OutlinedTextField(name, { name = it }, label = { Text("Neighborhood name") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
             FoundingMessages(s)
             Button(
-                onClick = { vm.foundNeighborhood(name, familyName) },
+                onClick = { vm.frontDoor.foundNeighborhood(name, familyName) },
                 enabled = !s.isFoundingBusy && name.isNotBlank() && (!needsFamilyName || familyName.isNotBlank()),
                 modifier = Modifier.fillMaxWidth(),
             ) { Text("Found neighborhood") }
@@ -137,7 +137,7 @@ private fun NeighborhoodInvite(vm: AppViewModel, s: UiState) {
             }) { Text("Share link") }
         }
         FoundingMessages(s)
-        Button(onClick = { vm.inviteFamilyToNeighborhood(target) }, enabled = !s.isFoundingBusy && target.isNotBlank(), modifier = Modifier.fillMaxWidth()) {
+        Button(onClick = { vm.hood.inviteFamilyToNeighborhood(target) }, enabled = !s.isFoundingBusy && target.isNotBlank(), modifier = Modifier.fillMaxWidth()) {
             Text("Send invite by box address")
         }
     }
@@ -147,7 +147,7 @@ private fun NeighborhoodInvite(vm: AppViewModel, s: UiState) {
 private fun FrontDoorInboxCard(vm: AppViewModel, s: UiState, showsMessages: Boolean) {
     var link by remember { mutableStateOf("") }
     var words by remember { mutableStateOf("") }
-    LaunchedEffect(Unit) { vm.loadFrontDoorInbox() }
+    LaunchedEffect(Unit) { vm.frontDoor.loadFrontDoorInbox() }
     val incoming = s.frontDoorInbox?.incoming.orEmpty()
     val outgoing = s.frontDoorInbox?.outgoing.orEmpty()
     Card(Modifier.fillMaxWidth()) {
@@ -160,15 +160,15 @@ private fun FrontDoorInboxCard(vm: AppViewModel, s: UiState, showsMessages: Bool
             incoming.forEach { invite ->
                 FrontDoorInviteRow(invite)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = { vm.acceptFrontDoorInvite(invite) }, enabled = !s.isFoundingBusy) { Text("Accept") }
-                    OutlinedButton(onClick = { vm.declineFrontDoorInvite(invite) }, enabled = !s.isFoundingBusy) { Text("Decline") }
+                    Button(onClick = { vm.frontDoor.acceptFrontDoorInvite(invite) }, enabled = !s.isFoundingBusy) { Text("Accept") }
+                    OutlinedButton(onClick = { vm.frontDoor.declineFrontDoorInvite(invite) }, enabled = !s.isFoundingBusy) { Text("Decline") }
                 }
             }
             if (outgoing.isNotEmpty()) Text("Sent", fontWeight = FontWeight.SemiBold)
             outgoing.forEach { FrontDoorInviteRow(it) }
             OutlinedTextField(link, { link = it }, label = { Text("Received founding invite link") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
             OutlinedTextField(words, { words = it }, label = { Text("Three words from the invite") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-            OutlinedButton(onClick = { vm.redeemFoundingInvite(link, words) { link = ""; words = "" } }, enabled = !s.isFoundingBusy, modifier = Modifier.fillMaxWidth()) {
+            OutlinedButton(onClick = { vm.frontDoor.redeemFoundingInvite(link, words) { link = ""; words = "" } }, enabled = !s.isFoundingBusy, modifier = Modifier.fillMaxWidth()) {
                 Text("Add invite to inbox")
             }
         }
@@ -205,12 +205,12 @@ private fun NeighborhoodMembersCard(vm: AppViewModel, s: UiState) {
                         Text(row.status, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     if (Capability.REMOVE in row.can && row.isCurrent && !row.householdFounderPubkey.equals(me, ignoreCase = true)) {
-                        TextButton(onClick = { vm.removeNeighborhoodFamily(row) }, enabled = !s.isFoundingBusy) { Text("Remove", color = MaterialTheme.colorScheme.error) }
+                        TextButton(onClick = { vm.hood.removeNeighborhoodFamily(row) }, enabled = !s.isFoundingBusy) { Text("Remove", color = MaterialTheme.colorScheme.error) }
                     }
                 }
             }
             if (s.neighborhoodMembers.any { it.status == "active" && Capability.WITHDRAW in it.can }) {
-                OutlinedButton(onClick = { vm.withdrawFromNeighborhood() }, enabled = !s.isFoundingBusy, modifier = Modifier.fillMaxWidth()) { Text("Withdraw our family") }
+                OutlinedButton(onClick = { vm.hood.withdrawFromNeighborhood() }, enabled = !s.isFoundingBusy, modifier = Modifier.fillMaxWidth()) { Text("Withdraw our family") }
             }
             // Always offered, whatever the box says: it needs no answer from it.
             val forget = if (founded) "Dissolve neighborhood" else "Delete this neighborhood from this phone"
@@ -221,7 +221,7 @@ private fun NeighborhoodMembersCard(vm: AppViewModel, s: UiState) {
                 onDismissRequest = { askForget = false },
                 title = { Text(forget) },
                 text = { Text("This removes the neighborhood from this phone only. Other families keep their neighborhood, and you can join again if you are invited.") },
-                confirmButton = { TextButton(onClick = { askForget = false; vm.forgetNeighborhoodLocally() }) { Text(forget, color = MaterialTheme.colorScheme.error) } },
+                confirmButton = { TextButton(onClick = { askForget = false; vm.hood.forgetNeighborhoodLocally() }) { Text(forget, color = MaterialTheme.colorScheme.error) } },
                 dismissButton = { TextButton(onClick = { askForget = false }) { Text("Cancel") } },
             )
             if (founded) { HorizontalDivider(); NeighborhoodInvite(vm, s) }

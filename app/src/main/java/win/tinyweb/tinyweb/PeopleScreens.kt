@@ -49,7 +49,7 @@ internal fun PeoplePermissionsSection(vm: AppViewModel, s: UiState) {
             s.familyPermissionsError?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
             s.rosterPushError?.let {
                 Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-                OutlinedButton(onClick = { vm.pushFamilyRoster() }, enabled = !s.isRosterPushing) { Text("Retry") }
+                OutlinedButton(onClick = { vm.frontDoor.pushFamilyRoster() }, enabled = !s.isRosterPushing) { Text("Retry") }
             }
             if (Capability.USE in s.monitoringCan) {
                 if (s.familyRoles.isEmpty()) {
