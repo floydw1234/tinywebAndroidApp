@@ -70,7 +70,7 @@ internal fun GroupCallSection(vm: AppViewModel, s: UiState, group: win.tinyweb.w
     ) { results ->
         val action = pendingAction; pendingAction = null
         if (action != null && results.values.all { it }) {
-            if (action == "join") vm.joinGroupCall(group) else vm.startGroupCall(group)
+            if (action == "join") vm.groupCalls.joinGroupCall(group) else vm.groupCalls.startGroupCall(group)
         }
     }
     fun request(action: String) {
@@ -81,7 +81,7 @@ internal fun GroupCallSection(vm: AppViewModel, s: UiState, group: win.tinyweb.w
             androidx.core.content.ContextCompat.checkSelfPermission(context, it) != android.content.pm.PackageManager.PERMISSION_GRANTED
         }
         if (missing.isEmpty()) {
-            if (action == "join") vm.joinGroupCall(group) else vm.startGroupCall(group)
+            if (action == "join") vm.groupCalls.joinGroupCall(group) else vm.groupCalls.startGroupCall(group)
         } else { pendingAction = action; launcher.launch(missing.toTypedArray()) }
     }
     val live = s.groupCallLiveByGroup[group.groupIdHex.lowercase()]
@@ -190,16 +190,16 @@ internal fun GroupCallOverlay(vm: AppViewModel, s: UiState) {
                 LabeledIconButton(
                     if (s.callMuted) Icons.Filled.MicOff else Icons.Filled.Mic,
                     if (s.callMuted) "Unmute" else "Mute",
-                    onClick = { vm.setGroupCallMuted(!s.callMuted) },
+                    onClick = { vm.groupCalls.setGroupCallMuted(!s.callMuted) },
                 )
                 LabeledIconButton(
                     Icons.Filled.KeyboardArrowDown, "Hide",
-                    onClick = { vm.setGroupCallMinimized(true) },
+                    onClick = { vm.groupCalls.setGroupCallMinimized(true) },
                 )
                 LabeledIconButton(
                     Icons.Filled.CallEnd,
                     if (iAmStarter) "End for everyone" else "Leave",
-                    onClick = { vm.leaveGroupCall() },
+                    onClick = { vm.groupCalls.leaveGroupCall() },
                     containerColor = MaterialTheme.colorScheme.error,
                     contentColor = MaterialTheme.colorScheme.onError,
                 )
@@ -253,7 +253,7 @@ internal fun VoiceNoteOfferDialog(vm: AppViewModel, s: UiState, offer: VoiceNote
     ) { granted -> if (granted) startRecording() }
 
     androidx.compose.material3.AlertDialog(
-        onDismissRequest = { if (!recording) { cleanup(); vm.dismissVoiceNoteOffer() } },
+        onDismissRequest = { if (!recording) { cleanup(); vm.missed.dismissVoiceNoteOffer() } },
         title = { Text("They didn't pick up") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -275,14 +275,14 @@ internal fun VoiceNoteOfferDialog(vm: AppViewModel, s: UiState, offer: VoiceNote
                         else permissionLauncher.launch(android.Manifest.permission.RECORD_AUDIO)
                     }) { IconText(Icons.Filled.Mic, if (recordedFile != null) "Record again" else "Record") }
                     Button(
-                        onClick = { val f = recordedFile; if (f != null) vm.sendVoiceNote(offer, f.readBytes(), durationSec) },
+                        onClick = { val f = recordedFile; if (f != null) vm.missed.sendVoiceNote(offer, f.readBytes(), durationSec) },
                         enabled = recordedFile != null,
                     ) { IconText(Icons.AutoMirrored.Filled.Send, "Send") }
                 }
             }
         },
         dismissButton = {
-            TextButton(onClick = { cleanup(); vm.dismissVoiceNoteOffer() }) { IconText(Icons.Filled.Close, "Not now") }
+            TextButton(onClick = { cleanup(); vm.missed.dismissVoiceNoteOffer() }) { IconText(Icons.Filled.Close, "Not now") }
         },
     )
 }
@@ -296,7 +296,7 @@ internal fun CallOverlay(vm: AppViewModel, s: UiState) {
     val permissionLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions()
     ) { results ->
-        if (acceptPending && results.values.all { it }) vm.acceptCall()
+        if (acceptPending && results.values.all { it }) vm.calls.acceptCall()
         acceptPending = false
     }
     fun acceptWithPermissions() {
@@ -305,7 +305,7 @@ internal fun CallOverlay(vm: AppViewModel, s: UiState) {
         val missing = needed.filter {
             androidx.core.content.ContextCompat.checkSelfPermission(context, it) != android.content.pm.PackageManager.PERMISSION_GRANTED
         }
-        if (missing.isEmpty()) vm.acceptCall() else { acceptPending = true; permissionLauncher.launch(missing.toTypedArray()) }
+        if (missing.isEmpty()) vm.calls.acceptCall() else { acceptPending = true; permissionLauncher.launch(missing.toTypedArray()) }
     }
     val statusText = when {
         call.reconnecting -> "Reconnecting…"
@@ -318,18 +318,18 @@ internal fun CallOverlay(vm: AppViewModel, s: UiState) {
     Surface(Modifier.fillMaxSize(), color = PlayerBackground, contentColor = PlayerOnBackground) {
         Box(Modifier.fillMaxSize()) {
             // Remote video full-bleed (video calls once media exists); local preview in the corner.
-            val egl = vm.callEngineEglContext()
+            val egl = vm.calls.callEngineEglContext()
             if (video && egl != null && call.phase != CallPhase.INCOMING) {
                 androidx.compose.ui.viewinterop.AndroidView(
                     factory = { ctx ->
                         org.webrtc.SurfaceViewRenderer(ctx).apply {
                             init(egl, null)
                             setEnableHardwareScaler(true)
-                            vm.bindCallRemoteRenderer(this)
+                            vm.calls.bindCallRemoteRenderer(this)
                         }
                     },
                     onRelease = { renderer ->
-                        vm.bindCallRemoteRenderer(null)
+                        vm.calls.bindCallRemoteRenderer(null)
                         try { renderer.release() } catch (e: Exception) { }
                     },
                     modifier = Modifier.fillMaxSize(),
@@ -340,11 +340,11 @@ internal fun CallOverlay(vm: AppViewModel, s: UiState) {
                             init(egl, null)
                             setMirror(true)
                             setEnableHardwareScaler(true)
-                            vm.bindCallLocalRenderer(this)
+                            vm.calls.bindCallLocalRenderer(this)
                         }
                     },
                     onRelease = { renderer ->
-                        vm.bindCallLocalRenderer(null)
+                        vm.calls.bindCallLocalRenderer(null)
                         try { renderer.release() } catch (e: Exception) { }
                     },
                     modifier = Modifier.align(androidx.compose.ui.Alignment.TopEnd).padding(12.dp).height(170.dp).aspectRatio(3f / 4f),
@@ -355,7 +355,7 @@ internal fun CallOverlay(vm: AppViewModel, s: UiState) {
                 verticalArrangement = Arrangement.SpaceBetween,
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(vm.callPeerName(), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                    Text(vm.calls.callPeerName(), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
                     Text(statusText, style = MaterialTheme.typography.titleMedium)
                     if (s.callQualityLabel.isNotEmpty()) {
                         Text(
@@ -376,7 +376,7 @@ internal fun CallOverlay(vm: AppViewModel, s: UiState) {
                         )
                         LabeledIconButton(
                             Icons.Filled.CallEnd, "Decline",
-                            onClick = { vm.declineCall() },
+                            onClick = { vm.calls.declineCall() },
                             containerColor = MaterialTheme.colorScheme.error,
                             contentColor = MaterialTheme.colorScheme.onError,
                         )
@@ -387,22 +387,22 @@ internal fun CallOverlay(vm: AppViewModel, s: UiState) {
                             LabeledIconButton(
                                 if (s.callMuted) Icons.Filled.MicOff else Icons.Filled.Mic,
                                 if (s.callMuted) "Unmute" else "Mute",
-                                onClick = { vm.setCallMuted(!s.callMuted) },
+                                onClick = { vm.calls.setCallMuted(!s.callMuted) },
                             )
                             if (video) LabeledIconButton(
                                 if (s.callCameraOn) Icons.Filled.Videocam else Icons.Filled.VideocamOff,
                                 if (s.callCameraOn) "Camera on" else "Camera off",
-                                onClick = { vm.setCallCameraOn(!s.callCameraOn) },
+                                onClick = { vm.calls.setCallCameraOn(!s.callCameraOn) },
                             )
                             LabeledIconButton(
                                 Icons.Filled.VolumeUp,
                                 if (s.callSpeakerOn) "Speaker on" else "Speaker off",
-                                onClick = { vm.setCallSpeakerOn(!s.callSpeakerOn) },
+                                onClick = { vm.calls.setCallSpeakerOn(!s.callSpeakerOn) },
                             )
                         }
                         LabeledIconButton(
                             Icons.Filled.CallEnd, "End call",
-                            onClick = { vm.endCall() },
+                            onClick = { vm.calls.endCall() },
                             containerColor = MaterialTheme.colorScheme.error,
                             contentColor = MaterialTheme.colorScheme.onError,
                         )

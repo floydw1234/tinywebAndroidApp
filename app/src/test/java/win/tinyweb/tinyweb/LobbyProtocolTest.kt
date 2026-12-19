@@ -31,9 +31,9 @@ class LobbyProtocolTest {
 
     @Test fun lobbyBarDrivesTheRealSessionNotTheGroupCall() {
         val main = screenSources()
-        assertTrue(main.contains("vm.joinLobby()"))
-        assertTrue(main.contains("vm.leaveLobby()"))
-        assertTrue(main.contains("vm.setLobbyMuted(!s.lobbyMuted)"))
+        assertTrue(main.contains("vm.lobby.joinLobby()"))
+        assertTrue(main.contains("vm.lobby.leaveLobby()"))
+        assertTrue(main.contains("vm.lobby.setLobbyMuted(!s.lobbyMuted)"))
         assertTrue(main.contains("s.lobbyOccupants"))
         assertFalse(main.contains("The lobby rides on the family bulletin"))
         val vm = modelSources()

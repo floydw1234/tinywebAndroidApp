@@ -179,7 +179,7 @@ internal fun ChatScreen(vm: AppViewModel, s: UiState) {
     ) { results ->
         val video = pendingChatCallVideo; pendingChatCallVideo = null
         val partner = s.chatPartner
-        if (video != null && partner != null && results.values.all { it }) vm.startCall(partner, video)
+        if (video != null && partner != null && results.values.all { it }) vm.calls.startCall(partner, video)
     }
     fun requestChatCall(video: Boolean) {
         val partner = s.chatPartner ?: return
@@ -188,7 +188,7 @@ internal fun ChatScreen(vm: AppViewModel, s: UiState) {
         val missing = needed.filter {
             androidx.core.content.ContextCompat.checkSelfPermission(chatContextForCall, it) != android.content.pm.PackageManager.PERMISSION_GRANTED
         }
-        if (missing.isEmpty()) vm.startCall(partner, video) else { pendingChatCallVideo = video; chatCallLauncher.launch(missing.toTypedArray()) }
+        if (missing.isEmpty()) vm.calls.startCall(partner, video) else { pendingChatCallVideo = video; chatCallLauncher.launch(missing.toTypedArray()) }
     }
     // Chat auto-refresh (William, Nov 20, 2026): while the
     // chat is on screen, reload it every five seconds so new

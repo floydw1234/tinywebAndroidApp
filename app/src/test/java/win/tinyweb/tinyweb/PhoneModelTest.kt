@@ -230,7 +230,7 @@ class PhoneModelTest {
         assertTrue(phone.hasCall(outside = phone.current.value))
         assertEquals(CallPhase.INCOMING, runBlocking { phone.shownCall.first() }.phase)
 
-        calling.declineCall()
+        calling.calls.declineCall()
         eventually("the decline reached B's box") { server.asked.any { it.startsWith("POST /b/") } }
         assertNull(phone.callModel.value)
         assertEquals(CallPhase.IDLE, runBlocking { phone.shownCall.first() }.phase)

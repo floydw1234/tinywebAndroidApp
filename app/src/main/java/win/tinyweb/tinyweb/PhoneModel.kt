@@ -285,7 +285,7 @@ class PhoneModel(
     fun hasCall(outside: AppViewModel): Boolean = everyModel().any { it !== outside && it.isInAnyCall }
 
     /** A call takes the microphone, so this phone leaves whichever family's lobby it is in. */
-    suspend fun leaveLobbies(callLabel: String) = everyModel().forEach { it.leaveLobbyForCall(callLabel) }
+    suspend fun leaveLobbies(callLabel: String) = everyModel().forEach { it.lobby.leaveLobbyForCall(callLabel) }
 
     private fun everyModel(): List<AppViewModel> = synchronized(lock) { models.values.toList() }
 
@@ -298,10 +298,10 @@ class PhoneModel(
         if (inCall && family !== _current.value) {
             if (_callModel.value === family) return
             _callModel.value = family
-            family.startCallPolling()
+            family.calls.startCallPolling()
         } else if (!inCall && _callModel.value === family) {
             _callModel.value = null
-            if (family !== _current.value) family.stopCallPolling()
+            if (family !== _current.value) family.calls.stopCallPolling()
         }
     }
 
@@ -320,7 +320,7 @@ class PhoneModel(
             }
             else -> synchronized(lock) { models.getOrPut(familyId) { AppViewModel(this, familyId) } }
         }
-        ringing.handleCallWake(callIdHex)
+        ringing.calls.handleCallWake(callIdHex)
     }
 
     /** The last activity is gone: everything stops, as it did with the screen's own model. */

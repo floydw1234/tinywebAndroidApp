@@ -38,7 +38,7 @@ internal fun BedroomScreen(vm: AppViewModel, s: UiState) {
         androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions()
     ) { results ->
         val video = pendingCallVideo; pendingCallVideo = null
-        if (video != null && results.values.all { it }) vm.startCall(m, video)
+        if (video != null && results.values.all { it }) vm.calls.startCall(m, video)
     }
     fun requestCall(video: Boolean) {
         val needed = if (video) arrayOf(android.Manifest.permission.RECORD_AUDIO, android.Manifest.permission.CAMERA)
@@ -46,7 +46,7 @@ internal fun BedroomScreen(vm: AppViewModel, s: UiState) {
         val missing = needed.filter {
             androidx.core.content.ContextCompat.checkSelfPermission(context, it) != android.content.pm.PackageManager.PERMISSION_GRANTED
         }
-        if (missing.isEmpty()) vm.startCall(m, video) else { pendingCallVideo = video; callPermissionLauncher.launch(missing.toTypedArray()) }
+        if (missing.isEmpty()) vm.calls.startCall(m, video) else { pendingCallVideo = video; callPermissionLauncher.launch(missing.toTypedArray()) }
     }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         BackTitleRow(m.username) { vm.goHouse() }
@@ -58,12 +58,12 @@ internal fun BedroomScreen(vm: AppViewModel, s: UiState) {
                 Text(fmtTime(missed.atSeconds), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Button(onClick = { requestCall(missed.isVideo) }) { IconText(Icons.Filled.Call, "Call back") }
-                    IconButton(onClick = { vm.dismissMissed(m.pubkeyHex) }) { Icon(Icons.Filled.Close, contentDescription = "Dismiss") }
+                    IconButton(onClick = { vm.missed.dismissMissed(m.pubkeyHex) }) { Icon(Icons.Filled.Close, contentDescription = "Dismiss") }
                 }
-                val voiceNote = vm.voiceNoteFor(m.pubkeyHex)
+                val voiceNote = vm.missed.voiceNoteFor(m.pubkeyHex)
                 if (voiceNote != null) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                        IconButton(onClick = { vm.toggleVoiceNotePlayback(voiceNote) }) { Icon(if (s.playingVoiceNoteCallId == voiceNote.callId) Icons.Filled.Stop else Icons.Filled.PlayArrow, contentDescription = if (s.playingVoiceNoteCallId == voiceNote.callId) "Stop" else "Play voice note") }
+                        IconButton(onClick = { vm.missed.toggleVoiceNotePlayback(voiceNote) }) { Icon(if (s.playingVoiceNoteCallId == voiceNote.callId) Icons.Filled.Stop else Icons.Filled.PlayArrow, contentDescription = if (s.playingVoiceNoteCallId == voiceNote.callId) "Stop" else "Play voice note") }
                         Text("${voiceNote.voiceDurationSeconds}s", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
