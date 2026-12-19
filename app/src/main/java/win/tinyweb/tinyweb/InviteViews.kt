@@ -33,18 +33,18 @@ internal fun InviteSomeoneSection(vm: AppViewModel, s: UiState) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val bleLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions()
-    ) { vm.startParentPresence() }
+    ) { vm.lettingIn.startParentPresence() }
     androidx.compose.runtime.DisposableEffect(Unit) {
-        vm.openParentInvite()
-        if (BlePermissions.granted(context)) vm.startParentPresence() else bleLauncher.launch(BlePermissions.required())
-        onDispose { vm.closeParentInvite() }
+        vm.lettingIn.openParentInvite()
+        if (BlePermissions.granted(context)) vm.lettingIn.startParentPresence() else bleLauncher.launch(BlePermissions.required())
+        onDispose { vm.lettingIn.closeParentInvite() }
     }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("Invite someone", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-        val invitePayload = remember(s.parentInviteId, s.nodeUrl, s.activeFamily) { vm.parentInvitePayload() }
+        val invitePayload = remember(s.parentInviteId, s.nodeUrl, s.activeFamily) { vm.lettingIn.parentInvitePayload() }
         Text("Ask the person joining to scan this code with TinyWeb on their phone, then enter their name. The code only says which family is yours — you still let them in yourself when they appear below.")
         if (invitePayload != null) QrCodeImage(invitePayload, modifier = Modifier.fillMaxWidth())
-        vm.parentInviteCaption()?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        vm.lettingIn.parentInviteCaption()?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         Text("Their phone needs to stay on its waiting screen while you let them in.")
         s.bleParentMessage?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         s.expectedJoinerName?.let { Text("$it is asking to join. They will appear below when nearby.") }
@@ -67,7 +67,7 @@ internal fun InviteSomeoneSection(vm: AppViewModel, s: UiState) {
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                 RadioButton(
                                     selected = nearby.selectedRole == role,
-                                    onClick = { vm.selectApprovalRole(nearby.address, role) },
+                                    onClick = { vm.lettingIn.selectApprovalRole(nearby.address, role) },
                                     enabled = !s.isPresenceApproving,
                                 )
                                 Text(familyRoleDisplayName(role))
@@ -82,7 +82,7 @@ internal fun InviteSomeoneSection(vm: AppViewModel, s: UiState) {
                                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                     RadioButton(
                                         selected = nearby.selectedMembershipKind == kind,
-                                        onClick = { vm.selectApprovalKind(nearby.address, kind) },
+                                        onClick = { vm.lettingIn.selectApprovalKind(nearby.address, kind) },
                                         enabled = !s.isPresenceApproving,
                                     )
                                     Text(membershipKindDisplayName(kind))
@@ -95,7 +95,7 @@ internal fun InviteSomeoneSection(vm: AppViewModel, s: UiState) {
                                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                     RadioButton(
                                         selected = nearby.selectedSponsorHex?.equals(sponsor.memberHex, ignoreCase = true) == true,
-                                        onClick = { vm.selectApprovalSponsor(nearby.address, sponsor.memberHex) },
+                                        onClick = { vm.lettingIn.selectApprovalSponsor(nearby.address, sponsor.memberHex) },
                                         enabled = !s.isPresenceApproving,
                                     )
                                     Text(vm.memberDisplayName(sponsor.memberHex))
@@ -107,7 +107,7 @@ internal fun InviteSomeoneSection(vm: AppViewModel, s: UiState) {
                         }
                         nearby.approvalError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                         Button(
-                            onClick = { vm.approveNearby(nearby.address) },
+                            onClick = { vm.lettingIn.approveNearby(nearby.address) },
                             enabled = !s.isPresenceApproving && Capability.APPROVE in s.approvalsCan && win.tinyweb.wire.EnrollApproval.pickError(
                                 nearby.selectedRole, nearby.selectedMembershipKind, nearby.selectedSponsorHex,
                             ) == null,
@@ -130,10 +130,10 @@ internal fun RemoteInviteFounderCard(vm: AppViewModel, s: UiState) {
     val context = androidx.compose.ui.platform.LocalContext.current
     LaunchedEffect(s.remoteInviteStatus?.inviteId, s.remoteInviteWords) {
         if (s.remoteInviteStatus != null && s.remoteInviteWords == null) {
-            while (true) { delay(5_000); vm.refreshRemoteInviteStatus() }
+            while (true) { delay(5_000); vm.remoteInvites.refreshRemoteInviteStatus() }
         }
     }
-    androidx.compose.runtime.DisposableEffect(Unit) { onDispose { vm.hideRemoteInviteWords() } }
+    androidx.compose.runtime.DisposableEffect(Unit) { onDispose { vm.remoteInvites.hideRemoteInviteWords() } }
     fun copyLink(link: String) {
         val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
         cm.setPrimaryClip(android.content.ClipData.newPlainText("TinyWeb invite link", link))
@@ -153,7 +153,7 @@ internal fun RemoteInviteFounderCard(vm: AppViewModel, s: UiState) {
             val link = s.remoteInviteLink
             if (status != null) {
                 if (words != null && link != null) {
-                    RemoteInviteWordsCard(words, link, onCopy = { copyLink(link) }, onShare = { shareLink(link) }, onHide = { vm.hideRemoteInviteWords() })
+                    RemoteInviteWordsCard(words, link, onCopy = { copyLink(link) }, onShare = { shareLink(link) }, onHide = { vm.remoteInvites.hideRemoteInviteWords() })
                 } else {
                     Text("Waiting for them to join", fontWeight = FontWeight.SemiBold)
                     status.role?.let { Text("Role: ${familyRoleDisplayName(it)}", style = MaterialTheme.typography.bodyMedium) }
@@ -174,20 +174,20 @@ internal fun RemoteInviteFounderCard(vm: AppViewModel, s: UiState) {
                             OutlinedButton(onClick = { shareLink(link) }) { Text("Share") }
                         }
                     }
-                    OutlinedButton(onClick = { vm.refreshRemoteInviteStatus() }, enabled = !s.isRemoteInviteBusy, modifier = Modifier.fillMaxWidth()) { Text("Check again") }
+                    OutlinedButton(onClick = { vm.remoteInvites.refreshRemoteInviteStatus() }, enabled = !s.isRemoteInviteBusy, modifier = Modifier.fillMaxWidth()) { Text("Check again") }
                 }
                 Button(
-                    onClick = { vm.cancelRemoteInvite() }, enabled = !s.isRemoteInviteBusy, modifier = Modifier.fillMaxWidth(),
+                    onClick = { vm.remoteInvites.cancelRemoteInvite() }, enabled = !s.isRemoteInviteBusy, modifier = Modifier.fillMaxWidth(),
                     colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
                 ) { Text("Cancel invite") }
             } else if (words != null && link != null) {
-                RemoteInviteWordsCard(words, link, onCopy = { copyLink(link) }, onShare = { shareLink(link) }, onHide = { vm.hideRemoteInviteWords() })
+                RemoteInviteWordsCard(words, link, onCopy = { copyLink(link) }, onShare = { shareLink(link) }, onHide = { vm.remoteInvites.hideRemoteInviteWords() })
             } else {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text("Allow remote invites", Modifier.weight(1f))
                     Switch(
                         checked = s.remoteAddEnabled == true,
-                        onCheckedChange = { vm.setRemoteAdd(it) },
+                        onCheckedChange = { vm.remoteInvites.setRemoteAdd(it) },
                         enabled = !s.isRemoteInviteBusy && Capability.CHANGE in s.remoteAddCan,
                     )
                 }
@@ -213,7 +213,7 @@ internal fun RemoteInviteFounderCard(vm: AppViewModel, s: UiState) {
                     if (role == win.tinyweb.wire.EnrollApproval.ROLE_FLEDGLING) {
                         Text("Sponsor", fontWeight = FontWeight.SemiBold)
                         if (sponsorHex.isEmpty()) Text("Pick a sponsor", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        vm.remoteInviteSponsors().forEach { entry ->
+                        vm.remoteInvites.remoteInviteSponsors().forEach { entry ->
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                 RadioButton(
                                     selected = sponsorHex.equals(entry.memberHex, ignoreCase = true),
@@ -225,7 +225,7 @@ internal fun RemoteInviteFounderCard(vm: AppViewModel, s: UiState) {
                         }
                     }
                     Button(
-                        onClick = { vm.createRemoteInvite(role, kind, sponsorHex.ifEmpty { null }) },
+                        onClick = { vm.remoteInvites.createRemoteInvite(role, kind, sponsorHex.ifEmpty { null }) },
                         enabled = !s.isRemoteInviteBusy && win.tinyweb.wire.EnrollApproval.pickError(
                             role, kind, sponsorHex.ifEmpty { null },
                         ) == null,

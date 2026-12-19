@@ -37,24 +37,24 @@ internal fun LocationSection(vm: AppViewModel, s: UiState) {
     var pendingMode by remember { mutableStateOf<String?>(null) }
     val bgLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
-    ) { granted -> val m = pendingMode; pendingMode = null; if (granted && m != null) vm.setLocationMode(m) else vm.onLocationPermissionDenied() }
+    ) { granted -> val m = pendingMode; pendingMode = null; if (granted && m != null) vm.location.setLocationMode(m) else vm.location.onLocationPermissionDenied() }
     val fgLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions()
     ) { results ->
         val m = pendingMode
         val granted = results[android.Manifest.permission.ACCESS_FINE_LOCATION] == true
         when {
-            !granted || m == null -> { pendingMode = null; vm.onLocationPermissionDenied() }
-            m == LocationModes.ALWAYS && !vm.hasBackgroundLocation() -> bgLauncher.launch(android.Manifest.permission.ACCESS_BACKGROUND_LOCATION)
-            else -> { pendingMode = null; vm.setLocationMode(m) }
+            !granted || m == null -> { pendingMode = null; vm.location.onLocationPermissionDenied() }
+            m == LocationModes.ALWAYS && !vm.location.hasBackgroundLocation() -> bgLauncher.launch(android.Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+            else -> { pendingMode = null; vm.location.setLocationMode(m) }
         }
     }
     fun choose(m: String) {
         when {
-            m == LocationModes.OFF -> vm.setLocationMode(m)
-            !vm.hasFineLocation() -> { pendingMode = m; fgLauncher.launch(arrayOf(android.Manifest.permission.ACCESS_FINE_LOCATION, android.Manifest.permission.ACCESS_COARSE_LOCATION)) }
-            m == LocationModes.ALWAYS && !vm.hasBackgroundLocation() -> { pendingMode = m; bgLauncher.launch(android.Manifest.permission.ACCESS_BACKGROUND_LOCATION) }
-            else -> vm.setLocationMode(m)
+            m == LocationModes.OFF -> vm.location.setLocationMode(m)
+            !vm.location.hasFineLocation() -> { pendingMode = m; fgLauncher.launch(arrayOf(android.Manifest.permission.ACCESS_FINE_LOCATION, android.Manifest.permission.ACCESS_COARSE_LOCATION)) }
+            m == LocationModes.ALWAYS && !vm.location.hasBackgroundLocation() -> { pendingMode = m; bgLauncher.launch(android.Manifest.permission.ACCESS_BACKGROUND_LOCATION) }
+            else -> vm.location.setLocationMode(m)
         }
     }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -82,9 +82,9 @@ internal fun LocationSection(vm: AppViewModel, s: UiState) {
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            Switch(checked = fam.locationPrecise, onCheckedChange = { vm.setLocationPrecise(it) }, enabled = mode != LocationModes.OFF)
+            Switch(checked = fam.locationPrecise, onCheckedChange = { vm.location.setLocationPrecise(it) }, enabled = mode != LocationModes.OFF)
         }
-        if (mode != LocationModes.OFF && !vm.hasFineLocation()) {
+        if (mode != LocationModes.OFF && !vm.location.hasFineLocation()) {
             Text("Location sharing is on here, but this phone has not allowed TinyWeb to use your location, so nothing is being shared. Open Settings, tap Apps, TinyWeb, Permissions, Location, and allow it.", color = MaterialTheme.colorScheme.error)
         }
         s.locationMessage?.let { Text(it, color = MaterialTheme.colorScheme.primary) }
@@ -104,7 +104,7 @@ internal fun FamilyMapScreen(vm: AppViewModel, s: UiState) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             IconButton(onClick = { vm.openKitchen() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
             Text("Family map", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
-            IconButton(onClick = { vm.loadLocations() }, enabled = !s.busy) { Icon(Icons.Filled.Refresh, contentDescription = "Refresh") }
+            IconButton(onClick = { vm.location.loadLocations() }, enabled = !s.busy) { Icon(Icons.Filled.Refresh, contentDescription = "Refresh") }
         }
         if (s.locations.isEmpty()) {
             Text("Nobody is sharing their location right now. When someone in the family turns sharing on, they will appear here.")

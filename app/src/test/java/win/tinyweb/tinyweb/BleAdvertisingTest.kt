@@ -106,15 +106,7 @@ class BleAdvertisingTest {
         assertFalse(vm.contains("deviceSecret"))
     }
 
-    private fun appViewModelSource(): String {
-        val candidates = listOf(
-            java.io.File("src/main/java/win/tinyweb/tinyweb/AppViewModel.kt"),
-            java.io.File("app/src/main/java/win/tinyweb/tinyweb/AppViewModel.kt"),
-        )
-        val file = candidates.firstOrNull { it.isFile }
-            ?: error("AppViewModel.kt not found from ${java.io.File("").absolutePath}")
-        return file.readText()
-    }
+    private fun appViewModelSource(): String = modelSources()
 
     @Test
     fun parentMatcherHasNoServiceDataDependency() {

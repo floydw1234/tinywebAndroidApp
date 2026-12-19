@@ -20,7 +20,7 @@ class PinWriteBackTest {
             ?: error("$path not found from ${File("").absolutePath}")
     }
 
-    private fun vmSource(): String = source("src/main/java/win/tinyweb/tinyweb/AppViewModel.kt")
+    private fun vmSource(): String = modelSources()
 
     private fun sampleFamily(pin: String?) = Family(
         identity = Identity(

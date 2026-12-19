@@ -126,7 +126,7 @@ class NeighborhoodModelTest {
         eventually("its own rooms") { server.asked.contains("GET /a/d/hood/groups") }
 
         open.intercom.dismissHouseAnnouncement(win.tinyweb.wire.NodeAnnouncement("", "", announcementId = "note"))
-        open.setLocationPrecise(false)
+        open.location.setLocationPrecise(false)
         val record = saved.families.single()
         assertEquals(listOf("note", null), record.neighborhoods.map { it.dismissedAnnouncementId })
         assertNull(record.dismissedAnnouncementId)

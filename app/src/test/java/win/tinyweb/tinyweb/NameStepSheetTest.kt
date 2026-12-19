@@ -118,7 +118,7 @@ class NameStepSheetTest {
         assertTrue(main.contains("ModalBottomSheet"))
         assertTrue(main.contains("showsNameStepSheet()"))
         val sheetBody = screenSection("NameStepSheet")
-        assertTrue(sheetBody.contains("onDismissRequest = { vm.clearEntryRoute() }"))
+        assertTrue(sheetBody.contains("onDismissRequest = { vm.joining.clearEntryRoute() }"))
         assertTrue(sheetBody.contains("scanMessage"))
         assertTrue(sheetBody.contains("s.error"))
         assertTrue(sheetBody.contains("ScannedNameStepContent"))

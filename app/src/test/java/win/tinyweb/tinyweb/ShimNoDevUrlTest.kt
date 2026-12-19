@@ -20,11 +20,11 @@ class ShimNoDevUrlTest {
     @Test
     fun appGlueDoesNotInventDevDefaultUrl() {
         val files = listOf(
-            "AppViewModel.kt",
             "PushRegistrar.kt",
             "TinyWebMessagingService.kt",
             "LocationSharing.kt",
         )
+        assertFalse("no model may fall back to dev.tinyweb.win", modelSources().contains("dev.tinyweb.win"))
         for (file in files) {
             val text = source(file)
             assertFalse("$file must not fall back to dev.tinyweb.win", text.contains("dev.tinyweb.win"))

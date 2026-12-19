@@ -36,7 +36,7 @@ class ClanSpacesP5Test {
         assertFalse(ClanSpaces.houseLoaderMayRun(isClan = true))
         assertTrue(ClanSpaces.houseLoaderMayRun(isClan = false))
         val vm = modelSources()
-        assertTrue(vm.contains("if (!ClanSpaces.houseLoaderMayRun(isClan())) return\n        val id = identity() ?: return; if (!id.enrolled) return\n        val rows = client().locations(id)"))
+        assertTrue(vm.contains("if (!ClanSpaces.houseLoaderMayRun(state.isClanSpace())) return\n        val id = host.identity() ?: return; if (!id.enrolled) return\n        val rows = host.client().locations(id)"))
     }
 
     @Test
@@ -104,7 +104,7 @@ class ClanSpacesP5Test {
         assertTrue(main.contains("ClanSpaces.showsWatchTv(vm.isClan())"))
         val vm = modelSources()
         assertTrue(vm.contains("if (isClan()) return"))
-        assertTrue(vm.contains("if (!isClan()) { choreChart.loadChores(); loadLocations() }"))
+        assertTrue(vm.contains("if (!isClan()) { choreChart.loadChores(); location.loadLocations() }"))
     }
 
     @Test

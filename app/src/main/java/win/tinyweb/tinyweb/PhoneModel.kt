@@ -350,7 +350,7 @@ class PhoneModel(
                     families = families.map { f -> published.firstOrNull { it.id == f.id }?.let { f.withNewerLocationState(it) } ?: f }
                 }
                 familiesChanged()
-                published.forEach { p -> synchronized(lock) { models[p.id] }?.loadLocationsInternal() }
+                published.forEach { p -> synchronized(lock) { models[p.id] }?.location?.loadLocationsInternal() }
             }
         }
         override fun onProviderEnabled(provider: String) {}

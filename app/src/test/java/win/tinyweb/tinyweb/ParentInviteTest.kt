@@ -85,15 +85,7 @@ class ParentInviteTest {
         assertFalse(approve.contains("parentInviteId = null"))
     }
 
-    private fun appViewModelSource(): String {
-        val candidates = listOf(
-            File("src/main/java/win/tinyweb/tinyweb/AppViewModel.kt"),
-            File("app/src/main/java/win/tinyweb/tinyweb/AppViewModel.kt"),
-        )
-        val file = candidates.firstOrNull { it.isFile }
-            ?: error("AppViewModel.kt not found from ${File("").absolutePath}")
-        return file.readText()
-    }
+    private fun appViewModelSource(): String = modelSources()
 
     /** Source slice from [marker] up to the next function at the same level. */
     private fun section(source: String, marker: String): String {

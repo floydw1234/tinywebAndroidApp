@@ -6,7 +6,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import win.tinyweb.wire.EntryRoute
 import win.tinyweb.wire.Identity
-import java.io.File
 
 /**
  * Adding a second family talks to the box its code names. It used to
@@ -30,13 +29,12 @@ class ScannedBoxTest {
 
     @Test
     fun setupJoinAndRecoveryUseTheScannedBoxOnly() {
-        val vm = listOf("src/main", "app/src/main")
-            .map { File("$it/java/win/tinyweb/tinyweb/AppViewModel.kt") }.first { it.isFile }.readText()
+        val vm = modelSources()
         for (name in listOf("fun setupFounder(", "fun beginJoin(", "fun recoverWithBackup(")) {
             val body = vm.substringAfter(name).substringBefore("\n    }\n")
             assertTrue(name, body.contains("scannedBoxUrl()"))
             assertFalse(name, body.contains("nodeUrlFor()"))
         }
-        assertTrue(vm.contains("private fun scannedBoxUrl(): String? = _state.value.entryRoute?.nodeUrl"))
+        assertTrue(vm.contains("private fun scannedBoxUrl(): String? = state.entryRoute?.nodeUrl"))
     }
 }
