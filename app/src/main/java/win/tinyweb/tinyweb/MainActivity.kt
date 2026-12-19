@@ -1189,11 +1189,12 @@ private fun StreetHouseScreen(vm: AppViewModel, s: UiState) {
                     Text("Knocking…", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 val status = s.streetVisit?.status
-                val body = when (status) {
-                    "pending" -> "Knock sent — waiting for the host family to let you in. Say hello on the Bulletin Board when you're in — the whole street shares one board, and this house has no separate chat or photos."
-                    "active" -> "You knocked and are visiting the ${house.householdName} house. Say hello on the Bulletin Board — the whole street shares one board, and this house has no separate chat or photos."
-                    else -> "You knocked and are visiting the ${house.householdName} house. Say hello on the Bulletin Board — the whole street shares one board, and this house has no separate chat or photos."
+                val knock = when (status) {
+                    "pending" -> "Knock sent — waiting for the host family to let you in."
+                    else -> "You knocked and are visiting the ${house.householdName} house."
                 }
+                // Not everyone on a visit may post on the board, so this only says what it is.
+                val body = "$knock The whole street shares one Bulletin Board, and this house has no separate chat or photos."
                 Text(body, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 GlassRoomCard(onClick = { vm.openStreetBulletinBoard() }, modifier = Modifier.fillMaxWidth()) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
