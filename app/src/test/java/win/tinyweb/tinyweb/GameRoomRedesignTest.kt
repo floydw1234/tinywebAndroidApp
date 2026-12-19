@@ -113,7 +113,7 @@ class GameRoomRedesignTest {
     assertTrue(bar.contains("\"Quiet right now\""))
     assertTrue(bar.contains("\"In the lobby:"))
     assertTrue(bar.contains("Text(\"Join\")"))
-    assertTrue(bar.contains("vm.joinLobby()"))
+    assertTrue(bar.contains("vm.lobby.joinLobby()"))
     assertFalse(bar.contains("joinGroupCall"))
     assertTrue(source("FamilyStore.kt").contains("hasJoinedLobbyOnce"))
     val vm = modelSources()
@@ -157,7 +157,7 @@ class GameRoomRedesignTest {
     // The in-lobby bar carries the audio-route selector and the
     // named occupant line; it never reopens a call surface.
     assertTrue(bar.contains("lobbyRouteLabel(s.lobbyAudioRoute)"))
-    assertTrue(bar.contains("vm.setLobbyAudioRoute(route)"))
+    assertTrue(bar.contains("vm.lobby.setLobbyAudioRoute(route)"))
     assertTrue(bar.contains("\"In the lobby:"))
     val vm = modelSources()
     assertTrue(vm.contains("fun setLobbyAudioRoute"))

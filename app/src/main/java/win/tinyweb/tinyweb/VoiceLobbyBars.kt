@@ -57,7 +57,7 @@ internal fun LobbyBar(vm: AppViewModel, s: UiState) {
         ) {
             Icon(Icons.Filled.People, contentDescription = null, tint = Color(0xFF2E7D32))
             Text("In the voice lobby", fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-            Button(onClick = { vm.setLobbyMuted(!s.lobbyMuted) }) { Text(if (s.lobbyMuted) "Unmute" else "Mute") }
+            Button(onClick = { vm.lobby.setLobbyMuted(!s.lobbyMuted) }) { Text(if (s.lobbyMuted) "Unmute" else "Mute") }
             Box {
                 TextButton(onClick = { routeMenuOpen = true }) {
                     Text(CallAudioPolicy.lobbyRouteLabel(s.lobbyAudioRoute))
@@ -66,13 +66,13 @@ internal fun LobbyBar(vm: AppViewModel, s: UiState) {
                     CallAudioPolicy.LobbyAudioRoute.entries.forEach { route ->
                         DropdownMenuItem(
                             text = { Text(CallAudioPolicy.lobbyRouteLabel(route)) },
-                            onClick = { vm.setLobbyAudioRoute(route); routeMenuOpen = false },
+                            onClick = { vm.lobby.setLobbyAudioRoute(route); routeMenuOpen = false },
                         )
                     }
                 }
             }
             Button(
-                onClick = { vm.leaveLobby() },
+                onClick = { vm.lobby.leaveLobby() },
                 colors = androidx.compose.material3.ButtonDefaults.buttonColors(
                     containerColor = MaterialTheme.colorScheme.error,
                     contentColor = MaterialTheme.colorScheme.onError,
@@ -96,7 +96,7 @@ internal fun GameRoomLobbyBar(vm: AppViewModel, s: UiState) {
     ) { results ->
         val action = pendingAction; pendingAction = null
         if (action != null && results.values.all { it }) {
-            vm.joinLobby()
+            vm.lobby.joinLobby()
         }
     }
     fun request(action: String) {
@@ -107,7 +107,7 @@ internal fun GameRoomLobbyBar(vm: AppViewModel, s: UiState) {
             androidx.core.content.ContextCompat.checkSelfPermission(context, it) != android.content.pm.PackageManager.PERMISSION_GRANTED
         }
         if (missing.isEmpty()) {
-            vm.joinLobby()
+            vm.lobby.joinLobby()
         } else { pendingAction = action; launcher.launch(missing.toTypedArray()) }
     }
     val live = s.lobbyOccupants.takeIf { it.isNotEmpty() }

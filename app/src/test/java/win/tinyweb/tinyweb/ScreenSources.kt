@@ -30,7 +30,7 @@ internal fun screenSection(name: String): String {
 internal fun modelSources(): String {
     val dir = listOf("src/main/java/win/tinyweb/tinyweb", "app/src/main/java/win/tinyweb/tinyweb")
         .map(::File).first { it.isDirectory }
-    val controllers = dir.listFiles { f -> f.name.endsWith("Controller.kt") }!!.sorted()
+    val controllers = dir.listFiles { f -> f.name.endsWith("Controller.kt") || f.name == "RelayServers.kt" }!!.sorted()
     check(controllers.isNotEmpty()) { "no controllers found in ${dir.absolutePath}" }
     return (listOf(File(dir, "AppViewModel.kt")) + controllers).joinToString("\n") { it.readText() }
 }

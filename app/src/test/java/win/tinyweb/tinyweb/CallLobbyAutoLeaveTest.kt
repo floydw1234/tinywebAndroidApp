@@ -65,7 +65,7 @@ class CallLobbyAutoLeaveTest {
     @Test fun autoLeaveIsNoPromptAndNeverBlocksTheCall() {
         val helper = vmPrivateFunction(modelSources(), "leaveLobbyForCall")
         // No-op when not in the lobby, and no user prompt anywhere.
-        assertTrue(helper.contains("if (!_state.value.inLobby) return"))
+        assertTrue(helper.contains("if (!state.inLobby) return"))
         assertFalse(helper.contains("callError"))
         // The real 177 leave + mesh teardown runs through the session.
         assertTrue(helper.contains("lobbySession.leave()"))

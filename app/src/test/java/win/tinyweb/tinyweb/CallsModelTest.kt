@@ -74,9 +74,10 @@ class CallsModelTest {
     private val model get() = phone.current.value
     private val state get() = model.state.value
 
+    /** Looks from the main thread, so never halfway through a change. */
     private fun eventually(what: String, check: () -> Boolean) {
         val end = System.currentTimeMillis() + 10_000
-        while (!check()) {
+        while (!on { check() }) {
             assertTrue("timed out: $what", System.currentTimeMillis() < end)
             Thread.sleep(10)
         }
@@ -109,26 +110,26 @@ class CallsModelTest {
 
     @Test
     fun startingAGroupCallSaysSoInTheRoomAndLeavingItEndsIt() {
-        on { model.startGroupCall(group) }
+        on { model.groupCalls.startGroupCall(group) }
         eventually("in the call") { state.inGroupCall }
         val started = groupNotes().single()
         assertEquals(listOf(GroupCalls.KIND_STARTED, GroupCalls.MEDIA_VOICE), listOf(started.kind, started.media))
         assertEquals(group.groupIdHex, Hex.encode(started.groupId))
-        assertEquals(Hex.encode(started.groupCallId), model.groupCallLiveFor(group)?.groupCallIdHex)
+        assertEquals(Hex.encode(started.groupCallId), model.groupCalls.groupCallLiveFor(group)?.groupCallIdHex)
         assertEquals(listOf("You"), state.groupCallTiles.map { it.name })
         assertTrue(model.isInAnyCall)
 
-        on { model.setGroupCallMuted(true) }
-        on { model.setGroupCallMinimized(true) }
+        on { model.groupCalls.setGroupCallMuted(true) }
+        on { model.groupCalls.setGroupCallMinimized(true) }
         assertTrue(state.callMuted && state.groupCallMinimized)
 
-        on { model.leaveGroupCall() }
+        on { model.groupCalls.leaveGroupCall() }
         eventually("out of the call") { !state.inGroupCall }
         val ended = groupNotes().last()
         assertEquals(2, groupNotes().size)
         assertEquals(GroupCalls.KIND_ENDED, ended.kind)
         assertEquals(1L, ended.participantCount)
-        assertNull(model.groupCallLiveFor(group))
+        assertNull(model.groupCalls.groupCallLiveFor(group))
         assertTrue(state.groupCallTiles.isEmpty())
         assertFalse(state.callMuted || state.groupCallMinimized || model.isInAnyCall)
         assertTrue(state.groupCallSummaries.containsKey(group.groupIdHex))
@@ -137,25 +138,25 @@ class CallsModelTest {
     @Test
     fun joiningSomeoneElsesGroupCallAndLeavingItLeavesItGoing() {
         note(bea, GroupCalls.KIND_STARTED, now - 5)
-        on { model.joinGroupCall(group) }
+        on { model.groupCalls.joinGroupCall(group) }
         eventually("in the call") { state.inGroupCall }
         assertEquals(GroupCalls.KIND_JOINED, groupNotes().single().kind)
         assertEquals(groupCall, Hex.encode(groupNotes().single().groupCallId))
-        on { model.leaveGroupCall() }
+        on { model.groupCalls.leaveGroupCall() }
         eventually("out of the call") { !state.inGroupCall }
         assertEquals(listOf(GroupCalls.KIND_JOINED, GroupCalls.KIND_LEFT), groupNotes().map { it.kind })
-        assertEquals(listOf(bea.memberHex()), model.groupCallLiveFor(group)?.participantHexes)
+        assertEquals(listOf(bea.memberHex()), model.groupCalls.groupCallLiveFor(group)?.participantHexes)
     }
 
     @Test
     fun theStarterEndingAGroupCallEndsItHereToo() {
         note(bea, GroupCalls.KIND_STARTED, now - 5)
-        on { model.joinGroupCall(group) }
+        on { model.groupCalls.joinGroupCall(group) }
         eventually("in the call") { state.inGroupCall }
         note(bea, GroupCalls.KIND_ENDED, now + 60)
-        on { model.refreshGroupCallNotes() }
+        on { model.groupCalls.refreshGroupCallNotes() }
         eventually("out of the call") { !state.inGroupCall }
-        assertNull(model.groupCallLiveFor(group))
+        assertNull(model.groupCalls.groupCallLiveFor(group))
         assertEquals(listOf(GroupCalls.KIND_JOINED), groupNotes().map { it.kind })
     }
 
@@ -163,17 +164,17 @@ class CallsModelTest {
     fun aFullGroupCallTurnsMeAway() {
         note(bea, GroupCalls.KIND_STARTED, now - 50)
         repeat(GroupCalls.MAX_PARTICIPANTS - 1) { note(Identity.generate("P$it"), GroupCalls.KIND_JOINED, now - 40 + it) }
-        on { model.joinGroupCall(group) }
+        on { model.groupCalls.joinGroupCall(group) }
         eventually("turned away") { state.groupCallError == GroupCalls.FULL_MESSAGE }
         assertFalse(state.inGroupCall)
         assertTrue(groupNotes().isEmpty())
-        on { model.clearGroupCallError() }
+        on { model.groupCalls.clearGroupCallError() }
         assertNull(state.groupCallError)
     }
 
     @Test
     fun joiningAGroupCallNobodyIsInSaysSo() {
-        on { model.joinGroupCall(group) }
+        on { model.groupCalls.joinGroupCall(group) }
         eventually("told") { state.groupCallError == "That group call is no longer going on." }
         assertFalse(state.inGroupCall)
     }
@@ -181,34 +182,34 @@ class CallsModelTest {
     @Test
     fun aRingingCallKeepsEverythingElseOut() {
         ring()
-        assertEquals("Family member", model.callPeerName())
-        on { model.startGroupCall(group) }
+        assertEquals("Family member", model.calls.callPeerName())
+        on { model.groupCalls.startGroupCall(group) }
         assertEquals("Finish your current call before starting a group call.", state.groupCallError)
-        on { model.joinGroupCall(group) }
+        on { model.groupCalls.joinGroupCall(group) }
         assertEquals("Finish your current call before joining a group call.", state.groupCallError)
-        on { model.joinLobby() }
+        on { model.lobby.joinLobby() }
         assertEquals("Finish your current call before joining the voice lobby.", state.lobbyError)
-        on { model.startCall(NodeUser(bea.memberHex(), "Bea"), video = false) }
+        on { model.calls.startCall(NodeUser(bea.memberHex(), "Bea"), video = false) }
         assertEquals("You are already in a call.", state.callError)
-        on { model.clearCallError() }
+        on { model.calls.clearCallError() }
         assertNull(state.callError)
         assertTrue(groupNotes().isEmpty() && lobbySteps().isEmpty())
     }
 
     @Test
     fun aGroupCallKeepsMeOutOfTheLobbyAndOfAnotherGroupCall() {
-        on { model.startGroupCall(group) }
+        on { model.groupCalls.startGroupCall(group) }
         eventually("in the call") { state.inGroupCall }
-        on { model.joinLobby() }
+        on { model.lobby.joinLobby() }
         assertEquals("Finish your group call before joining the voice lobby.", state.lobbyError)
-        on { model.startGroupCall(group) }
+        on { model.groupCalls.startGroupCall(group) }
         assertEquals("You are already in a group call.", state.groupCallError)
         assertEquals(1, groupNotes().size)
     }
 
     @Test
     fun callingSomeoneWhosePhoneIsNotHereSaysSo() {
-        on { model.startCall(NodeUser(bea.memberHex(), "Bea"), video = false) }
+        on { model.calls.startCall(NodeUser(bea.memberHex(), "Bea"), video = false) }
         eventually("told") { state.callError?.startsWith("We could not find Bea's phone in this family") == true }
         assertEquals(CallPhase.IDLE, state.call.phase)
     }
@@ -217,8 +218,8 @@ class CallsModelTest {
     fun aNeighborhoodHasNoCalls() {
         val maple = on { checkNotNull(model.neighborhoodModel(hood)) }
         assertFalse(maple.canCall)
-        on { maple.startCall(NodeUser(bea.memberHex(), "Bea"), video = false) }
-        on { maple.startGroupCall(group) }
+        on { maple.calls.startCall(NodeUser(bea.memberHex(), "Bea"), video = false) }
+        on { maple.groupCalls.startGroupCall(group) }
         Thread.sleep(200)
         assertNull(maple.state.value.callError)
         assertFalse(maple.state.value.inGroupCall)
@@ -228,14 +229,14 @@ class CallsModelTest {
     @Test
     fun steppingIntoTheLobbyAndOutAgain() {
         answers["/a/lobby/presence"] = """{"members":[{"member_pubkey":"${me.id}","device_pubkey":"${me.identity.deviceHex()}","action":"join","ts":1}]}"""
-        on { model.joinLobby() }
+        on { model.lobby.joinLobby() }
         eventually("in the lobby") { state.inLobby }
         eventually("listed") { state.lobbyOccupants.size == 1 }
         assertTrue(saved.families.single().hasJoinedLobbyOnce)
-        on { model.setLobbyMuted(true) }
-        on { model.setLobbyAudioRoute(CallAudioPolicy.LobbyAudioRoute.entries.first { it != CallAudioPolicy.LOBBY_DEFAULT_ROUTE }) }
+        on { model.lobby.setLobbyMuted(true) }
+        on { model.lobby.setLobbyAudioRoute(CallAudioPolicy.LobbyAudioRoute.entries.first { it != CallAudioPolicy.LOBBY_DEFAULT_ROUTE }) }
         assertTrue(state.lobbyMuted && state.lobbyAudioRoute != CallAudioPolicy.LOBBY_DEFAULT_ROUTE)
-        on { model.leaveLobby() }
+        on { model.lobby.leaveLobby() }
         eventually("out of the lobby") { !state.inLobby }
         assertFalse(state.lobbyMuted)
         assertEquals(CallAudioPolicy.LOBBY_DEFAULT_ROUTE, state.lobbyAudioRoute)
@@ -245,7 +246,7 @@ class CallsModelTest {
 
     @Test
     fun aCallTakesMeOutOfTheLobby() {
-        on { model.joinLobby() }
+        on { model.lobby.joinLobby() }
         eventually("in the lobby") { state.inLobby }
         on { phone.leaveLobbies("incoming") }
         assertFalse(state.inLobby)
@@ -254,14 +255,14 @@ class CallsModelTest {
 
     @Test
     fun leavingTheScreenEndsTheLobbyAndTheGroupCall() {
-        on { model.joinLobby() }
+        on { model.lobby.joinLobby() }
         eventually("in the lobby") { state.inLobby }
         on { model.leaveScreen() }
         eventually("left the lobby") { lobbySteps() == listOf("join", "leave") }
         assertFalse(state.inLobby)
 
         val again = model
-        on { again.startGroupCall(group) }
+        on { again.groupCalls.startGroupCall(group) }
         eventually("in the call") { again.state.value.inGroupCall }
         on { again.leaveScreen() }
         assertFalse(again.state.value.inGroupCall)
@@ -270,9 +271,9 @@ class CallsModelTest {
     @Test
     fun aFullLobbyTurnsMeAway() {
         answers["/a/lobby/presence"] = """{"members":[${(1..win.tinyweb.wire.Lobby.MAX_OCCUPANTS).joinToString(",") { """{"member_pubkey":"m$it","device_pubkey":"d$it","action":"join","ts":1}""" }}]}"""
-        on { model.refreshLobbyPresence() }
+        on { model.lobby.refreshLobbyPresence() }
         eventually("listed") { state.lobbyOccupants.isNotEmpty() }
-        on { model.joinLobby() }
+        on { model.lobby.joinLobby() }
         assertTrue(state.lobbyError!!.startsWith("The voice lobby is full"))
         assertTrue(lobbySteps().isEmpty())
     }
@@ -284,7 +285,7 @@ class CallsModelTest {
         eventually("missed") { state.missedCalls.containsKey(bea.memberHex()) }
         assertEquals(CallPhase.IDLE, state.call.phase)
         assertTrue(saved.families.single().missedCalls.containsKey(bea.memberHex()))
-        on { model.dismissMissed(bea.memberHex().uppercase()) }
+        on { model.missed.dismissMissed(bea.memberHex().uppercase()) }
         assertTrue(state.missedCalls.isEmpty())
         assertTrue(saved.families.single().missedCalls.isEmpty())
     }
@@ -298,16 +299,16 @@ class CallsModelTest {
         fun row(id: String, after: Long, blob: String) =
             """{"call_id":"$id","caller_member_pubkey":"${bea.memberHex()}","caller_device_pubkey":"dd","callee_member_pubkey":"${me.id}","created_at":${at + after},"voice_blob_id":"$blob","voice_duration_seconds":3,"voice_format":"m4a"}"""
         answers["/a/missed-notes"] = """{"notes":[${row("late", 3601, "b1")},${row("early", -301, "b2")},${row("silent", 5, "")},${row("right", 10, "b3")}]}"""
-        on { model.refreshMissedNotes() }
+        on { model.missed.refreshMissedNotes() }
         eventually("loaded") { state.missedNotes.size == 4 }
-        assertEquals("right", model.voiceNoteFor(bea.memberHex())?.callId)
-        assertNull(model.voiceNoteFor("99".repeat(32)))
+        assertEquals("right", model.missed.voiceNoteFor(bea.memberHex())?.callId)
+        assertNull(model.missed.voiceNoteFor("99".repeat(32)))
     }
 
     @Test
     fun leavingAVoiceNoteSendsTheSoundThenTheNote() {
         val sound = byteArrayOf(1, 2, 3)
-        on { model.sendVoiceNote(VoiceNoteOffer(callId, bea.memberHex()), sound, 7) }
+        on { model.missed.sendVoiceNote(VoiceNoteOffer(callId, bea.memberHex()), sound, 7) }
         eventually("sent") { posted(ContentTypes.MISSED_CALL_NOTE).size == 1 }
         val note = MissedCallRecord.parse(posted(ContentTypes.MISSED_CALL_NOTE).single())
         assertEquals(listOf(callId, bea.memberHex(), "m4a"), listOf(Hex.encode(note.callId), Hex.encode(note.calleeMemberPubkey), note.voiceFormat))
