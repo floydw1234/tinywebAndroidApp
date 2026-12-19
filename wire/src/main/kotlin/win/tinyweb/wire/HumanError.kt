@@ -86,6 +86,10 @@ object HumanError {
         if (reason != null) {
             PresenceFailure.message(reason)?.let { return it }
         }
+        // A refusal with a code is worded for people, though without its full stop.
+        if (statusCode in 400..499 && reason != null && !NodeClient.extractJsonString(body.orEmpty(), "code").isNullOrEmpty()) {
+            return if (reason.last() in ".!?") reason else "$reason."
+        }
         when {
             statusCode == 401 || statusCode == 403 -> {
                 // A specific plain reason from the box wins over the generic line.

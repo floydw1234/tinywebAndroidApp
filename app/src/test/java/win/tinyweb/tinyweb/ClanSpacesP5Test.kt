@@ -108,24 +108,6 @@ class ClanSpacesP5Test {
     }
 
     @Test
-    fun announcementWriteRefusedForNonClanAdmin() {
-        // In a neighborhood only a family's founder may post (the box's
-        // rule); the refusal says so in plain words, never "clan".
-        assertEquals(
-            "Only a family's founder can post announcements in the neighborhood.",
-            announcementPostNotice("hi", isParent = false, hasClient = true, isClan = true),
-        )
-        assertNull(announcementPostNotice("hi", isParent = true, hasClient = true, isClan = true))
-        // Home wording is unchanged.
-        assertEquals("Only parents can use the intercom.", announcementPostNotice("hi", isParent = false, hasClient = true))
-        val vm = source("AppViewModel.kt")
-        assertTrue(vm.contains("announcementPostNotice(text, canPostAnnouncement(), id != null, isClan())"))
-        assertTrue(vm.contains("fun iAmClanAdmin()"))
-        // The intercom button follows the same rule.
-        assertTrue(source("MainActivity.kt").contains("if (vm.canPostAnnouncement())"))
-    }
-
-    @Test
     fun clanTitlesAndBulletinLabel() {
         assertEquals("Neighborhood", ClanSpaces.houseTitle(isClan = true))
         assertEquals("House", ClanSpaces.houseTitle(isClan = false))

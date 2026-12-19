@@ -54,6 +54,7 @@ data class NodeChore(
     val state: String,
     val createdAt: Long = 0L,
     val creatorPubkey: String = "",
+    val can: Capabilities = Capabilities.NONE,
 ) {
     val id: String get() = choreId
     val repeatKind: ChoreRepeat get() = ChoreRepeat.fromWire(repeatValue)
@@ -79,10 +80,9 @@ data class NodeFamilyRole(
     val remoteAdded: Boolean = false,
     /** `remote_cleared_at`: when a remote-added mark was cleared; null while it stands. */
     val remoteClearedAt: Long? = null,
+    /** What this phone's person may do to this member. */
+    val can: Capabilities = Capabilities.NONE,
 ) {
-    /** Parents are founders and super users — the box's `is_household_parent` rule. */
-    val isParent: Boolean get() = role == "founder" || role == "super_user"
-
     /** Helpers hold admin standing without a founder/super_user role (box `member_is_helper`). */
     val isHelper: Boolean get() = membershipKind == "helper"
 }
@@ -173,17 +173,4 @@ object Chores {
     /** The JSON payload inside a chore-update envelope built locally. */
     fun updatePayloadInEnvelope(envelope: Envelope): ChoreUpdatePayload =
         decodeUpdatePayload(envelope.payloadCiphertext)
-
-    /** True when this phone belongs to the kid a chore is assigned to. */
-    fun isMyChore(chore: NodeChore, myMemberHex: String?): Boolean {
-        if (myMemberHex.isNullOrBlank()) return false
-        return myMemberHex.lowercase() == chore.kidPubkey.lowercase()
-    }
-
-    /** True when [myMemberHex] is a household parent in the box's flat roles. */
-    fun isParent(myMemberHex: String?, roles: List<NodeFamilyRole>): Boolean {
-        if (myMemberHex.isNullOrBlank()) return false
-        val key = myMemberHex.lowercase()
-        return roles.firstOrNull { it.memberHex.lowercase() == key }?.isParent == true
-    }
 }

@@ -212,7 +212,6 @@ class BackupKeysUiTest {
     assertTrue(vmFunction(vm, "dismissPendingBackupFile").contains("loadBackupKeyStatus"))
     val remove = vmFunction(vm, "removeBackupKey")
     assertTrue(remove.contains("deleteBackupKey"))
-    assertTrue(remove.contains("HumanError.NOT_CONNECTED"))
     val recover = vmFunction(vm, "recoverWithBackup")
     assertTrue(recover.contains("TinyWebBackupFile.decoded"))
     assertTrue(recover.contains("decrypt"))

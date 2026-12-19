@@ -163,8 +163,8 @@ import win.tinyweb.wire.EventRsvps
 import win.tinyweb.wire.NodeChore
 import win.tinyweb.wire.NodeClient
 import win.tinyweb.wire.NodeEventRsvp
-import win.tinyweb.wire.FamilyPermissions
 import win.tinyweb.wire.FamilyVisibilityPresentation
+import win.tinyweb.wire.Capability
 import win.tinyweb.wire.MonitoringFlag
 import win.tinyweb.wire.MonitoringLogic
 import win.tinyweb.wire.VisibilityLevel
@@ -174,6 +174,12 @@ import java.util.Locale
 
 class MainActivity : ComponentActivity() {
     private val phone: PhoneModel by lazy { androidx.lifecycle.ViewModelProvider(this)[PhoneViewModel::class.java].phone }
+
+    /** Back from another app: what this person may do could have changed meanwhile. */
+    override fun onRestart() {
+        super.onRestart()
+        phone.refreshPermissions()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -934,7 +940,7 @@ private fun HouseScreen(vm: AppViewModel, s: UiState) {
                 s.families.getOrNull(s.activeFamily)?.switcherTitle.takeIf { s.neighborhoodUrl != null } ?: ClanSpaces.houseTitle(vm.isClan()),
                 style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f),
             )
-            if (vm.canPostAnnouncement()) {
+            if (Capability.POST in s.announcementsCan) {
                 TextButton(onClick = { vm.clearIntercomNotice(); showIntercom = true }) { IconText(Icons.Filled.Campaign, "Intercom") }
             }
             IconButton(onClick = { vm.loadHouse() }, enabled = !s.busy) { Icon(Icons.Filled.Refresh, contentDescription = "Refresh") }
@@ -1087,7 +1093,7 @@ private fun StreetScreen(vm: AppViewModel, s: UiState) {
         }
         s.neighborhoodMembersError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         s.streetVisitNotice?.let { Text(it, color = MaterialTheme.colorScheme.primary) }
-        if (vm.iAmClanAdmin() && s.hostPendingVisits.isNotEmpty()) {
+        if (s.hostPendingVisits.isNotEmpty()) {
             Text("Knocks at your door", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
             for (visit in s.hostPendingVisits) {
                 Card(Modifier.fillMaxWidth()) {
@@ -1309,7 +1315,7 @@ private fun ShelfList(vm: AppViewModel, s: UiState) {
         s.watchItems.forEach { item ->
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 WatchPickerRow(s, item, onClick = null, contentColor = MaterialTheme.colorScheme.onSurface)
-                TextButton(onClick = { vm.deleteWatchItem(item) }, enabled = !s.busy) {
+                if (Capability.DELETE in item.can) TextButton(onClick = { vm.deleteWatchItem(item) }, enabled = !s.busy) {
                     Icon(Icons.Filled.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
                     Text("Delete from shelf", modifier = Modifier.padding(start = 6.dp))
                 }
@@ -1862,7 +1868,7 @@ private fun ChoreChartSection(vm: AppViewModel, s: UiState) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Chore chart", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                if (vm.iAmHouseholdParent()) {
+                if (Capability.MANAGE in s.choresCan) {
                     TextButton(onClick = { vm.clearChoreNotice(); showAddChore = true }) { IconText(Icons.Filled.Add, "Add a chore") }
                 }
             }
@@ -1892,7 +1898,7 @@ private fun ChoreRow(vm: AppViewModel, s: UiState, chore: NodeChore) {
     Column(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(chore.title, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-            if (vm.iAmHouseholdParent()) {
+            if (Capability.MANAGE in s.choresCan) {
                 IconButton(onClick = { vm.deleteChore(chore) }, enabled = !posting) {
                     Icon(Icons.Filled.Delete, contentDescription = "Delete ${chore.title}")
                 }
@@ -1906,10 +1912,10 @@ private fun ChoreRow(vm: AppViewModel, s: UiState, chore: NodeChore) {
         }.joinToString(" · ")
         Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (vm.isMyChore(chore) && chore.state == "open") {
+            if (Capability.MARK_DONE in chore.can && chore.state == "open") {
                 Button(onClick = { vm.markChoreDone(chore) }, enabled = !posting) { Text("Mark done") }
             }
-            if (vm.iAmHouseholdParent() && chore.state == "awaiting_confirmation") {
+            if (Capability.MANAGE in s.choresCan && chore.state == "awaiting_confirmation") {
                 Button(onClick = { vm.confirmChore(chore) }, enabled = !posting) { Text("Confirm") }
                 OutlinedButton(onClick = { vm.reopenChore(chore) }, enabled = !posting) { Text("Send back") }
             }
@@ -1917,7 +1923,7 @@ private fun ChoreRow(vm: AppViewModel, s: UiState, chore: NodeChore) {
     }
 }
 
-/** Parent-only composer for a new chore: a title, one kid, and how often it repeats. */
+/** Composer for a new chore: a title, one kid, and how often it repeats. */
 @Composable
 private fun AddChoreDialog(vm: AppViewModel, s: UiState, onDismiss: () -> Unit) {
     var title by remember { mutableStateOf("") }
@@ -2064,7 +2070,7 @@ private fun InviteSomeoneSection(vm: AppViewModel, s: UiState) {
                             color = if (nearby.isWeak) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
                         )
                         Text("Role", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        win.tinyweb.wire.EnrollApproval.offeredRoles.forEach { role ->
+                        win.tinyweb.wire.EnrollApproval.offeredRoles.filter { it in s.approvalsCan.assignableRoles }.forEach { role ->
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                 RadioButton(
                                     selected = nearby.selectedRole == role,
@@ -2074,10 +2080,8 @@ private fun InviteSomeoneSection(vm: AppViewModel, s: UiState) {
                                 Text(familyRoleDisplayName(role))
                             }
                         }
-                        if (!vm.isFamilyFounder()) {
-                            win.tinyweb.wire.EnrollApproval.pickError(
-                                win.tinyweb.wire.EnrollApproval.ROLE_SUPER_USER, null, null, approverIsFounder = false,
-                            )?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                        if (Capability.APPROVE in s.approvalsCan && win.tinyweb.wire.EnrollApproval.ROLE_SUPER_USER !in s.approvalsCan.assignableRoles) {
+                            Text("Only the founder can add a super user.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         if (nearby.selectedRole != win.tinyweb.wire.EnrollApproval.ROLE_FLEDGLING) {
                             Text("Kind", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -2105,14 +2109,14 @@ private fun InviteSomeoneSection(vm: AppViewModel, s: UiState) {
                                 }
                             }
                             win.tinyweb.wire.EnrollApproval.pickError(
-                                nearby.selectedRole, nearby.selectedMembershipKind, nearby.selectedSponsorHex, vm.isFamilyFounder(),
+                                nearby.selectedRole, nearby.selectedMembershipKind, nearby.selectedSponsorHex,
                             )?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                         }
                         nearby.approvalError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                         Button(
                             onClick = { vm.approveNearby(nearby.address) },
-                            enabled = !s.isPresenceApproving && win.tinyweb.wire.EnrollApproval.pickError(
-                                nearby.selectedRole, nearby.selectedMembershipKind, nearby.selectedSponsorHex, vm.isFamilyFounder(),
+                            enabled = !s.isPresenceApproving && Capability.APPROVE in s.approvalsCan && win.tinyweb.wire.EnrollApproval.pickError(
+                                nearby.selectedRole, nearby.selectedMembershipKind, nearby.selectedSponsorHex,
                             ) == null,
                             modifier = Modifier.fillMaxWidth(),
                         ) { IconText(Icons.Filled.PersonAdd, allowButtonLabel(nearby.displayName)) }
@@ -2417,14 +2421,13 @@ private fun SetUpFamilyCard(vm: AppViewModel) {
     }
 }
 
-/** Founder card on the Front Door: remote-add switch, create form, one-time words, and the waiting card. Founders only. */
+/** Remote invites on the Front Door: the switch, create form, one-time words, and the waiting card. */
 @Composable
 private fun RemoteInviteFounderCard(vm: AppViewModel, s: UiState) {
     var role by remember { mutableStateOf(win.tinyweb.wire.EnrollApproval.ROLE_USER) }
     var kind by remember { mutableStateOf(win.tinyweb.wire.EnrollApproval.KIND_RESIDENT) }
     var sponsorHex by remember { mutableStateOf("") }
     val context = androidx.compose.ui.platform.LocalContext.current
-    LaunchedEffect(s.activeFamily) { vm.loadRemoteInviteState() }
     LaunchedEffect(s.remoteInviteStatus?.inviteId, s.remoteInviteWords) {
         if (s.remoteInviteStatus != null && s.remoteInviteWords == null) {
             while (true) { delay(5_000); vm.refreshRemoteInviteStatus() }
@@ -2485,7 +2488,7 @@ private fun RemoteInviteFounderCard(vm: AppViewModel, s: UiState) {
                     Switch(
                         checked = s.remoteAddEnabled == true,
                         onCheckedChange = { vm.setRemoteAdd(it) },
-                        enabled = !s.isRemoteInviteBusy,
+                        enabled = !s.isRemoteInviteBusy && Capability.CHANGE in s.remoteAddCan,
                     )
                 }
                 Text(
@@ -2524,7 +2527,7 @@ private fun RemoteInviteFounderCard(vm: AppViewModel, s: UiState) {
                     Button(
                         onClick = { vm.createRemoteInvite(role, kind, sponsorHex.ifEmpty { null }) },
                         enabled = !s.isRemoteInviteBusy && win.tinyweb.wire.EnrollApproval.pickError(
-                            role, kind, sponsorHex.ifEmpty { null }, vm.isFamilyFounder(),
+                            role, kind, sponsorHex.ifEmpty { null },
                         ) == null,
                         modifier = Modifier.fillMaxWidth(),
                     ) { Text("Create invite") }
@@ -2633,21 +2636,22 @@ private fun FrontDoorScreen(vm: AppViewModel, s: UiState) {
         YourFamiliesCard(vm, s)
         SetUpFamilyCard(vm)
         if (s.identity?.enrolled == true) InviteSomeoneSection(vm, s)
-        if (s.identity?.enrolled == true && vm.isFamilyFounder()) RemoteInviteFounderCard(vm, s)
-        val canFound = s.identity?.enrolled == true && FrontDoorScoping.showsFoundNeighborhood(
-            isFamilyFounder = vm.isFamilyFounder(), isClanFamily = false, activeFamilyHasOwnNeighborhood = vm.activeFamilyHasNeighborhood(),
-        )
+        if (Capability.INVITE in s.remoteAddCan) RemoteInviteFounderCard(vm, s)
+        val representsFamily = Capability.REPRESENT_FAMILY in s.houseCan
+        val canFound = representsFamily && !vm.activeFamilyHasNeighborhood()
         if (canFound) FoundNeighborhoodCard(vm, s)
         // One card per neighborhood, each sending as that one.
-        if (vm.showsNeighborhoodInviteTools()) vm.neighborhoods().forEach { n ->
+        vm.neighborhoods().forEach { n ->
             androidx.compose.runtime.key(n.hoodBaseUrl) {
                 vm.neighborhoodModel(n.hoodBaseUrl)?.let { hood ->
                     val hoodState by hood.state.collectAsState()
-                    Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(12.dp)) { NeighborhoodInvite(hood, hoodState) } }
+                    if (Capability.APPROVE_FAMILIES in hoodState.neighborhoodCan) {
+                        Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(12.dp)) { NeighborhoodInvite(hood, hoodState) } }
+                    }
                 }
             }
         }
-        if (s.identity?.enrolled == true && FrontDoorScoping.showsFounderInbox(vm.isFamilyFounder(), isClanFamily = false)) {
+        if (representsFamily) {
             FrontDoorInboxCard(vm, s, showsMessages = !canFound)
         }
     }
@@ -2767,7 +2771,7 @@ private fun FrontDoorInviteRow(invite: win.tinyweb.wire.FrontDoorInvite) {
 @Composable
 private fun NeighborhoodMembersCard(vm: AppViewModel, s: UiState) {
     var askForget by remember { mutableStateOf(false) }
-    val founded = vm.isNeighborhoodFounder()
+    val founded = Capability.APPROVE_FAMILIES in s.neighborhoodCan
     val me = s.identity?.memberHex()
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -2781,12 +2785,12 @@ private fun NeighborhoodMembersCard(vm: AppViewModel, s: UiState) {
                         Text(row.householdName, fontWeight = FontWeight.SemiBold)
                         Text(row.status, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    if (founded && row.isCurrent && !row.householdFounderPubkey.equals(me, ignoreCase = true)) {
+                    if (Capability.REMOVE in row.can && row.isCurrent && !row.householdFounderPubkey.equals(me, ignoreCase = true)) {
                         TextButton(onClick = { vm.removeNeighborhoodFamily(row) }, enabled = !s.isFoundingBusy) { Text("Remove", color = MaterialTheme.colorScheme.error) }
                     }
                 }
             }
-            if (vm.canWithdrawFromNeighborhood()) {
+            if (s.neighborhoodMembers.any { it.status == "active" && Capability.WITHDRAW in it.can }) {
                 OutlinedButton(onClick = { vm.withdrawFromNeighborhood() }, enabled = !s.isFoundingBusy, modifier = Modifier.fillMaxWidth()) { Text("Withdraw our family") }
             }
             // Always offered, whatever the box says: it needs no answer from it.
@@ -2839,7 +2843,7 @@ private fun BackupKeyCard(vm: AppViewModel, s: UiState) {
                 s.backupKeyStatus?.updatedAt?.takeIf { it > 0 }?.let { Text("Saved ${monitoringDate(it)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                 OutlinedButton(onClick = { showCreateSheet = true }, enabled = !s.isBackupKeyBusy, modifier = Modifier.fillMaxWidth()) { Text("Replace backup key") }
                 Text("Replacing makes a fresh backup key. Your old backup file stops working — save the new file when asked.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                OutlinedButton(onClick = { showRemoveConfirm = true }, enabled = !s.isBackupKeyBusy, modifier = Modifier.fillMaxWidth()) { Text("Remove", color = MaterialTheme.colorScheme.error) }
+                if (s.backupKeyStatus?.can?.contains(Capability.CLEAR) == true) OutlinedButton(onClick = { showRemoveConfirm = true }, enabled = !s.isBackupKeyBusy, modifier = Modifier.fillMaxWidth()) { Text("Remove", color = MaterialTheme.colorScheme.error) }
             } else if (s.backupKeyStatus != null) {
                 Text("No backup key yet.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Button(onClick = { showCreateSheet = true }, enabled = !s.isBackupKeyBusy, modifier = Modifier.fillMaxWidth()) { Text("Create a backup key") }
@@ -2986,7 +2990,8 @@ private fun SettingsScreen(vm: AppViewModel, s: UiState) {
         if (s.identity?.enrolled == true) LocationSection(vm, s)
         SetUpFamilyCard(vm)
         Text("Household sections (parent-only on the node)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-        if (vm.isFamilyAdminViewer()) {
+        val mayEditHouse = Capability.EDIT in s.houseCan
+        if (mayEditHouse) {
             var householdNameDraft by remember(s.householdName) { mutableStateOf(s.householdName ?: "") }
             OutlinedTextField(householdNameDraft, { householdNameDraft = it }, label = { Text("Household name") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
             Button(onClick = { vm.setHouseholdName(householdNameDraft) }, modifier = Modifier.fillMaxWidth(), enabled = !s.isFamilyAdminBusy) { Text("Save household name") }
@@ -2997,13 +3002,13 @@ private fun SettingsScreen(vm: AppViewModel, s: UiState) {
         val current = s.enabledApps ?: allApps
         allApps.forEach { app ->
             Row(Modifier.fillMaxWidth()) {
-                Checkbox(checked = app in current, enabled = vm.isFamilyAdminViewer(), onCheckedChange = { on ->
+                Checkbox(checked = app in current, enabled = mayEditHouse, onCheckedChange = { on ->
                     vm.setEnabledApps(if (on) (current + app).distinct() else current - app)
                 })
                 Text(app)
             }
         }
-        if (!vm.isFamilyAdminViewer()) {
+        if (!mayEditHouse) {
             Text("Only a household admin may change these.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         s.identity?.let { Text("You: ${it.displayName} · ${it.memberHex().take(12)}…", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
@@ -3047,16 +3052,16 @@ private fun PeoplePermissionsSection(vm: AppViewModel, s: UiState) {
             Text("People & permissions", fontWeight = FontWeight.SemiBold)
             s.familyVisibilityError?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
             s.familyPermissionsError?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
-            if (vm.isFamilyFounder()) s.rosterPushError?.let {
+            s.rosterPushError?.let {
                 Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                 OutlinedButton(onClick = { vm.pushFamilyRoster() }, enabled = !s.isRosterPushing) { Text("Retry") }
             }
-            if (vm.isFamilyAdminViewer()) {
+            if (Capability.USE in s.monitoringCan) {
                 if (s.familyRoles.isEmpty()) {
                     Text("No one is in this household yet.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 s.familyRoles.forEach { entry ->
-                    val manageable = vm.canManagePerson(entry)
+                    val manageable = !entry.can.isEmpty
                     Row(
                         Modifier.fillMaxWidth().then(if (manageable) Modifier.clickable { vm.openPerson(entry.memberHex) } else Modifier),
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -3072,7 +3077,7 @@ private fun PeoplePermissionsSection(vm: AppViewModel, s: UiState) {
                                 Text(if (deviceCount == 1) "1 device" else "$deviceCount devices", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
-                        if (entry.role == "user") {
+                        if (Capability.MONITOR in entry.can) {
                             val count = monitoringBadgeCount(s.monitoringFlagCounts, entry.memberHex)
                             if (count > 0) {
                                 Text("$count", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = Color.White,
@@ -3101,10 +3106,10 @@ private fun PeoplePermissionsSection(vm: AppViewModel, s: UiState) {
                     Switch(
                         checked = monitoring.enabled,
                         onCheckedChange = { vm.setFamilyMonitoring(it) },
-                        enabled = vm.isFamilyFounder() && !s.isChangingFamilyMonitoring,
+                        enabled = Capability.CHANGE in s.monitoringCan && !s.isChangingFamilyMonitoring,
                     )
                 }
-                if (!vm.isFamilyFounder()) {
+                if (Capability.CHANGE !in s.monitoringCan) {
                     Text("Only the founder can change this.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
@@ -3133,45 +3138,43 @@ private fun PersonScreen(vm: AppViewModel, s: UiState) {
                     }
                     s.familyVisibilityError?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
                     s.familyPermissionsError?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
-                    if (vm.canManagePerson(target)) {
-                        val assignable = vm.assignableRoles()
-                        if (assignable.isNotEmpty()) {
-                            Text("Role", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            assignable.forEach { role ->
+                    val assignable = target.can.assignableRoles
+                    if (assignable.isNotEmpty()) {
+                        Text("Role", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        assignable.forEach { role ->
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                RadioButton(
+                                    selected = target.role == role && !pendingFledgling,
+                                    onClick = {
+                                        if (role == "fledgling") {
+                                            pendingFledgling = true
+                                        } else {
+                                            pendingFledgling = false
+                                            vm.setFamilyRole(target.memberHex, role)
+                                        }
+                                    },
+                                    enabled = !s.isFamilyAdminBusy,
+                                )
+                                Text(familyRoleDisplayName(role))
+                            }
+                        }
+                        if (pendingFledgling || target.role == "fledgling") {
+                            Text("Sponsor", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            s.familyRoles.filter { !it.memberHex.equals(target.memberHex, ignoreCase = true) }.forEach { sponsor ->
                                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                     RadioButton(
-                                        selected = target.role == role && !pendingFledgling,
+                                        selected = target.sponsorHex?.equals(sponsor.memberHex, ignoreCase = true) == true,
                                         onClick = {
-                                            if (role == "fledgling") {
-                                                pendingFledgling = true
-                                            } else {
-                                                pendingFledgling = false
-                                                vm.setFamilyRole(target.memberHex, role)
-                                            }
+                                            pendingFledgling = false
+                                            vm.setFamilyRole(target.memberHex, "fledgling", sponsor.memberHex)
                                         },
                                         enabled = !s.isFamilyAdminBusy,
                                     )
-                                    Text(familyRoleDisplayName(role))
+                                    Text(vm.memberDisplayName(sponsor.memberHex))
                                 }
                             }
-                            if (pendingFledgling || target.role == "fledgling") {
-                                Text("Sponsor", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                s.familyRoles.filter { !it.memberHex.equals(target.memberHex, ignoreCase = true) }.forEach { sponsor ->
-                                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                        RadioButton(
-                                            selected = target.sponsorHex?.equals(sponsor.memberHex, ignoreCase = true) == true,
-                                            onClick = {
-                                                pendingFledgling = false
-                                                vm.setFamilyRole(target.memberHex, "fledgling", sponsor.memberHex)
-                                            },
-                                            enabled = !s.isFamilyAdminBusy,
-                                        )
-                                        Text(vm.memberDisplayName(sponsor.memberHex))
-                                    }
-                                }
-                                if (target.role != "fledgling") {
-                                    Text("Pick a sponsor to make ${vm.memberDisplayName(target.memberHex)} a Fledgling.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
+                            if (target.role != "fledgling") {
+                                Text("Pick a sponsor to make ${vm.memberDisplayName(target.memberHex)} a Fledgling.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
                     }
@@ -3189,7 +3192,7 @@ private fun PersonScreen(vm: AppViewModel, s: UiState) {
                                 }
                             }
                             Text(device.status, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            if (vm.canRevokeDeviceFor(target, device)) {
+                            if (Capability.REVOKE_DEVICES in target.can && device.isActive) {
                                 TextButton(onClick = { pendingRevokeDevice = device }, enabled = !s.isFamilyAdminBusy) { Text("Revoke device") }
                             }
                         }
@@ -3205,10 +3208,10 @@ private fun PersonScreen(vm: AppViewModel, s: UiState) {
                             dismissButton = { TextButton(onClick = { pendingRevokeDevice = null }) { Text("Cancel") } },
                         )
                     }
-                    if (!vm.isFamilyFounder() && target.role != "founder") {
+                    if (Capability.REVOKE_DEVICES !in target.can && target.role != "founder") {
                         Text("Only the founder can revoke a device.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    if (vm.canRemovePerson(target)) {
+                    if (Capability.REMOVE in target.can) {
                         Button(
                             onClick = { showRemoveConfirmation = true },
                             modifier = Modifier.fillMaxWidth(),
@@ -3227,7 +3230,7 @@ private fun PersonScreen(vm: AppViewModel, s: UiState) {
                             dismissButton = { TextButton(onClick = { showRemoveConfirmation = false }) { Text("Cancel") } },
                         )
                     }
-                    if (FamilyPermissions.showsMonitoringControls(target.role) && vm.canChangeVisibilityFor(target)) {
+                    if (Capability.MONITOR in target.can) {
                         val state = vm.visibilityPresentationFor(target.memberHex)
                         Text("Monitoring", fontWeight = FontWeight.SemiBold)
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -3245,7 +3248,7 @@ private fun PersonScreen(vm: AppViewModel, s: UiState) {
                         state.note?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                         s.familyVisibilityNotice?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                     }
-                    if (target.role == "user") {
+                    if (Capability.MONITOR in target.can) {
                         Button(onClick = { vm.openMonitoringMember(target.memberHex) }, modifier = Modifier.fillMaxWidth()) { Text("Messages") }
                     }
                 }

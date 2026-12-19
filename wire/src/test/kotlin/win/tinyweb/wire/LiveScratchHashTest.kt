@@ -32,7 +32,7 @@ class LiveScratchHashTest {
         // Joiner begins; the parent uses ONLY the pending list.
         val joiner = Identity.generate("Kid")
         val begin = client.enrollBegin(joiner)
-        val listed = client.enrollPendingList(founder)
+        val listed = client.enrollPendingList(founder).rows
         assertEquals("exactly one pending expected", 1, listed.size)
         val entry = listed[0]
         assertEquals("pending", entry.status)

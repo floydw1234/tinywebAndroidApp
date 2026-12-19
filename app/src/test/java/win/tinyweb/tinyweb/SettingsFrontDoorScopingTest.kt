@@ -77,86 +77,10 @@ class SettingsFrontDoorScopingTest {
         assertNull(FamilyBoxScope.ownClanRecord(homeA, listOf(homeA, clanOther)))
     }
 
-  // MARK: Front Door gates
-
-    @Test
-    fun foundNeighborhoodGateIsActiveScoped() {
-        assertTrue(
-            FrontDoorScoping.showsFoundNeighborhood(
-                isFamilyFounder = true,
-                isClanFamily = false,
-                activeFamilyHasOwnNeighborhood = false,
-            ),
-        )
-        assertFalse(
-            FrontDoorScoping.showsFoundNeighborhood(
-                isFamilyFounder = true,
-                isClanFamily = false,
-                activeFamilyHasOwnNeighborhood = true,
-            ),
-        )
-        assertFalse(
-            FrontDoorScoping.showsFoundNeighborhood(
-                isFamilyFounder = true,
-                isClanFamily = true,
-                activeFamilyHasOwnNeighborhood = false,
-            ),
-        )
-        assertFalse(
-            FrontDoorScoping.showsFoundNeighborhood(
-                isFamilyFounder = false,
-                isClanFamily = false,
-                activeFamilyHasOwnNeighborhood = false,
-            ),
-        )
-    }
-
-    @Test
-    fun neighborhoodInviteToolsGateIsActiveScoped() {
-        assertTrue(
-            FrontDoorScoping.showsNeighborhoodInviteTools(
-                isClanFamily = false,
-                isNeighborhoodFounder = false,
-                activeFamilyHasOwnNeighborhood = true,
-            ),
-        )
-        assertFalse(
-            FrontDoorScoping.showsNeighborhoodInviteTools(
-                isClanFamily = false,
-                isNeighborhoodFounder = false,
-                activeFamilyHasOwnNeighborhood = false,
-            ),
-        )
-        assertTrue(
-            FrontDoorScoping.showsNeighborhoodInviteTools(
-                isClanFamily = true,
-                isNeighborhoodFounder = true,
-                activeFamilyHasOwnNeighborhood = false,
-            ),
-        )
-        assertFalse(
-            FrontDoorScoping.showsNeighborhoodInviteTools(
-                isClanFamily = true,
-                isNeighborhoodFounder = false,
-                activeFamilyHasOwnNeighborhood = true,
-            ),
-        )
-    }
-
-    @Test
-    fun membersAndInboxGates() {
-        assertTrue(FrontDoorScoping.showsNeighborhoodMembers(isClanFamily = true))
-        assertFalse(FrontDoorScoping.showsNeighborhoodMembers(isClanFamily = false))
-        assertTrue(FrontDoorScoping.showsFounderInbox(isFamilyFounder = true, isClanFamily = false))
-        assertFalse(FrontDoorScoping.showsFounderInbox(isFamilyFounder = true, isClanFamily = true))
-        assertFalse(FrontDoorScoping.showsFounderInbox(isFamilyFounder = false, isClanFamily = false))
-    }
-
     @Test
     fun viewModelExposesActiveFamilyNeighborhoodFacts() {
         val vm = source("AppViewModel.kt")
         assertTrue(vm.contains("fun activeFamilyHasNeighborhood()"))
         assertTrue(vm.contains("FamilyBoxScope.activeFamilyHasOwnNeighborhood"))
-        assertTrue(vm.contains("fun showsNeighborhoodInviteTools()"))
     }
 }

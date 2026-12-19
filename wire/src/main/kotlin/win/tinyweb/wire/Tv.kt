@@ -280,16 +280,6 @@ object TvMath {
         state.isOn && state.remoteMemberHex.equals(memberHex, ignoreCase = true) &&
             state.remoteDeviceHex.equals(deviceHex, ignoreCase = true)
 
-    /**
-     * Client-side control enablement mirroring the server authority:
-     * TV off -> any enrolled member may turn it on; TV on -> only the
-     * holder (exact member+device) or a household parent. The client
-     * cannot know parenthood locally, so a non-holder parent attempt
-     * goes through the publish path and a server 403 is surfaced.
-     */
-    fun canControl(state: TvStateRow, memberHex: String, deviceHex: String, isParent: Boolean = false): Boolean =
-        if (!state.isOn) true else isRemoteHolder(state, memberHex, deviceHex) || isParent
-
     /** A publish naming a different member than the actor as remote holder is a pass. */
     fun isPass(state: TvStateRow, actorMemberHex: String): Boolean =
         state.isOn && !state.remoteMemberHex.equals(actorMemberHex, ignoreCase = true)

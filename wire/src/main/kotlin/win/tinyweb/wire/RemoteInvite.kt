@@ -54,6 +54,7 @@ data class RemoteAddState(
     val enabled: Boolean,
     val setBy: String? = null,
     val updatedAt: Long = 0L,
+    val can: Capabilities = Capabilities.NONE,
 )
 
 /** One invite as `remote_invite_json` sends it (issue reply and the status wrapper's `invite`). */
@@ -164,9 +165,6 @@ object RemoteInvite {
     const val INVITE_BYTE_COUNT: Int = 16
     const val EXPIRY_SECONDS: Long = 24 * 60 * 60L
     const val MAX_FAILED_ATTEMPTS: Int = 5
-
-    /** Only the founder may create or cancel (the box enforces it; the UI gates on it too). */
-    fun canUseRemoteInvite(viewerRole: String?): Boolean = viewerRole == "founder"
 
     fun isWellFormedInviteId(hex: String): Boolean {
         val t = hex.trim().lowercase()
@@ -320,6 +318,7 @@ object RemoteInvite {
         enabled = NodeClient.extractJsonBool(json, "enabled") ?: false,
         setBy = NodeClient.extractJsonString(json, "set_by"),
         updatedAt = NodeClient.extractJsonLong(json, "updated_at") ?: 0L,
+        can = Capabilities.parse(json),
     )
 
     /**

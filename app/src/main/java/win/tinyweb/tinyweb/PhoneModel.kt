@@ -93,6 +93,9 @@ class PhoneModel(
         if (families.any { it.identity.enrolled }) PushRegistrar.registerCurrentToken(app)
     }
 
+    /** Back on screen: asks the box again what this person may do. */
+    fun refreshPermissions() { if (!storeIsFatal) _current.value.refreshPermissions() }
+
     /** Re-opens the store after a fatal open failure; failure stays blocked. */
     fun retryStoreOpen() = open()
 

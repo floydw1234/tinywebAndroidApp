@@ -267,6 +267,7 @@ data class WatchItem(
     val updatedAt: Long,
     /** The adder's device, as listed by the box; needed for a faithful tombstone. */
     val addedByDeviceHex: String = "",
+    val can: Capabilities = Capabilities.NONE,
 )
 
 /** One own-progress row as listed by GET /watch/progress (hex ids). */

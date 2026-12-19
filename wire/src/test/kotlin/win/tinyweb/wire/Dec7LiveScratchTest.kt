@@ -41,7 +41,7 @@ class Dec7LiveScratchTest {
 
         // --- Announcements (179): parent posts, member reads, non-parent refused ---
         client.submitAnnouncement(founder, Announcements.buildEnvelope(founder, "Dinner at six", now))
-        val anns = client.announcements(kid)
+        val anns = client.announcements(kid).rows
         assertTrue("kid should read announcement, got $anns", anns.any { it.text == "Dinner at six" })
         try {
             client.submitAnnouncement(kid, Announcements.buildEnvelope(kid, "kid shout", now + 1))

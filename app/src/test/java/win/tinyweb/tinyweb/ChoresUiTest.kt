@@ -65,10 +65,10 @@ class ChoresUiTest {
     assertTrue(row.contains("chore.stateLabel"))
     assertTrue(row.contains("repeatKind.chartLabel"))
     assertTrue(row.contains("\"Mark done\""))
-    assertTrue(row.contains("vm.isMyChore(chore) && chore.state == \"open\""))
+    assertTrue(row.contains("Capability.MARK_DONE in chore.can && chore.state == \"open\""))
     assertTrue(row.contains("\"Confirm\""))
     assertTrue(row.contains("\"Send back\""))
-    assertTrue(row.contains("vm.iAmHouseholdParent() && chore.state == \"awaiting_confirmation\""))
+    assertTrue(row.contains("Capability.MANAGE in s.choresCan && chore.state == \"awaiting_confirmation\""))
     assertTrue(row.contains("vm.deleteChore"))
     assertTrue(row.contains("\"Delete \${chore.title}\""))
   }
@@ -76,7 +76,7 @@ class ChoresUiTest {
   @Test
   fun parentsGetAddAChoreFlow() {
     val chart = section(source("MainActivity.kt"), "ChoreChartSection")
-    assertTrue(chart.contains("vm.iAmHouseholdParent()"))
+    assertTrue(chart.contains("Capability.MANAGE in s.choresCan"))
     assertTrue(chart.contains("\"Add a chore\""))
     assertTrue(chart.contains("AddChoreDialog"))
     val dialog = section(source("MainActivity.kt"), "AddChoreDialog")
@@ -108,16 +108,14 @@ class ChoresUiTest {
     val vm = source("AppViewModel.kt")
     assertTrue(vmFunction(vm, "createChore").contains("submitChoreDefinition"))
     assertTrue(vmFunction(vm, "createChore").contains("Give the chore a name first."))
-    assertTrue(vmFunction(vm, "createChore").contains("Only parents can add chores."))
     assertTrue(vmFunction(vm, "markChoreDone").contains("MARK_DONE"))
     assertTrue(vmFunction(vm, "confirmChore").contains("CONFIRM"))
     assertTrue(vmFunction(vm, "reopenChore").contains("REOPEN"))
     assertTrue(vmFunction(vm, "deleteChore").contains("DELETE"))
     val post = vmFunction(vm, "postChoreUpdate")
     assertTrue(post.contains("submitChoreUpdate"))
-    assertTrue(post.contains("loadChoresInternal"))
-    assertTrue(post.contains("Only parents can check chores."))
-    assertTrue(post.contains("can mark this chore done."))
+    assertTrue(post.contains("choreRequest"))
+    assertTrue(vmFunction(vm, "choreRequest").contains("loadChoresInternal"))
   }
 
   @Test

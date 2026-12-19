@@ -60,6 +60,7 @@ data class BackupKeyRegistration(
 data class BackupKeyStatus(
     val backupPubkey: String? = null,
     val updatedAt: Long? = null,
+    val can: Capabilities = Capabilities.NONE,
 ) {
     val isRegistered: Boolean get() = !backupPubkey.isNullOrEmpty()
 
@@ -68,6 +69,7 @@ data class BackupKeyStatus(
         fun decode(json: String): BackupKeyStatus = BackupKeyStatus(
             backupPubkey = NodeClient.extractJsonString(json, "backup_pubkey")?.takeIf { it.isNotEmpty() },
             updatedAt = NodeClient.extractJsonLong(json, "updated_at"),
+            can = Capabilities.parse(json),
         )
     }
 }

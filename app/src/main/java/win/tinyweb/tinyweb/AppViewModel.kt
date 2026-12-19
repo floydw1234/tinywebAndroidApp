@@ -9,6 +9,8 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import win.tinyweb.wire.BuiltNeighborhoodInvite
+import win.tinyweb.wire.Capabilities
+import win.tinyweb.wire.Capability
 import win.tinyweb.wire.Chat
 import win.tinyweb.wire.ChatMedia
 import win.tinyweb.wire.ChatMediaError
@@ -351,6 +353,15 @@ data class UiState(
     val isSendingChatMedia: Boolean = false,
     // Remote invites (link + 3 words): founder card on the Front Door, joiner card on first run.
     val remoteAddEnabled: Boolean? = null,
+    // What this phone's person may do, as the box last said (people,
+    // chores, visits and families carry their own). Empty until it has.
+    val announcementsCan: Capabilities = Capabilities.NONE,
+    val choresCan: Capabilities = Capabilities.NONE,
+    val houseCan: Capabilities = Capabilities.NONE,
+    val monitoringCan: Capabilities = Capabilities.NONE,
+    val remoteAddCan: Capabilities = Capabilities.NONE,
+    val approvalsCan: Capabilities = Capabilities.NONE,
+    val neighborhoodCan: Capabilities = Capabilities.NONE,
     val remoteInviteStatus: RemoteInviteRecord? = null,
     val remoteInviteWords: List<String>? = null,
     val remoteInviteLink: String? = null,
@@ -501,13 +512,11 @@ fun houseAnnouncementBanner(announcements: List<NodeAnnouncement>, dismissedId: 
 /** Shown when a knock is tried before the family's founder is known. */
 const val FAMILY_NOT_LOADED_FOR_KNOCK = "Your family's details are still loading. Try knocking again in a moment."
 
-fun announcementPostNotice(text: String, isParent: Boolean, hasClient: Boolean, isClan: Boolean = false): String? {
+fun announcementPostNotice(text: String): String? {
     val trimmed = text.trim()
     return when {
         trimmed.isEmpty() -> "Write something to announce."
         trimmed.length > Announcements.MAX_TEXT_LENGTH -> "That announcement is too long."
-        !isParent -> if (isClan) "Only a family's founder can post announcements in the neighborhood." else "Only parents can use the intercom."
-        !hasClient -> HumanError.NOT_CONNECTED
         else -> null
     }
 }
@@ -780,7 +789,6 @@ class AppViewModel(
     val state: StateFlow<UiState> = _state
     /** This family's group keys; in memory only, learned again from its box. */
     private val groupSessions: GroupSessions by lazy { GroupSessions(checkNotNull(identity()) { "no family here" }) }
-    private var configRefusalShown = false
     private var pollJob: kotlinx.coroutines.Job? = null
     private val bleAdvertiser by lazy { PresenceAdvertiser(app) }
     private val bleScanner by lazy { PresenceScanner(app) }
@@ -983,9 +991,76 @@ class AppViewModel(
                 enterStoreFatal(e)
             }
             catch (e: kotlinx.coroutines.CancellationException) { throw e }
-            catch (e: Exception) { failing(e) }
+            catch (e: Exception) { failing(e); askAgainIfRefused(e) }
             finally { always() }
         }
+    }
+
+    /** The box said no, so what this phone held about who may do what is out of date. */
+    private fun askAgainIfRefused(e: Exception) {
+        if ((e is NodeHttpException && e.statusCode == 403) || e is BoxRefusal) refreshPermissions()
+    }
+
+    private var permissionsJob: kotlinx.coroutines.Job? = null
+
+    /**
+     * Asks the box again what this person may do, in the house and in the
+     * neighborhood on screen: on coming back to the app, after a refusal,
+     * and when their role changes. It touches no error spot, so a refusal
+     * on screen stays there to be read; a failed read leaves the last answer.
+     */
+    fun refreshPermissions() {
+        val house = home ?: this
+        house.rereadPermissions()
+        (if (home != null) this else house._openNeighborhood.value)?.rereadPermissions()
+    }
+
+    private fun rereadPermissions() {
+        val id = identity() ?: return
+        if (!id.enrolled) return
+        permissionsJob?.cancel()
+        permissionsJob = scope.launch {
+            reread("announcements") { it.announcements(id) }?.let { read -> _state.update { it.copy(announcementsCan = read.can) } }
+            if (isClan()) {
+                reread("member families") { it.neighborhoodMembers(id) }?.let { read ->
+                    _state.update { it.copy(neighborhoodMembers = read.members.ifEmpty { it.neighborhoodMembers }, neighborhoodCan = read.can) }
+                }
+                refreshHostPendingVisits()
+                return@launch
+            }
+            reread("roles") { it.familyRoles(id) }?.let { read -> _state.update { it.copy(familyRoles = read) } }
+            reread("chores") { it.chores(id) }?.let { read -> _state.update { it.copy(chores = read.rows, choresCan = read.can) } }
+            reread("house settings") { it.householdConfigFull(id) }?.let { read -> _state.update { it.copy(houseCan = read.can) } }
+            reread("remote invites") { it.remoteAdd(id) }?.let { read -> _state.update { it.copy(remoteAddEnabled = read.enabled, remoteAddCan = read.can) } }
+            reread("monitoring") { it.familyMonitoring(id) }?.let { read -> _state.update { it.copy(familyMonitoring = read, monitoringCan = read.can) } }
+            reread("visibility") { familyVisibilityReply(it, id) }?.let { read ->
+                _state.update { it.copy(familyVisibility = read.settings, familyVisibilityMonitoringEnabled = read.monitoringEnabled) }
+            }
+            if (_state.value.watchItems.isNotEmpty()) {
+                reread("shelf") { it.watchItems(id) }?.let { read -> _state.update { it.copy(watchItems = read) } }
+            }
+        }
+    }
+
+    private suspend fun <T : Any> reread(what: String, read: (NodeClient) -> T): T? = try {
+        withContext(Dispatchers.IO) { read(client()) }
+    } catch (e: FamilyStoreOpenException) { enterStoreFatal(e); null } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) {
+        android.util.Log.w("TinyWeb", "permissions: $what not read again: ${HumanError.detail(e)}")
+        null
+    }
+
+    /** The whole family's settings for whoever may use monitoring; anyone else reads their own. */
+    private fun familyVisibilityReply(client: NodeClient, id: Identity) =
+        if (Capability.USE in _state.value.monitoringCan) client.familyVisibility(id)
+        else client.familyVisibilityFor(id, id.memberHex())
+
+    /** Roles the box just sent. A new role for this phone's own person changes what they may do everywhere. */
+    private fun keepRoles(roles: List<NodeFamilyRole>) {
+        val me = identity()?.memberHex()
+        val before = myFamilyRoleRow(_state.value.familyRoles, me)
+        _state.update { it.copy(familyRoles = roles) }
+        val now = myFamilyRoleRow(roles, me)
+        if (before != null && (before.role != now?.role || before.membershipKind != now.membershipKind)) refreshPermissions()
     }
 
     private fun surface(e: Exception) {
@@ -1265,7 +1340,9 @@ class AppViewModel(
         val approver = identity()
         if (approver == null) { android.util.Log.e(BLE_LOG_TAG, "join flow: parent pending poll skipped, no approver identity inviteIdPrefix=${invite.take(8)}"); return }
         android.util.Log.i(BLE_LOG_TAG, "join flow: parent pending poll tick, fetching pending list from the family box inviteIdPrefix=${invite.take(8)}")
-        val entries = withContext(Dispatchers.IO) { client().enrollPendingList(approver) }
+        val listed = withContext(Dispatchers.IO) { client().enrollPendingList(approver) }
+        _state.update { it.copy(approvalsCan = listed.can) }
+        val entries = listed.rows
         android.util.Log.i(BLE_LOG_TAG, "join flow: parent pending poll result count=${entries.size} total, statuses=${entries.map { it.status }} inviteIds=${entries.map { it.inviteId?.take(8) }} names=${entries.map { it.displayName }}")
         val matched = entries.filter { it.status == "pending" && it.inviteId?.equals(invite, ignoreCase = true) == true }
         android.util.Log.i(BLE_LOG_TAG, "join flow: parent pending poll matched count=${matched.size} for this invite inviteIdPrefix=${invite.take(8)} names=${matched.map { it.displayName }} (these are now watched for BLE matching)")
@@ -1358,7 +1435,7 @@ class AppViewModel(
         val nearby = _state.value.nearbyJoiners.firstOrNull { it.address == address }
         if (nearby == null) { android.util.Log.e(BLE_LOG_TAG, "join flow: approve failed, no nearby joiner row for address=$address (row already gone)"); return }
         val pickError = win.tinyweb.wire.EnrollApproval.pickError(
-            nearby.selectedRole, nearby.selectedMembershipKind, nearby.selectedSponsorHex, isFamilyFounder(),
+            nearby.selectedRole, nearby.selectedMembershipKind, nearby.selectedSponsorHex,
         )
         if (pickError != null) {
             _state.update { it.copy(nearbyJoiners = it.nearbyJoiners.withApprovalError(address, pickError)) }
@@ -1395,11 +1472,13 @@ class AppViewModel(
                         val plain = HumanError.forThrowable(e2)
                         android.util.Log.e(BLE_LOG_TAG, "join flow: approve retry failed address=$address error=$plain detail=${HumanError.detail(e2)}", e2)
                         _state.update { it.copy(nearbyJoiners = it.nearbyJoiners.withApprovalError(address, plain)) }
+                        askAgainIfRefused(e2)
                     }
                 } else {
                     val plain = HumanError.forThrowable(e)
                     android.util.Log.e(BLE_LOG_TAG, "join flow: approve failed (not retrying) address=$address error=$plain detail=${HumanError.detail(e)}")
                     _state.update { it.copy(nearbyJoiners = it.nearbyJoiners.withApprovalError(address, plain)) }
+                    askAgainIfRefused(e)
                 }
             } finally {
                 android.util.Log.i(BLE_LOG_TAG, "join flow: approve flow finished address=$address, clearing approving state")
@@ -1522,22 +1601,6 @@ class AppViewModel(
     /** True when the active family is a clan (neighborhood) space (P5). */
     fun isClan(): Boolean = _state.value.isClanSpace()
 
-    /**
-     * Neighborhood admin for knocks at the family's door: founder or super
-     * user of this phone's own family, the box's host approvers
-     * (`is_host_approver`). Read from the family's roles, never the
-     * neighborhood dataset's, which has no users and so no roles.
-     */
-    fun iAmClanAdmin(): Boolean = isClan() && FamilyPermissions.isAdminRole(myFamilyRole())
-
-    /**
-     * Who may post an announcement here: a parent at home; in a
-     * neighborhood only a family's founder, as the box rules (family
-     * founders hold the founder role there, every other member the plain
-     * member role, and only admins may post).
-     */
-    fun canPostAnnouncement(): Boolean = if (isClan()) myFamilyRole() == "founder" else iAmHouseholdParent()
-
     fun neighborhoodName(): String? = _state.value.cachedClanConfig?.neighborhoodName
 
     fun streetHouses(): List<StreetHouse> {
@@ -1581,6 +1644,7 @@ class AppViewModel(
                 _state.update {
                     it.copy(
                         neighborhoodMembers = members,
+                        neighborhoodCan = membersReply.can,
                         cachedClanConfig = clanReply.clanConfig ?: it.cachedClanConfig,
                         neighborhoodMembersError = null,
                     )
@@ -1595,11 +1659,8 @@ class AppViewModel(
         }
     }
 
+    /** Knocks waiting at this family's door that this person may answer. */
     private fun refreshHostPendingVisits() {
-        if (!isClan() || !iAmClanAdmin()) {
-            _state.update { it.copy(hostPendingVisits = emptyList()) }
-            return
-        }
         val id = identity() ?: return
         // Knocks at the door are addressed to the family by its founder's
         // key; with the founder unknown there is no door to ask about.
@@ -1614,7 +1675,7 @@ class AppViewModel(
                     client().neighborhoodVisitsByHost(id, hostFounder)
                 }
                 _state.update {
-                    it.copy(hostPendingVisits = visits.filter { v -> v.status == "pending" })
+                    it.copy(hostPendingVisits = visits.filter { v -> v.status == "pending" && Capability.DECIDE in v.can })
                 }
             } catch (_: Exception) {
                 _state.update { it.copy(hostPendingVisits = emptyList()) }
@@ -1817,6 +1878,7 @@ class AppViewModel(
                         enabledApps = cfg, configWarning = cfg == null,
                         householdName = fetchedName ?: it.householdName,
                         datasetKind = full?.datasetKind ?: it.datasetKind,
+                        houseCan = full?.can ?: it.houseCan,
                     )
                 }
             },
@@ -1849,8 +1911,7 @@ class AppViewModel(
                 }
                 _state.update { it.copy(badges = computed) }
             },
-            // P5: chores and locations are house-only (box 404s them in a clan); clan roles
-            // are still fetched so the announcement gate checks the CLAN roster.
+            // P5: chores and locations are house-only (box 404s them in a clan).
             HouseStep("Chores", idempotent = true) { loadChoresThrowing(id) },
             HouseStep("Announcements", idempotent = true) { loadAnnouncementsInternal(id) },
             HouseStep("Locations", idempotent = true) { if (!isClan()) loadLocationsThrowing() },
@@ -2188,10 +2249,8 @@ class AppViewModel(
     }
 
     /**
-     * Delete one shelf item (DELETE /watch/items/:id): the box is
-     * parent-only and wants the signed tombstone from the item's
-     * adder, so a refusal (not a parent, not the adder, already gone)
-     * is shown on the shelf in plain words, never swallowed.
+     * Delete one shelf item (DELETE /watch/items/:id). The box says who
+     * may; its refusal is shown on the shelf, never swallowed.
      */
     fun deleteWatchItem(item: win.tinyweb.wire.WatchItem) {
         val stamp = maxOf(nextWatchStamp(), item.updatedAt + 1)
@@ -2199,10 +2258,6 @@ class AppViewModel(
             failing = { e ->
                 android.util.Log.e("TinyWebWatch", "watch: item delete failed: ${HumanError.detail(e)}", e)
                 val plain = when {
-                    e is NodeHttpException && e.statusCode == 403 && e.responseBody.contains("parent", ignoreCase = true) ->
-                        "Only a parent may delete a video from the shelf."
-                    e is NodeHttpException && e.statusCode == 403 ->
-                        "Only the person who added \"${item.title}\" can delete it, and only a parent may delete from the shelf."
                     e is NodeHttpException && e.statusCode == 404 ->
                         "\"${item.title}\" is already gone from the shelf."
                     else -> HumanError.forThrowable(e)
@@ -4580,7 +4635,10 @@ class AppViewModel(
     fun openFrontDoor() {
         _state.update { it.copy(screen = Screen.FRONT_DOOR) }
         loadHouse()
-        if (isClan()) loadNeighborhoodMembers()
+        if (isClan()) { loadNeighborhoodMembers(); return }
+        loadRemoteInviteState()
+        // Each neighborhood says whether this person may invite families to it.
+        neighborhoods().forEach { neighborhoodModel(it.hoodBaseUrl)?.loadNeighborhoodMembers() }
     }
     fun goHouse() { stopTvPolling(); stopGamePolling(); _state.update { it.copy(screen = Screen.HOUSE, replyTo = null) }; loadHouse() }
 
@@ -5204,7 +5262,8 @@ class AppViewModel(
         var fromEndpoint: List<NodeAnnouncement> = emptyList()
         try {
             val listed = withContext(Dispatchers.IO) { client().announcements(id) }
-            fromEndpoint = listed.sortedByDescending { it.createdAt }
+            _state.update { it.copy(announcementsCan = listed.can) }
+            fromEndpoint = listed.rows.sortedByDescending { it.createdAt }
         } catch (e: Exception) {
             firstError = e
         }
@@ -5239,32 +5298,23 @@ class AppViewModel(
         }
     }
 
-    /** Posts one house-wide announcement (parents only on the box). */
+    /** Posts one house-wide announcement. The box says who may; [onSuccess] clears what was typed. */
     fun postAnnouncement(text: String, onSuccess: () -> Unit = {}) {
-        val id = identity()
-        val notice = announcementPostNotice(text, canPostAnnouncement(), id != null, isClan())
-        if (notice != null) {
-            _state.update { it.copy(intercomNotice = notice) }
-            return
-        }
-        val identity = id ?: return
-        _state.update { it.copy(intercomNotice = null) }
-        val trimmed = text.trim()
-        scope.launch {
-            try {
-                val now = System.currentTimeMillis() / 1000
-                val envelope = withContext(Dispatchers.IO) {
-                    Announcements.buildEnvelope(identity, trimmed, now)
-                }
-                withContext(Dispatchers.IO) { client().submitAnnouncement(identity, envelope) }
-                updateFamily { it.copy(dismissedAnnouncementId = null) }
-                _state.update { it.copy(intercomNotice = null) }
-                loadAnnouncementsInternal(identity)
-                onSuccess()
-            } catch (e: Exception) {
+        val notice = announcementPostNotice(text)
+        _state.update { it.copy(intercomNotice = notice) }
+        if (notice != null) return
+        request(
+            failing = { e ->
                 android.util.Log.w("TinyWeb", "announcement post failed: ${HumanError.detail(e)}")
                 _state.update { it.copy(intercomNotice = HumanError.forThrowable(e)) }
+            },
+        ) { id ->
+            withContext(Dispatchers.IO) {
+                client().submitAnnouncement(id, Announcements.buildEnvelope(id, text.trim(), now()))
             }
+            updateFamily { it.copy(dismissedAnnouncementId = null) }
+            onSuccess()
+            loadAnnouncementsInternal(id)
         }
     }
 
@@ -5275,17 +5325,9 @@ class AppViewModel(
 
     // ---- Chore chart (Kitchen fridge; definitions 181, updates 182) ----
 
-    /** True when this phone belongs to a household parent (founder or super user in the flat roles). */
-    fun iAmHouseholdParent(): Boolean =
-        Chores.isParent(identity()?.memberHex(), _state.value.familyRoles)
-
     /** True when this phone helps run this house (helper membership, P3/P4). */
     fun iAmHelper(): Boolean =
         isHelperMember(_state.value.familyRoles, identity()?.memberHex())
-
-    /** True when this phone belongs to the kid a chore is assigned to. */
-    fun isMyChore(chore: NodeChore): Boolean =
-        Chores.isMyChore(chore, identity()?.memberHex())
 
     /** The assigned kid's name, from the loaded family members. */
     fun choreKidName(chore: NodeChore): String =
@@ -5295,8 +5337,7 @@ class AppViewModel(
     fun clearChoreNotice() = _state.update { it.copy(choreNotice = null) }
 
     /**
-     * Fetches `GET /chores` (and the flat roles that gate the parent
-     * controls). A failure keeps the last-good chart and records
+     * Fetches `GET /chores` and the family's roles. A failure keeps the last-good chart and records
      * `choresError` — never an empty chart that looks like no chores.
      */
     fun loadChores() {
@@ -5311,18 +5352,17 @@ class AppViewModel(
 
     /** Chores fetch that rethrows the chart failure (after recording `choresError`), for the house load's Chores step. */
     private suspend fun loadChoresThrowing(id: Identity) {
-        // House-only on a clan model: fetch the CLAN roster (the announcement
-        // gate checks it) and never issue the house-only chores route.
+        // A neighborhood has roles but no chores route.
         try {
             val roles = withContext(Dispatchers.IO) { client().familyRoles(id) }
-            _state.update { it.copy(familyRoles = roles) }
+            keepRoles(roles)
         } catch (e: Exception) {
             android.util.Log.w("TinyWeb", "family roles fetch failed: ${HumanError.detail(e)}")
         }
         if (!ClanSpaces.houseLoaderMayRun(isClan())) return
         try {
             val fetched = withContext(Dispatchers.IO) { client().chores(id) }
-            _state.update { it.copy(chores = fetched, choresError = null) }
+            _state.update { it.copy(chores = fetched.rows, choresCan = fetched.can, choresError = null) }
         } catch (e: Exception) {
             android.util.Log.w("TinyWeb", "chores fetch failed: ${HumanError.detail(e)}")
             _state.update { it.copy(choresError = HumanError.forThrowable(e)) }
@@ -5330,32 +5370,33 @@ class AppViewModel(
         }
     }
 
-    /** Adds a chore for one kid (parents only — the box enforces it too, and a refusal lands in `choreNotice`). */
+    /** Adds a chore for one kid. The box says who may; [onSaved] clears what was typed. */
     fun createChore(title: String, kidPubkeyHex: String, repeat: ChoreRepeat, onSaved: () -> Unit = {}) {
         val trimmed = title.trim()
         if (trimmed.isEmpty()) { _state.update { it.copy(choreNotice = "Give the chore a name first.") }; return }
         if (trimmed.toByteArray(Charsets.UTF_8).size > 512) { _state.update { it.copy(choreNotice = "That chore name is too long.") }; return }
         if (kidPubkeyHex.isBlank()) { _state.update { it.copy(choreNotice = "Choose who the chore is for.") }; return }
-        if (!iAmHouseholdParent()) { _state.update { it.copy(choreNotice = "Only parents can add chores.") }; return }
-        val id = identity()
-        if (id == null) { _state.update { it.copy(choreNotice = HumanError.NOT_CONNECTED) }; return }
-        if (_state.value.chorePostingIds.contains("new")) return
-        _state.update { it.copy(choreNotice = null, chorePostingIds = it.chorePostingIds + "new") }
-        scope.launch {
-            try {
-                val now = System.currentTimeMillis() / 1000
-                val envelope = withContext(Dispatchers.IO) {
-                    Chores.buildDefinitionEnvelope(id, trimmed, kidPubkeyHex, repeat, now)
-                }
-                withContext(Dispatchers.IO) { client().submitChoreDefinition(id, envelope) }
-                onSaved()
-                loadChoresInternal(id)
-            } catch (e: Exception) {
-                android.util.Log.w("TinyWeb", "chore add failed: ${HumanError.detail(e)}")
-                _state.update { it.copy(choreNotice = HumanError.forThrowable(e)) }
-            } finally {
-                _state.update { it.copy(chorePostingIds = it.chorePostingIds - "new") }
+        choreRequest("new") { id ->
+            withContext(Dispatchers.IO) {
+                client().submitChoreDefinition(id, Chores.buildDefinitionEnvelope(id, trimmed, kidPubkeyHex, repeat, now()))
             }
+            onSaved()
+        }
+    }
+
+    /** Sends one change to the chart, then reads it again. [key] is what waits meanwhile: a chore, or "new". */
+    private fun choreRequest(key: String, send: suspend (Identity) -> Unit) {
+        if (key in _state.value.chorePostingIds) return
+        _state.update { it.copy(choreNotice = null, chorePostingIds = it.chorePostingIds + key) }
+        request(
+            failing = { e ->
+                android.util.Log.w("TinyWeb", "chore change failed: ${HumanError.detail(e)}")
+                _state.update { it.copy(choreNotice = HumanError.forThrowable(e)) }
+            },
+            always = { _state.update { it.copy(chorePostingIds = it.chorePostingIds - key) } },
+        ) { id ->
+            send(id)
+            loadChoresInternal(id)
         }
     }
 
@@ -5371,41 +5412,9 @@ class AppViewModel(
     /** A parent takes a chore off the chart. */
     fun deleteChore(chore: NodeChore) = postChoreUpdate(chore, ChoreUpdateAction.DELETE)
 
-    /**
-     * Posts one type-182 update and refreshes the chart. The UI only
-     * offers each action to the member the box allows, but the box is
-     * the real gate: any refusal surfaces in plain words.
-     */
-    private fun postChoreUpdate(chore: NodeChore, action: ChoreUpdateAction) {
-        when (action) {
-            ChoreUpdateAction.MARK_DONE -> if (!isMyChore(chore)) {
-                _state.update { it.copy(choreNotice = "Only ${choreKidName(chore)} can mark this chore done.") }
-                return
-            }
-            ChoreUpdateAction.CONFIRM, ChoreUpdateAction.REOPEN, ChoreUpdateAction.DELETE ->
-                if (!iAmHouseholdParent()) {
-                    _state.update { it.copy(choreNotice = "Only parents can check chores.") }
-                    return
-                }
-        }
-        val id = identity()
-        if (id == null) { _state.update { it.copy(choreNotice = HumanError.NOT_CONNECTED) }; return }
-        if (_state.value.chorePostingIds.contains(chore.choreId)) return
-        _state.update { it.copy(choreNotice = null, chorePostingIds = it.chorePostingIds + chore.choreId) }
-        scope.launch {
-            try {
-                val now = System.currentTimeMillis() / 1000
-                val envelope = withContext(Dispatchers.IO) {
-                    Chores.buildUpdateEnvelope(id, chore.choreId, action, now)
-                }
-                withContext(Dispatchers.IO) { client().submitChoreUpdate(id, envelope) }
-                loadChoresInternal(id)
-            } catch (e: Exception) {
-                android.util.Log.w("TinyWeb", "chore update failed chore=${chore.choreId.take(8)}: ${HumanError.detail(e)}")
-                _state.update { it.copy(choreNotice = HumanError.forThrowable(e)) }
-            } finally {
-                _state.update { it.copy(chorePostingIds = it.chorePostingIds - chore.choreId) }
-            }
+    private fun postChoreUpdate(chore: NodeChore, action: ChoreUpdateAction) = choreRequest(chore.choreId) { id ->
+        withContext(Dispatchers.IO) {
+            client().submitChoreUpdate(id, Chores.buildUpdateEnvelope(id, chore.choreId, action, now()))
         }
     }
 
@@ -5479,8 +5488,6 @@ class AppViewModel(
         return roles.firstOrNull { it.memberHex.equals(me, ignoreCase = true) }?.role
     }
 
-    fun isFamilyAdminViewer(): Boolean = FamilyPermissions.isAdminRole(myFamilyRole())
-
     fun memberDisplayName(memberHex: String): String =
         _state.value.members.firstOrNull { it.pubkeyHex.equals(memberHex, ignoreCase = true) }?.username
             ?: memberHex.lowercase().take(8)
@@ -5488,11 +5495,8 @@ class AppViewModel(
     fun visibilityPresentationFor(memberHex: String): FamilyVisibilityPresentation =
         FamilyPermissions.presentation(memberHex, _state.value.familyVisibility, _state.value.familyVisibilityMonitoringEnabled ?: false)
 
-    fun canChangeVisibilityFor(target: NodeFamilyRole): Boolean =
-        FamilyPermissions.canChangeVisibility(myFamilyRole(), target)
-
-    /** In a neighborhood too this is about the family: the role it gives you, not the neighborhood's. */
-    fun isFamilyFounder(): Boolean = home?.isFamilyFounder() ?: (myFamilyRole() == "founder")
+    /** Whose key signs for the family in its neighborhoods. Who may do what is the box's to say, not this. */
+    private fun isFamilyFounder(): Boolean = home?.isFamilyFounder() ?: (myFamilyRole() == "founder")
 
     /** This family's founder, by whose key neighborhoods know it; null until this family's roles have loaded. */
     private fun householdFounder(): String? {
@@ -5506,39 +5510,6 @@ class AppViewModel(
     /** True when the active home family has its own neighborhood on the same box (scoping brief). */
     fun activeFamilyHasNeighborhood(): Boolean =
         FamilyBoxScope.activeFamilyHasOwnNeighborhood(family(), _state.value.families)
-
-    /** True in a neighborhood this member founded, by the neighborhood's own record. */
-    fun isNeighborhoodFounder(): Boolean {
-        val me = identity()?.memberHex() ?: return false
-        if (!isClan()) return false
-        val s = _state.value
-        return s.cachedClanConfig?.neighborhoodFounderPubkey.equals(me, ignoreCase = true) ||
-            s.neighborhoodMembers.any {
-                it.isCurrent && it.householdFounderPubkey.equals(me, ignoreCase = true) && it.neighborhoodFounderPubkey.equals(me, ignoreCase = true)
-            }
-    }
-
-    fun showsNeighborhoodInviteTools(): Boolean =
-        FrontDoorScoping.showsNeighborhoodInviteTools(
-            isClanFamily = isClan(),
-            isNeighborhoodFounder = isNeighborhoodFounder(),
-            activeFamilyHasOwnNeighborhood = activeFamilyHasNeighborhood(),
-        )
-
-    fun canManagePerson(target: NodeFamilyRole): Boolean =
-        FamilyPermissions.canManage(myFamilyRole(), identity()?.memberHex(), target)
-
-    fun canRemovePerson(target: NodeFamilyRole): Boolean =
-        FamilyPermissions.canRemove(myFamilyRole(), identity()?.memberHex(), target)
-
-    fun assignableRoles(): List<String> = FamilyPermissions.assignableRoles(myFamilyRole())
-
-    /** Settled revoke rule: founder only, and the founder (by role or by household founder hex) is never a target. */
-    fun canRevokeDeviceFor(target: NodeFamilyRole, device: win.tinyweb.wire.NodeDevice): Boolean {
-        val founderHex = _state.value.householdFounderHex
-        if (!founderHex.isNullOrBlank() && target.memberHex.equals(founderHex, ignoreCase = true)) return false
-        return FamilyPermissions.canRevokeDevice(myFamilyRole(), identity()?.memberHex(), target, device)
-    }
 
     // ---- Neighborhoods: each has its own model, kept here ----
 
@@ -5608,9 +5579,11 @@ class AppViewModel(
     }
 
     /** Plain words for this screen, from this phone's own checks or the box's answer. */
-    private class NeighborhoodRefusal(override val message: String) : Exception(message)
+    private open class NeighborhoodRefusal(override val message: String) : Exception(message)
+    private class BoxRefusal(message: String) : NeighborhoodRefusal(message)
     private fun refuse(message: String): Nothing = throw NeighborhoodRefusal(message)
-    private fun refuseIf(error: String?) { if (error != null) refuse(error) }
+    /** [error] is the box's answer. */
+    private fun refuseIf(error: String?) { if (error != null) throw BoxRefusal(error) }
 
     private fun now(): Long = System.currentTimeMillis() / 1000
     private fun primaryBase(): String = NeighborhoodUrls.primaryBase(nodeUrlFor() ?: throw NodeUrlMissingException())
@@ -5622,7 +5595,6 @@ class AppViewModel(
      */
     fun foundNeighborhood(rawName: String, typedFamilyName: String?) = neighborhoodAction({ copy(foundingError = it) }) { id ->
         val name = rawName.trim().ifEmpty { refuse("Enter a neighborhood name.") }
-        if (!isFamilyFounder() || isClan()) refuse("Only a family founder can start a neighborhood from the front door.")
         val familyName = when (val plan = FoundingName.plan(_state.value.householdName, typedFamilyName)) {
             is FoundingName.Saved -> plan.name
             is FoundingName.Refused -> refuse(plan.message)
@@ -5653,8 +5625,8 @@ class AppViewModel(
 
     /**
      * Invites the family whose box is [rawTarget] to THIS neighborhood. Only
-     * the address is asked for; the neighborhood's own record decides who
-     * may invite, whatever their role in their family.
+     * the address is asked for. The neighborhood is asked first who may
+     * invite: the family's own box, which sends it, does not know.
      */
     fun inviteFamilyToNeighborhood(rawTarget: String) = neighborhoodAction({ copy(foundingError = it) }) { id ->
         val target = NeighborhoodUrls.normalize(rawTarget).ifEmpty { refuse("Enter the other family’s box address.") }
@@ -5663,9 +5635,7 @@ class AppViewModel(
         _state.update { it.copy(foundingInvite = null) }
         val clan = withContext(Dispatchers.IO) { client().neighborhoodClan(id) }
         val config = clan.clanConfig ?: refuse("Found a neighborhood on your box first.")
-        if (!config.neighborhoodFounderPubkey.equals(id.memberHex(), ignoreCase = true)) {
-            refuse("Only the neighborhood founder can send invites.")
-        }
+        if (Capability.APPROVE_FAMILIES !in clan.can) throw BoxRefusal("Only the neighborhood founder can send invites.")
         _state.update { it.copy(cachedClanConfig = config) }
         val (built, reply) = withContext(Dispatchers.IO) {
             val members = clan.members.ifEmpty { client().neighborhoodMembers(id).members }
@@ -5689,7 +5659,7 @@ class AppViewModel(
     }
 
     fun loadFrontDoorInbox() {
-        if (!isFamilyFounder() || isClan()) return
+        if (Capability.REPRESENT_FAMILY !in _state.value.houseCan) return
         scope.launch { loadFrontDoorInboxInternal(identity() ?: return@launch) }
     }
 
@@ -5703,7 +5673,6 @@ class AppViewModel(
     }
 
     fun acceptFrontDoorInvite(invite: FrontDoorInvite) = neighborhoodAction({ copy(foundingError = it) }) { id ->
-        if (!isFamilyFounder()) refuse("Only the invited family founder can accept.")
         if (invite.invitedHouseholdName.isNullOrBlank()) refuse("This invitation does not name your household, so it cannot be accepted.")
         refuseIf(withContext(Dispatchers.IO) {
             clientAt(primaryBase()).acceptFrontDoorInvite(id, NeighborhoodFounding.acceptBody(id, invite, now()))
@@ -5716,7 +5685,6 @@ class AppViewModel(
     }
 
     fun declineFrontDoorInvite(invite: FrontDoorInvite) = neighborhoodAction({ copy(foundingError = it) }) { id ->
-        if (!isFamilyFounder()) refuse("Only the invited family founder can decline.")
         refuseIf(withContext(Dispatchers.IO) {
             clientAt(primaryBase()).declineFrontDoorInvite(id, NeighborhoodFounding.declineBody(id, invite, now()))
         })
@@ -5730,7 +5698,6 @@ class AppViewModel(
      * opened with, or one already waiting in the inbox.
      */
     fun redeemFoundingInvite(rawLink: String, rawWords: String, onAdded: () -> Unit = {}) = neighborhoodAction({ copy(foundingError = it) }) { id ->
-        if (!isFamilyFounder()) refuse("Only a family founder can redeem an invite.")
         val words = rawWords.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
         if (words.isEmpty()) refuse("Enter the three words from the invite.")
         if (words.size != 3) refuse("Enter exactly three words.")
@@ -5756,7 +5723,6 @@ class AppViewModel(
     }
 
     fun removeNeighborhoodFamily(row: NeighborhoodMemberRow) = neighborhoodAction({ copy(neighborhoodMembersError = it) }) { id ->
-        if (!isNeighborhoodFounder()) refuse("Only the neighborhood founder can remove a family.")
         val peerNode = withContext(Dispatchers.IO) { peerNodePubkey(id, row) }
         refuseIf(withContext(Dispatchers.IO) {
             client().removeNeighborhoodFamily(id, NeighborhoodFounding.removeBody(id, row.householdFounderPubkey, now(), peerNode))
@@ -5781,17 +5747,8 @@ class AppViewModel(
     private fun neighborhoodFounderHex(): String? = _state.value.cachedClanConfig?.neighborhoodFounderPubkey
         ?: _state.value.neighborhoodMembers.firstOrNull()?.neighborhoodFounderPubkey
 
-    fun canWithdrawFromNeighborhood(): Boolean {
-        val me = identity()?.memberHex() ?: return false
-        return isClan() && isFamilyFounder() &&
-            _state.value.neighborhoodMembers.any { it.status == "active" && it.householdFounderPubkey.equals(me, ignoreCase = true) }
-    }
-
     fun withdrawFromNeighborhood() = neighborhoodAction({ copy(neighborhoodMembersError = it) }) { id ->
-        val founder = neighborhoodFounderHex()
-        if (!isClan() || !isFamilyFounder() || founder == null) {
-            refuse("Only an active household founder can withdraw, and the neighborhood founder must be known.")
-        }
+        val founder = neighborhoodFounderHex() ?: refuse("The neighborhood's details are still loading. Try again in a moment.")
         refuseIf(withContext(Dispatchers.IO) {
             client().withdrawFromNeighborhood(id, NeighborhoodFounding.withdrawBody(id, founder, now()))
         })
@@ -5835,7 +5792,7 @@ class AppViewModel(
         _state.update { it.copy(isRosterPushing = true) }
         val failure = try {
             val roles = withContext(Dispatchers.IO) { client().familyRoles(id) }
-            _state.update { it.copy(familyRoles = roles) }
+            keepRoles(roles)
             lastRosterUpdatedAt = maxOf(now(), lastRosterUpdatedAt + 1)
             val body = NeighborhoodFounding.rosterBody(id, roles, lastRosterUpdatedAt)
             all.mapNotNull {
@@ -5860,23 +5817,20 @@ class AppViewModel(
     fun remoteInviteSponsors(): List<NodeFamilyRole> = _state.value.familyRoles
 
     fun loadRemoteInviteState() {
-        if (!isFamilyFounder()) return
         val id = identity() ?: return
         if (!id.enrolled) return
         scope.launch {
             _state.update { it.copy(isRemoteInviteBusy = true, remoteInviteError = null) }
             try {
-                val enabled = withContext(Dispatchers.IO) { client().remoteAdd(id) }.enabled
-                _state.update { it.copy(remoteAddEnabled = enabled) }
+                val remoteAdd = withContext(Dispatchers.IO) { client().remoteAdd(id) }
+                _state.update { it.copy(remoteAddEnabled = remoteAdd.enabled, remoteAddCan = remoteAdd.can) }
             } catch (e: Exception) {
-                _state.update { it.copy(remoteInviteError = remoteBoxMessage(e), isRemoteInviteBusy = false) }
+                _state.update { it.copy(remoteInviteError = remoteBoxMessage(e)) }
                 return@launch
             } finally {
-                {
-                    _state.update { it.copy(isRemoteInviteBusy = false) }
-                }
+                _state.update { it.copy(isRemoteInviteBusy = false) }
             }
-            refreshRemoteInviteStatus()
+            if (Capability.INVITE in _state.value.remoteAddCan) refreshRemoteInviteStatus()
         }
     }
 
@@ -5912,10 +5866,6 @@ class AppViewModel(
     }
 
     fun setRemoteAdd(enabled: Boolean) {
-        if (!isFamilyFounder()) {
-            _state.update { it.copy(remoteInviteError = "Only the founder can change this.") }
-            return
-        }
         _state.update { it.copy(isRemoteInviteBusy = true, remoteInviteError = null) }
         request(
             failing = { e ->
@@ -5931,11 +5881,7 @@ class AppViewModel(
     }
 
     fun createRemoteInvite(role: String, kind: String, sponsorHex: String?) {
-        if (!isFamilyFounder()) {
-            _state.update { it.copy(remoteInviteError = "Only the founder may issue a remote invite") }
-            return
-        }
-        val pickError = win.tinyweb.wire.EnrollApproval.pickError(role, kind, sponsorHex, isFamilyFounder())
+        val pickError = win.tinyweb.wire.EnrollApproval.pickError(role, kind, sponsorHex)
         if (pickError != null) {
             _state.update { it.copy(remoteInviteError = pickError) }
             return
@@ -5973,10 +5919,6 @@ class AppViewModel(
 
     fun cancelRemoteInvite() {
         val inviteId = _state.value.remoteInviteStatus?.inviteId ?: return
-        if (!isFamilyFounder()) {
-            _state.update { it.copy(remoteInviteError = "Only the founder may cancel a remote invite") }
-            return
-        }
         _state.update { it.copy(isRemoteInviteBusy = true, remoteInviteError = null) }
         request(
             failing = { e ->
@@ -6076,35 +6018,33 @@ class AppViewModel(
         }
     }
 
-    /** Loads roles + visibility (admin list, else own single row); last-good stays on failure. */
+    /** Loads roles, monitoring, visibility and devices; last-good stays on failure. */
     fun loadPeoplePermissions() {
         val id = identity() ?: return
         if (!id.enrolled) return
         scope.launch {
             try {
                 val roles = withContext(Dispatchers.IO) { client().familyRoles(id) }
-                _state.update { it.copy(familyRoles = roles) }
+                keepRoles(roles)
             } catch (e: Exception) {
                 android.util.Log.w("TinyWeb", "family roles fetch failed: ${HumanError.detail(e)}")
             }
             try {
-                val reply = withContext(Dispatchers.IO) {
-                    if (FamilyPermissions.isAdminRole(myFamilyRole())) client().familyVisibility(id)
-                    else client().familyVisibilityFor(id, id.memberHex())
-                }
+                val monitoring = withContext(Dispatchers.IO) { client().familyMonitoring(id) }
+                _state.update { it.copy(familyMonitoring = monitoring, monitoringCan = monitoring.can, familyPermissionsError = null) }
+            } catch (e: Exception) {
+                android.util.Log.w("TinyWeb", "family monitoring fetch failed: ${HumanError.detail(e)}")
+                _state.update { it.copy(familyPermissionsError = HumanError.forThrowable(e)) }
+            }
+            // After monitoring: that answer says whether the whole family's may be read.
+            try {
+                val reply = withContext(Dispatchers.IO) { familyVisibilityReply(client(), id) }
                 _state.update {
                     it.copy(familyVisibility = reply.settings, familyVisibilityMonitoringEnabled = reply.monitoringEnabled, familyVisibilityError = null)
                 }
             } catch (e: Exception) {
                 android.util.Log.w("TinyWeb", "family visibility fetch failed: ${HumanError.detail(e)}")
                 _state.update { it.copy(familyVisibilityError = HumanError.forThrowable(e)) }
-            }
-            try {
-                val monitoring = withContext(Dispatchers.IO) { client().familyMonitoring(id) }
-                _state.update { it.copy(familyMonitoring = monitoring, familyPermissionsError = null) }
-            } catch (e: Exception) {
-                android.util.Log.w("TinyWeb", "family monitoring fetch failed: ${HumanError.detail(e)}")
-                _state.update { it.copy(familyPermissionsError = HumanError.forThrowable(e)) }
             }
             try {
                 val devices = withContext(Dispatchers.IO) { client().householdDevices(id) }
@@ -6116,12 +6056,12 @@ class AppViewModel(
         }
     }
 
-    /** Best-effort flag counts for every `user`-role member; a 403 simply leaves no badge. */
+    /** Best-effort flag counts for everyone this person may monitor. */
     private suspend fun loadMonitoringFlagCountsInternal(id: Identity) {
         if (!ClanSpaces.houseLoaderMayRun(isClan())) return
         val counts = mutableMapOf<String, Int>()
         for (entry in _state.value.familyRoles) {
-            if (entry.role != "user") continue
+            if (Capability.MONITOR !in entry.can) continue
             try {
                 val reply = withContext(Dispatchers.IO) { client().monitoringFlags(id, entry.memberHex) }
                 counts[entry.memberHex] = reply.flags.size
@@ -6368,14 +6308,9 @@ class AppViewModel(
         }
     }
 
-    /** Sets a member's role, then re-fetches so the screen shows the box's state. Founder-only sponsor rule is the box's. */
+    /** Sets a member's role, then re-fetches so the screen shows the box's state. */
     fun setFamilyRole(memberHex: String, role: String, sponsorHex: String? = null) {
-        val target = _state.value.familyRoles.firstOrNull { it.memberHex.equals(memberHex, ignoreCase = true) } ?: return
-        if (!canManagePerson(target)) {
-            _state.update { it.copy(familyPermissionsError = "You cannot change this person's role.") }
-            return
-        }
-        val pickError = win.tinyweb.wire.EnrollApproval.pickError(role, null, sponsorHex, isFamilyFounder())
+        val pickError = win.tinyweb.wire.EnrollApproval.pickError(role, null, sponsorHex)
         if (pickError != null) {
             _state.update { it.copy(familyPermissionsError = pickError) }
             return
@@ -6395,13 +6330,8 @@ class AppViewModel(
         }
     }
 
-    /** Removes a member from the household (admin-gated; the box enforces who may remove whom). */
+    /** Removes a member from the household (the box says who may remove whom). */
     fun removeFamilyMember(memberHex: String) {
-        val target = _state.value.familyRoles.firstOrNull { it.memberHex.equals(memberHex, ignoreCase = true) } ?: return
-        if (!canRemovePerson(target)) {
-            _state.update { it.copy(familyPermissionsError = "You cannot remove this person.") }
-            return
-        }
         _state.update { it.copy(familyPermissionsError = null, isFamilyAdminBusy = true) }
         request(
             failing = { e ->
@@ -6418,31 +6348,8 @@ class AppViewModel(
         }
     }
 
-    /**
-     * Revokes one device of a non-founder member (founder only).
-     * There is no self-revoke path: a non-founder, a super user, or
-     * anyone targeting the founder is refused here in plain words,
-     * and a refusal from the box is surfaced, never silently dropped.
-     */
+    /** Revokes one device of a member. The box says whose may be revoked and by whom. */
     fun revokeDevice(memberHex: String, device: win.tinyweb.wire.NodeDevice) {
-        val target = _state.value.familyRoles.firstOrNull { it.memberHex.equals(memberHex, ignoreCase = true) }
-        if (target == null) {
-            _state.update { it.copy(familyPermissionsError = "That person is no longer in the list.") }
-            return
-        }
-        val founderHex = _state.value.householdFounderHex
-        if (target.role == "founder" || (!founderHex.isNullOrBlank() && target.memberHex.equals(founderHex, ignoreCase = true))) {
-            _state.update { it.copy(familyPermissionsError = "The founder's devices cannot be revoked.") }
-            return
-        }
-        if (!isFamilyFounder()) {
-            _state.update { it.copy(familyPermissionsError = "Only the founder can revoke a device.") }
-            return
-        }
-        if (!canRevokeDeviceFor(target, device)) {
-            _state.update { it.copy(familyPermissionsError = "That device cannot be revoked.") }
-            return
-        }
         _state.update { it.copy(familyPermissionsError = null, isFamilyAdminBusy = true) }
         request(
             failing = { e ->
@@ -6470,12 +6377,8 @@ class AppViewModel(
         return HumanError.forThrowable(e)
     }
 
-    /** Flips the monitoring master switch (founder only; the box refuses everyone else with 403). */
+    /** Flips the monitoring master switch. */
     fun setFamilyMonitoring(enabled: Boolean) {
-        if (!isFamilyFounder()) {
-            _state.update { it.copy(familyPermissionsError = "Only the founder can change this.") }
-            return
-        }
         _state.update { it.copy(familyPermissionsError = null, isChangingFamilyMonitoring = true) }
         request(
             failing = { e ->
@@ -6483,23 +6386,19 @@ class AppViewModel(
             },
             always = {
                 _state.update { it.copy(isChangingFamilyMonitoring = false) }
-                loadPeoplePermissions()
             },
         ) { id ->
             val stored = withContext(Dispatchers.IO) { client().setFamilyMonitoring(id, enabled) }
             _state.update { it.copy(familyMonitoring = stored) }
+            loadPeoplePermissions()
         }
     }
 
-    /** Sets the household display name (admin only on the box); empty names are refused here in plain words. */
+    /** Sets the household display name; empty names are refused here in plain words. */
     fun setHouseholdName(name: String) {
         val trimmed = name.trim()
         if (trimmed.isEmpty()) {
             _state.update { it.copy(familyPermissionsError = "Give the household a name first.") }
-            return
-        }
-        if (!isFamilyAdminViewer()) {
-            _state.update { it.copy(familyPermissionsError = "Only a household admin may rename the household.") }
             return
         }
         if (!FamilyLineCodec.isStorableText(trimmed)) {
@@ -6584,29 +6483,32 @@ class AppViewModel(
      * alone is never shown as success — the save step comes first.
      */
     fun createBackupKey(passphrase: String) {
-        val id = identity()
-        val guard = backupCreateGuardError(passphrase, id != null && id.enrolled)
+        val guard = backupCreateGuardError(passphrase, identity()?.enrolled == true)
         if (guard != null) { _state.update { it.copy(backupKeyError = guard) }; return }
-        if (_state.value.isBackupKeyBusy) return
-        scope.launch {
-            _state.update { it.copy(isBackupKeyBusy = true) }
-            try {
-                val now = System.currentTimeMillis() / 1000
-                val data = withContext(Dispatchers.IO) {
-                    var backup = Crypto.generateEd25519Keypair()
-                    while (backup.first.contentEquals(id!!.memberPubkey)) backup = Crypto.generateEd25519Keypair()
-                    val registration = BackupKeyRegistration.make(id, backup.first, now)
-                    client().registerBackupKey(id, registration)
-                    TinyWebBackupFile.make(id, backup.first, backup.second, passphrase, now).encoded()
-                }
-                _state.update { it.withPendingBackupFile(data) }
-            } catch (e: Exception) {
-                android.util.Log.w("TinyWeb", "backup key create failed: ${HumanError.detail(e)}")
-                _state.update { it.copy(backupKeyError = backupPlainMessage(e)) }
-            } finally {
-                _state.update { it.copy(isBackupKeyBusy = false) }
+        backupKeyRequest("create") { id ->
+            val now = now()
+            val data = withContext(Dispatchers.IO) {
+                var backup = Crypto.generateEd25519Keypair()
+                while (backup.first.contentEquals(id.memberPubkey)) backup = Crypto.generateEd25519Keypair()
+                val registration = BackupKeyRegistration.make(id, backup.first, now)
+                client().registerBackupKey(id, registration)
+                TinyWebBackupFile.make(id, backup.first, backup.second, passphrase, now).encoded()
             }
+            _state.update { it.withPendingBackupFile(data) }
         }
+    }
+
+    private fun backupKeyRequest(what: String, work: suspend (Identity) -> Unit) {
+        if (_state.value.isBackupKeyBusy) return
+        _state.update { it.copy(isBackupKeyBusy = true) }
+        request(
+            failing = { e ->
+                android.util.Log.w("TinyWeb", "backup key $what failed: ${HumanError.detail(e)}")
+                _state.update { it.copy(backupKeyError = backupPlainMessage(e)) }
+            },
+            always = { _state.update { it.copy(isBackupKeyBusy = false) } },
+            work = work,
+        )
     }
 
     /** The member confirms the backup file is saved: only now is the new key treated as done. Reloads state. */
@@ -6622,27 +6524,10 @@ class AppViewModel(
     }
 
     /** Removes the registered backup key (DELETE, no body). Saved backup files stop working. */
-    fun removeBackupKey() {
-        val id = identity()
-        if (id == null || !id.enrolled) {
-            _state.update { it.copy(backupKeyError = HumanError.NOT_CONNECTED) }
-            return
-        }
-        if (_state.value.isBackupKeyBusy) return
-        scope.launch {
-            _state.update { it.copy(isBackupKeyBusy = true) }
-            try {
-                withContext(Dispatchers.IO) { client().deleteBackupKey(id) }
-                _state.update { it.copy(pendingBackupFileData = null, backupKeyError = null) }
-            } catch (e: Exception) {
-                android.util.Log.w("TinyWeb", "backup key remove failed: ${HumanError.detail(e)}")
-                _state.update { it.copy(backupKeyError = backupPlainMessage(e), isBackupKeyBusy = false) }
-                return@launch
-            } finally {
-                _state.update { it.copy(isBackupKeyBusy = false) }
-            }
-            loadBackupKeyStatusInternal(id)
-        }
+    fun removeBackupKey() = backupKeyRequest("remove") { id ->
+        withContext(Dispatchers.IO) { client().deleteBackupKey(id) }
+        _state.update { it.copy(pendingBackupFileData = null, backupKeyError = null) }
+        loadBackupKeyStatusInternal(id)
     }
 
     /**
@@ -6692,33 +6577,33 @@ class AppViewModel(
 
     fun addFamily() = _state.update { it.copy(screen = Screen.ADD_FAMILY, pairingCode = null) }
 
+    /** Chooses which sections the house shows. A refusal is said every time, and the boxes stay as the box has them. */
     fun setEnabledApps(apps: List<String>) {
-        run {
-            val id = signedIn()
-            val (code, body) = client().setHouseholdConfig(id, apps)
-            if (code in 200..299) {
-                val stored = try { win.tinyweb.wire.FamilyAdmin.parseHouseholdConfig(body) } catch (e: Exception) { null }
-                val admission = householdNameAdmission(stored?.householdName)
-                val acceptedName = (admission as? HouseholdNameAdmission.Accepted)?.name
-                if (acceptedName != null && family()?.displayHouseholdName != acceptedName) {
-                    updateFamily { it.copy(householdName = acceptedName) }
-                }
-                if (admission is HouseholdNameAdmission.Refused) {
-                    android.util.Log.w("TinyWeb", "household name from the family box cannot be saved on this phone; keeping the last saved name")
-                }
-                _state.update {
-                    it.copy(
-                        enabledApps = stored?.enabledApps ?: apps,
-                        configRefusal = if (admission is HouseholdNameAdmission.Refused) BOX_HOUSEHOLD_NAME_SEPARATOR_MESSAGE else null,
-                        notice = "Household sections updated.",
-                        householdName = acceptedName ?: it.householdName,
-                        datasetKind = stored?.datasetKind ?: it.datasetKind,
-                    )
-                }
-            } else if (!configRefusalShown) {
-                configRefusalShown = true
-                android.util.Log.w("TinyWeb", "settings: household config refused: ${HumanError.detail(code, body)}")
-                _state.update { it.copy(configRefusal = HumanError.forHttp(code, body)) }
+        _state.update { it.copy(busy = true, configRefusal = null) }
+        request(
+            failing = { e ->
+                android.util.Log.w("TinyWeb", "settings: household config refused: ${HumanError.detail(e)}")
+                _state.update { it.copy(configRefusal = HumanError.forThrowable(e)) }
+            },
+            always = { _state.update { it.copy(busy = false) } },
+        ) { id ->
+            val stored = withContext(Dispatchers.IO) { client().setHouseholdConfigFull(id, apps, null) }
+            val admission = householdNameAdmission(stored.householdName)
+            val acceptedName = (admission as? HouseholdNameAdmission.Accepted)?.name
+            if (acceptedName != null && family()?.displayHouseholdName != acceptedName) {
+                updateFamily { it.copy(householdName = acceptedName) }
+            }
+            if (admission is HouseholdNameAdmission.Refused) {
+                android.util.Log.w("TinyWeb", "household name from the family box cannot be saved on this phone; keeping the last saved name")
+            }
+            _state.update {
+                it.copy(
+                    enabledApps = stored.enabledApps,
+                    configRefusal = if (admission is HouseholdNameAdmission.Refused) BOX_HOUSEHOLD_NAME_SEPARATOR_MESSAGE else null,
+                    notice = "Household sections updated.",
+                    householdName = acceptedName ?: it.householdName,
+                    datasetKind = stored.datasetKind ?: it.datasetKind,
+                )
             }
         }
     }

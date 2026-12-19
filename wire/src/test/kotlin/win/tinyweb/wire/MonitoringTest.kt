@@ -174,21 +174,6 @@ class MonitoringTest {
         assertFalse(body.contains("monitored"))
     }
 
-    @Test fun controlsPresentOnlyForKidMembers() {
-        assertTrue(FamilyPermissions.showsMonitoringControls("user"))
-        assertFalse(FamilyPermissions.showsMonitoringControls("founder"))
-        assertFalse(FamilyPermissions.showsMonitoringControls("super_user"))
-        assertFalse(FamilyPermissions.showsMonitoringControls("fledgling"))
-        for (viewer in listOf("founder", "super_user")) {
-            assertTrue(FamilyPermissions.canChangeVisibility(viewer, "user"))
-            assertFalse(FamilyPermissions.canChangeVisibility(viewer, "fledgling"))
-            assertFalse(FamilyPermissions.canChangeVisibility(viewer, "super_user"))
-            assertFalse(FamilyPermissions.canChangeVisibility(viewer, "founder"))
-        }
-        assertFalse(FamilyPermissions.canChangeVisibility("user", "user"))
-        assertFalse(FamilyPermissions.canChangeVisibility(null, "user"))
-    }
-
     @Test fun masterOffRendersDormantAndEffectiveNotStored() {
         val settings = listOf(FamilyVisibilitySetting(kid, VisibilityLevel.FULL, VisibilityLevel.NONE, true))
         val state = FamilyPermissions.presentation(kid, settings, monitoringEnabled = false)
