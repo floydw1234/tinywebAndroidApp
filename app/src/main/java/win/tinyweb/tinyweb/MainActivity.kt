@@ -1546,15 +1546,15 @@ private fun PhotoCommentList(vm: AppViewModel, s: UiState, blobIdHex: String) {
 }
 
 @Composable
-private fun PhotoCommentComposer(vm: AppViewModel, blobIdHex: String) {
+private fun PhotoCommentComposer(vm: AppViewModel, s: UiState, blobIdHex: String) {
     var commentText by remember(blobIdHex) { mutableStateOf("") }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text("Add a comment", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodySmall)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             OutlinedTextField(commentText, { commentText = it }, label = { Text("Write a comment") }, modifier = Modifier.weight(1f))
             Button(
-                onClick = { val text = commentText; commentText = ""; vm.sendFeedComment(blobIdHex, text) },
-                enabled = commentText.isNotBlank(),
+                onClick = { val sent = commentText; vm.sendFeedComment(blobIdHex, sent) { if (commentText == sent) commentText = "" } },
+                enabled = commentText.isNotBlank() && blobIdHex.trim().lowercase() !in s.feedCommentPosting,
             ) { Text("Post") }
         }
     }
@@ -1573,7 +1573,7 @@ private fun PhotoPostCard(vm: AppViewModel, s: UiState, post: win.tinyweb.wire.N
             if (post.caption.isNotEmpty()) Text("${photoAuthorLabel(post.posterMemberPubkey, s.identity?.memberHex(), s.members)} ${post.caption}", style = MaterialTheme.typography.bodyMedium)
             Text(photoCommentCountLabel(post.commentCount), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             PhotoCommentList(vm, s, post.blobId)
-            PhotoCommentComposer(vm, post.blobId)
+            PhotoCommentComposer(vm, s, post.blobId)
         }
     }
 }
@@ -1647,7 +1647,7 @@ private fun PhotoDetailScreen(vm: AppViewModel, s: UiState) {
             if (post.caption.isNotEmpty()) Text("${photoAuthorLabel(post.posterMemberPubkey, s.identity?.memberHex(), s.members)} ${post.caption}", style = MaterialTheme.typography.bodyMedium)
             Text("Comments", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
             PhotoCommentList(vm, s, post.blobId)
-            PhotoCommentComposer(vm, post.blobId)
+            PhotoCommentComposer(vm, s, post.blobId)
         }
     }
 }
@@ -1736,6 +1736,7 @@ private fun KitchenScreen(vm: AppViewModel, s: UiState) {
     var title by remember { mutableStateOf("") }
     var start by remember { mutableStateOf("") }
     var end by remember { mutableStateOf("") }
+    var dateProblem by remember { mutableStateOf<String?>(null) }
     val fmt = remember { SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()) }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1763,9 +1764,17 @@ private fun KitchenScreen(vm: AppViewModel, s: UiState) {
         detailEvent?.let { e -> EventDetailDialog(vm, s, e, onDismiss = { detailEvent = null }) }
         Text("New event", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
         EventFormFields(title, { title = it }, start, { start = it }, end, { end = it })
+        dateProblem?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
         Button(onClick = {
-            try { vm.createEvent(title, fmt.parse(start.trim())!!.time / 1000, fmt.parse(end.trim())!!.time / 1000); title = "" }
-            catch (e: Exception) { /* VM/parse error surfaces via form; keep simple */ }
+            val from = runCatching { fmt.parse(start.trim())!!.time / 1000 }.getOrNull()
+            val to = runCatching { fmt.parse(end.trim())!!.time / 1000 }.getOrNull()
+            if (from == null || to == null) {
+                dateProblem = "Write the start and end like 2026-12-24 18:30."
+            } else {
+                dateProblem = null
+                val sent = title
+                vm.createEvent(sent, from, to) { if (title == sent) title = "" }
+            }
         }, enabled = !s.busy && title.isNotBlank(), modifier = Modifier.fillMaxWidth()) { IconText(Icons.Filled.Add, "Create event") }
     }
 }
@@ -1797,7 +1806,7 @@ private fun EventDetailDialog(vm: AppViewModel, s: UiState, event: NodeClient.Ev
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text("Done") } },
     )
-    if (showEdit) EditEventDialog(vm, live, onDismiss = { showEdit = false })
+    if (showEdit) EditEventDialog(vm, s, live, onDismiss = { showEdit = false })
     if (showDelete) {
         androidx.compose.material3.AlertDialog(
             onDismissRequest = { showDelete = false },
@@ -1812,21 +1821,28 @@ private fun EventDetailDialog(vm: AppViewModel, s: UiState, event: NodeClient.Ev
 
 /** The New event form's fields, prefilled; saving sends a new version of the event. */
 @Composable
-private fun EditEventDialog(vm: AppViewModel, event: NodeClient.EventRow, onDismiss: () -> Unit) {
+private fun EditEventDialog(vm: AppViewModel, s: UiState, event: NodeClient.EventRow, onDismiss: () -> Unit) {
     val fmt = remember { SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()) }
     var title by remember(event.eventIdHex) { mutableStateOf(event.title) }
     var start by remember(event.eventIdHex) { mutableStateOf(fmt.format(Date(event.startUnix * 1000))) }
     var end by remember(event.eventIdHex) { mutableStateOf(fmt.format(Date(event.endUnix * 1000))) }
+    // An error from before this dialog opened is not about this save.
+    var tried by remember(event.eventIdHex) { mutableStateOf(false) }
     val parsedStart = remember(start) { runCatching { fmt.parse(start.trim())!!.time / 1000 }.getOrNull() }
     val parsedEnd = remember(end) { runCatching { fmt.parse(end.trim())!!.time / 1000 }.getOrNull() }
     androidx.compose.material3.AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Edit event") },
-        text = { Column { EventFormFields(title, { title = it }, start, { start = it }, end, { end = it }) } },
+        text = {
+            Column {
+                EventFormFields(title, { title = it }, start, { start = it }, end, { end = it })
+                if (tried) s.error?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+            }
+        },
         confirmButton = {
             Button(
-                onClick = { vm.updateEvent(event, title, parsedStart!!, parsedEnd!!); onDismiss() },
-                enabled = title.isNotBlank() && parsedStart != null && parsedEnd != null && parsedEnd >= parsedStart,
+                onClick = { tried = true; vm.updateEvent(event, title, parsedStart!!, parsedEnd!!) { onDismiss() } },
+                enabled = !s.busy && title.isNotBlank() && parsedStart != null && parsedEnd != null && parsedEnd >= parsedStart,
             ) { Text("Save") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
@@ -1943,7 +1959,7 @@ private fun AddChoreDialog(vm: AppViewModel, s: UiState, onDismiss: () -> Unit) 
         },
         confirmButton = {
             Button(
-                onClick = { vm.createChore(title, kidHex, repeat); onDismiss() },
+                onClick = { vm.createChore(title, kidHex, repeat) { onDismiss() } },
                 enabled = title.trim().isNotEmpty() && kidHex.isNotEmpty() && !s.chorePostingIds.contains("new"),
             ) { Text("Add") }
         },
@@ -3665,7 +3681,8 @@ private fun ChatScreen(vm: AppViewModel, s: UiState) {
                                 }
                             }
                         } else {
-                            vm.sendMessage(draft); draft = ""
+                            val sent = draft
+                            vm.sendMessage(sent) { if (draft == sent) draft = "" }
                         }
                     },
                     enabled = !s.busy && !s.isSendingChatMedia && (draft.isNotBlank() || chatAttachment != null),
@@ -5837,12 +5854,11 @@ private fun TelephoneBoard(vm: AppViewModel, s: UiState, g: win.tinyweb.wire.Fol
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Button(
-                        enabled = phrase.isNotBlank() &&
+                        enabled = !s.busy && phrase.isNotBlank() &&
                             phrase.codePointCount(0, phrase.length) <= win.tinyweb.wire.Telephone.MAX_PHRASE_LENGTH,
                         onClick = {
-                            val text = phrase
-                            phrase = ""
-                            vm.postTelephonePhrase(g, text)
+                            val sent = phrase
+                            vm.postTelephonePhrase(g, sent) { if (phrase == sent) phrase = "" }
                         },
                     ) { IconText(Icons.AutoMirrored.Filled.Send, "Pass the book") }
                 }
@@ -6210,11 +6226,10 @@ private fun PromptGameBoard(vm: AppViewModel, s: UiState, g: win.tinyweb.wire.Fo
                         singleLine = true,
                     )
                     FilledIconButton(
-                        enabled = guess.isNotBlank(),
+                        enabled = !s.busy && guess.isNotBlank(),
                         onClick = {
-                            val text = guess
-                            guess = ""
-                            vm.postPromptGuess(g, text)
+                            val sent = guess
+                            vm.postPromptGuess(g, sent) { if (guess == sent) guess = "" }
                         },
                         shape = CircleShape,
                     ) { Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Guess") }
@@ -6310,8 +6325,8 @@ private fun GameMatchScreen(vm: AppViewModel, s: UiState) {
                     modifier = Modifier.weight(1f), singleLine = true,
                 )
                 FilledIconButton(
-                    onClick = { val t = chatText; chatText = ""; vm.sendGameChat(g.gameIdHex, t) },
-                    enabled = chatText.isNotBlank(),
+                    onClick = { val sent = chatText; vm.sendGameChat(g.gameIdHex, sent) { if (chatText == sent) chatText = "" } },
+                    enabled = !s.busy && chatText.isNotBlank(),
                     shape = CircleShape,
                 ) { Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send") }
             }
