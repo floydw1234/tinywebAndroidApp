@@ -97,7 +97,10 @@ class WatchTvCouchCrashTest {
     fun guardedTvActionLauncherShowsARealError() {
         val vm = source("AppViewModel.kt")
         val helper = functionBody(vm, "private fun launchTvAction", "private fun plainTvRefusal")
-        assertTrue(helper.contains("catch (e: Exception)"))
+        // The catch is the shared one every action's failure goes through.
+        assertTrue(helper.contains("= request("))
+        assertTrue(functionBody(vm, "private fun request(", "private fun signedIn()").contains("reporting(failing, always)"))
+        assertTrue(functionBody(vm, "private fun reporting(", "private fun surface(").contains("catch (e: Exception) { failing(e) }"))
         assertTrue(helper.contains("tvRefusal = HumanError.forThrowable(e)"))
         assertTrue(helper.contains("HumanError.detail(e)"))
     }

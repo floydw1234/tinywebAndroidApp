@@ -5,6 +5,9 @@ import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 
+/** This phone has no signed-in identity to send a request with. */
+class NotConnectedException : Exception(HumanError.NOT_CONNECTED)
+
 /**
  * The one place failures become words for the screen.
  *
@@ -16,6 +19,7 @@ object HumanError {
     const val NO_CONNECTION: String = "Can't reach the family box. Check it's plugged in and you're online."
     const val BOX_NOT_ANSWERING: String = "The family box isn't answering right now. Try again in a moment."
     const val NOT_A_MEMBER: String = "This phone isn't part of the family yet."
+    const val NOT_CONNECTED: String = "Not connected to the family box."
     const val SOMETHING_WRONG: String = "Something went wrong. Try again."
 
     private val httpStatusPattern = Regex("""HTTP\s+(\d{3})""")
@@ -36,6 +40,7 @@ object HumanError {
     /** Plain-words message for any failure. Safe to show as-is. */
     fun forThrowable(error: Throwable?): String {
         if (error == null) return SOMETHING_WRONG
+        if (error is NotConnectedException) return NOT_CONNECTED
         if (error is NodeUrlMissingException) return NodeUrlGate.MISSING_MESSAGE
         if (error is NodeHttpException) return forHttp(error.statusCode, error.responseBody)
         if (error is TlsPinException) {

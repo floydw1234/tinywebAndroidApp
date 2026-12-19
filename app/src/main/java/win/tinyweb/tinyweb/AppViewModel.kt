@@ -76,6 +76,7 @@ import win.tinyweb.wire.PayloadV2
 import win.tinyweb.wire.Records
 import win.tinyweb.wire.SenderSession
 import win.tinyweb.wire.NodeUrlGate
+import win.tinyweb.wire.NotConnectedException
 import win.tinyweb.wire.NodeUrlMissingException
 import win.tinyweb.wire.EntryCode
 import win.tinyweb.wire.EntryCodeException
@@ -503,7 +504,7 @@ fun announcementPostNotice(text: String, isParent: Boolean, hasClient: Boolean, 
         trimmed.isEmpty() -> "Write something to announce."
         trimmed.length > Announcements.MAX_TEXT_LENGTH -> "That announcement is too long."
         !isParent -> if (isClan) "Only a family's founder can post announcements in the neighborhood." else "Only parents can use the intercom."
-        !hasClient -> "Not connected to the family box."
+        !hasClient -> HumanError.NOT_CONNECTED
         else -> null
     }
 }
@@ -610,7 +611,7 @@ fun backupPlainMessage(error: Throwable): String = when (error) {
 /** Create-flow guard, in plain words; null when the create may proceed. */
 fun backupCreateGuardError(passphrase: String, connected: Boolean): String? = when {
     passphrase.isEmpty() -> "Choose a passphrase for your backup file."
-    !connected -> "Not connected to the family box."
+    !connected -> HumanError.NOT_CONNECTED
     else -> null
 }
 
@@ -942,24 +943,51 @@ class AppViewModel(
     }
     fun setNodeUrl(url: String) = _state.update { it.copy(nodeUrl = url.trim()) }
 
-    private fun run(block: suspend () -> Unit) = runWithError(block, null)
+    private fun run(block: suspend () -> Unit) = runWithError(block, ::surface)
 
-    private fun runWithError(block: suspend () -> Unit, onError: ((Exception) -> Unit)?) {
+    private fun runWithError(block: suspend () -> Unit, onError: (Exception) -> Unit) {
         _state.update { it.copy(busy = true, error = null) }
+        reporting(onError, always = { _state.update { it.copy(busy = false) } }) {
+            withContext(Dispatchers.IO) { block() }
+        }
+    }
+
+    /**
+     * The one way this app does something on the box for a person.
+     * [work] gets the signed-in identity; having none is a failure like
+     * any other: returning quietly made a tap do nothing and say nothing. Any failure goes to [failing], the screen's
+     * own error spot. [always] runs last, whatever happened.
+     */
+    private fun request(
+        failing: (Exception) -> Unit = ::surface,
+        always: () -> Unit = {},
+        work: suspend (Identity) -> Unit,
+    ) {
+        val id = identity()
+        reporting(failing, always) { work(id ?: throw NotConnectedException()) }
+    }
+
+    /** This phone's identity inside [run], or the same worded failure. */
+    private fun signedIn(): Identity = identity() ?: throw NotConnectedException()
+
+    /** Where every action's failure is caught. */
+    private fun reporting(failing: (Exception) -> Unit, always: () -> Unit, work: suspend () -> Unit) {
         scope.launch {
-            try { withContext(Dispatchers.IO) { block() } }
+            try { work() }
             catch (e: FamilyStoreOpenException) {
                 // Store-open failures block the app; they are never a
                 // per-action error over an assumed empty store.
                 enterStoreFatal(e)
             }
             catch (e: kotlinx.coroutines.CancellationException) { throw e }
-            catch (e: Exception) {
-                android.util.Log.e("TinyWeb", "action failed: ${HumanError.detail(e)}", e)
-                if (onError != null) onError(e) else _state.update { it.copy(error = HumanError.forThrowable(e)) }
-            }
-            finally { _state.update { it.copy(busy = false) } }
+            catch (e: Exception) { failing(e) }
+            finally { always() }
         }
+    }
+
+    private fun surface(e: Exception) {
+        android.util.Log.e("TinyWeb", "action failed: ${HumanError.detail(e)}", e)
+        _state.update { it.copy(error = HumanError.forThrowable(e)) }
     }
 
     /**
@@ -1608,7 +1636,6 @@ class AppViewModel(
     }
 
     fun knockOnHouse(hostHouseholdFounderHex: String) {
-        val id = identity() ?: return
         // The knock names this family by its founder's key, never this
         // phone's in its place: for a parent or kid that names no family
         // and the box refuses the knock.
@@ -1619,64 +1646,62 @@ class AppViewModel(
         }
         if (hostHouseholdFounderHex.equals(visitorFounder, ignoreCase = true)) return
         _state.update { it.copy(streetVisitBusy = true, streetVisitError = null) }
-        scope.launch {
-            try {
-                val knockedAt = System.currentTimeMillis() / 1000
-                val sig = withContext(Dispatchers.Default) {
-                    Neighborhood.signKnock(id, id.memberHex(), visitorFounder, hostHouseholdFounderHex, knockedAt)
-                }
-                val body = Neighborhood.knockBody(id.memberHex(), visitorFounder, hostHouseholdFounderHex, knockedAt, sig)
-                val visit = withContext(Dispatchers.IO) { client().neighborhoodVisitKnock(id, body) }
-                _state.update { it.copy(streetVisit = visit, streetVisitBusy = false, streetVisitNotice = null) }
-            } catch (e: Exception) {
+        request(
+            failing = { e ->
                 _state.update {
                     it.copy(
                         streetVisitBusy = false,
                         streetVisitError = HumanError.forThrowable(e),
                     )
                 }
+            },
+        ) { id ->
+            val knockedAt = System.currentTimeMillis() / 1000
+            val sig = withContext(Dispatchers.Default) {
+                Neighborhood.signKnock(id, id.memberHex(), visitorFounder, hostHouseholdFounderHex, knockedAt)
             }
+            val body = Neighborhood.knockBody(id.memberHex(), visitorFounder, hostHouseholdFounderHex, knockedAt, sig)
+            val visit = withContext(Dispatchers.IO) { client().neighborhoodVisitKnock(id, body) }
+            _state.update { it.copy(streetVisit = visit, streetVisitBusy = false, streetVisitNotice = null) }
         }
     }
 
     fun admitHostVisit(visit: NeighborhoodGuestVisit) {
-        val id = identity() ?: return
         _state.update { it.copy(streetVisitBusy = true, streetVisitNotice = null) }
-        scope.launch {
-            try {
-                val admittedAt = System.currentTimeMillis() / 1000
-                val sig = withContext(Dispatchers.Default) { Neighborhood.signAdmit(id, visit, admittedAt, null) }
-                val body = Neighborhood.admitBody(visit.visitId, admittedAt, sig, null)
-                withContext(Dispatchers.IO) { client().neighborhoodVisitAdmit(id, body) }
-                _state.update { it.copy(streetVisitBusy = false, streetVisitNotice = "Guest admitted for the day.") }
-                loadNeighborhoodMembers()
-            } catch (e: Exception) {
+        request(
+            failing = { e ->
                 _state.update {
                     it.copy(
                         streetVisitBusy = false,
                         streetVisitNotice = HumanError.forThrowable(e),
                     )
                 }
-            }
+            },
+        ) { id ->
+            val admittedAt = System.currentTimeMillis() / 1000
+            val sig = withContext(Dispatchers.Default) { Neighborhood.signAdmit(id, visit, admittedAt, null) }
+            val body = Neighborhood.admitBody(visit.visitId, admittedAt, sig, null)
+            withContext(Dispatchers.IO) { client().neighborhoodVisitAdmit(id, body) }
+            _state.update { it.copy(streetVisitBusy = false, streetVisitNotice = "Guest admitted for the day.") }
+            loadNeighborhoodMembers()
         }
     }
 
     fun denyHostVisit(visit: NeighborhoodGuestVisit) {
-        val id = identity() ?: return
         _state.update { it.copy(streetVisitBusy = true, streetVisitNotice = null) }
-        scope.launch {
-            try {
-                withContext(Dispatchers.IO) { client().neighborhoodVisitDeny(id, visit.visitId) }
-                _state.update { it.copy(streetVisitBusy = false, streetVisitNotice = "Knock declined.") }
-                loadNeighborhoodMembers()
-            } catch (e: Exception) {
+        request(
+            failing = { e ->
                 _state.update {
                     it.copy(
                         streetVisitBusy = false,
                         streetVisitNotice = HumanError.forThrowable(e),
                     )
                 }
-            }
+            },
+        ) { id ->
+            withContext(Dispatchers.IO) { client().neighborhoodVisitDeny(id, visit.visitId) }
+            _state.update { it.copy(streetVisitBusy = false, streetVisitNotice = "Knock declined.") }
+            loadNeighborhoodMembers()
         }
     }
 
@@ -2020,19 +2045,18 @@ class AppViewModel(
         val trimmed = text.trim()
         val idHex = blobIdHex.trim().lowercase()
         if (trimmed.isEmpty() || idHex.isEmpty()) return
-        val id = identity() ?: return
         _state.update { it.copy(feedCommentErrors = it.feedCommentErrors - idHex) }
-        scope.launch {
-            try {
-                withContext(Dispatchers.IO) {
-                    val env = Photos.buildPhotoCommentEnvelope(id, idHex, trimmed, System.currentTimeMillis() / 1000)
-                    client().submitPhotoComment(id, env)
-                }
-                loadFeedComments(idHex)
-            } catch (e: Exception) {
+        request(
+            failing = { e ->
                 android.util.Log.e("TinyWebPhotos", "photo comment post failed: ${HumanError.detail(e)}", e)
                 _state.update { it.copy(feedCommentErrors = it.feedCommentErrors + (idHex to HumanError.forThrowable(e))) }
+            },
+        ) { id ->
+            withContext(Dispatchers.IO) {
+                val env = Photos.buildPhotoCommentEnvelope(id, idHex, trimmed, System.currentTimeMillis() / 1000)
+                client().submitPhotoComment(id, env)
             }
+            loadFeedComments(idHex)
         }
     }
 
@@ -2164,22 +2188,9 @@ class AppViewModel(
      * is shown on the shelf in plain words, never swallowed.
      */
     fun deleteWatchItem(item: win.tinyweb.wire.WatchItem) {
-        val id = identity() ?: return
         val stamp = maxOf(nextWatchStamp(), item.updatedAt + 1)
-        scope.launch {
-            try {
-                withContext(Dispatchers.IO) {
-                    client().deleteWatchItem(id, item.itemIdHex, win.tinyweb.wire.Watch.buildWatchItemTombstone(id, item, stamp))
-                }
-                _state.update { s ->
-                    s.copy(
-                        watchItems = s.watchItems.filterNot { it.itemIdHex.equals(item.itemIdHex, ignoreCase = true) },
-                        watchProgress = s.watchProgress - item.itemIdHex.lowercase(),
-                        watchWarning = null,
-                    )
-                }
-                loadWatch()
-            } catch (e: Exception) {
+        request(
+            failing = { e ->
                 android.util.Log.e("TinyWebWatch", "watch: item delete failed: ${HumanError.detail(e)}", e)
                 val plain = when {
                     e is NodeHttpException && e.statusCode == 403 && e.responseBody.contains("parent", ignoreCase = true) ->
@@ -2191,7 +2202,19 @@ class AppViewModel(
                     else -> HumanError.forThrowable(e)
                 }
                 _state.update { it.copy(watchWarning = plain) }
+            },
+        ) { id ->
+            withContext(Dispatchers.IO) {
+                client().deleteWatchItem(id, item.itemIdHex, win.tinyweb.wire.Watch.buildWatchItemTombstone(id, item, stamp))
             }
+            _state.update { s ->
+                s.copy(
+                    watchItems = s.watchItems.filterNot { it.itemIdHex.equals(item.itemIdHex, ignoreCase = true) },
+                    watchProgress = s.watchProgress - item.itemIdHex.lowercase(),
+                    watchWarning = null,
+                )
+            }
+            loadWatch()
         }
     }
 
@@ -2207,79 +2230,78 @@ class AppViewModel(
      * last, so the shelf never names bytes the box does not have.
      */
     fun addVideo(uri: android.net.Uri, title: String, kind: String, showTitle: String, season: Int, episode: Int) {
-        val id = identity() ?: return
         val ctx = app
         _state.update { it.copy(watchAdd = WatchAddState(phase = "copying", percent = 0, message = "Looking at the video…")) }
-        scope.launch {
-            try {
-                val picked = withContext(Dispatchers.IO) { WatchAdd.probe(ctx, uri) }
-                val (decision, why) = win.tinyweb.wire.WatchFormats.decide(picked.probe)
-                if (decision == win.tinyweb.wire.FormatDecision.REFUSE) {
-                    _state.update { it.copy(watchAdd = WatchAddState(phase = "failed", message = why)) }
-                    return@launch
-                }
-                if (decision == win.tinyweb.wire.FormatDecision.CONVERT) {
-                    _state.update { it.copy(watchAdd = WatchAddState(phase = "failed", message = "That video is not yet MP4 with H.264 video and AAC sound, so it cannot go on the shelf from this phone. Convert it to MP4 on a computer first, then add it here. Nothing was uploaded.")) }
-                    return@launch
-                }
-                val cleanKind = if (kind == "episode") "episode" else "movie"
-                if (cleanKind == "episode" && showTitle.isBlank()) {
-                    _state.update { it.copy(watchAdd = WatchAddState(phase = "failed", message = "Give the show a name first, so this episode lands on the right shelf.")) }
-                    return@launch
-                }
-                val workDir = java.io.File(ctx.cacheDir, "watch-add").apply { mkdirs() }
-                val mediaFile = java.io.File(workDir, "picked.mp4")
-                WatchAdd.copyToFile(ctx, uri, mediaFile) { sent, total ->
-                    val pct = if (total > 0) (sent * 100 / total).toInt() else 0
-                    _state.update { it.copy(watchAdd = WatchAddState(phase = "copying", percent = pct, message = "Copying the video… $pct%")) }
-                }
-                val posterJpeg = withContext(Dispatchers.IO) { WatchAdd.grabPosterJpeg(ctx, uri) }
-                val c = client()
-                val now = System.currentTimeMillis() / 1000
-                val mediaBytes = withContext(Dispatchers.IO) { mediaFile.readBytes() }
-                val mediaBlobId = win.tinyweb.wire.Crypto.sha256(mediaBytes)
-                val mediaHex = Hex.encode(mediaBlobId)
-                withContext(Dispatchers.IO) {
-                    c.submitContent(id, win.tinyweb.wire.Watch.buildLibraryBlobEnvelope(id, mediaBlobId, mediaBytes.size.toLong(), "video", mediaFile.name, now, now))
-                }
-                _state.update { it.copy(watchAdd = WatchAddState(phase = "uploading", percent = 0, message = "Uploading… 0%")) }
-                withContext(Dispatchers.IO) {
-                    c.putBlob(id, mediaHex, mediaBytes) { sent, total ->
-                        val pct = if (total > 0) (sent * 100 / total).toInt() else 100
-                        _state.update { s -> s.copy(watchAdd = WatchAddState(phase = "uploading", percent = pct, message = "Uploading… $pct%")) }
-                    }
-                }
-                var posterBlobId = ByteArray(0)
-                if (posterJpeg != null) {
-                    posterBlobId = win.tinyweb.wire.Crypto.sha256(posterJpeg)
-                    val posterHex = Hex.encode(posterBlobId)
-                    withContext(Dispatchers.IO) {
-                        c.submitContent(id, win.tinyweb.wire.Watch.buildLibraryBlobEnvelope(id, posterBlobId, posterJpeg.size.toLong(), "photo", "poster.jpg", now, now))
-                        c.putBlob(id, posterHex, posterJpeg)
-                    }
-                }
-                val cleanTitle = title.trim().ifEmpty { picked.displayName.substringBeforeLast('.').ifEmpty { "Untitled video" } }
-                val item = win.tinyweb.wire.WatchLibraryItem(
-                    itemId = win.tinyweb.wire.Crypto.randomBytes(16),
-                    title = cleanTitle,
-                    kind = cleanKind,
-                    showTitle = if (cleanKind == "episode") showTitle.trim() else "",
-                    season = if (cleanKind == "episode") season else 0,
-                    episode = if (cleanKind == "episode") episode else 0,
-                    runtimeSeconds = picked.runtimeSeconds,
-                    mediaBlobId = mediaBlobId,
-                    posterBlobId = posterBlobId,
-                    format = win.tinyweb.wire.WatchFormats.TARGET_FORMAT,
-                    createdAt = now, updatedAt = maxOf(now, nextWatchStamp()),
-                )
-                withContext(Dispatchers.IO) { c.submitWatchItem(id, win.tinyweb.wire.Watch.buildWatchItemEnvelope(id, item)) }
-                try { mediaFile.delete() } catch (e: Exception) { }
-                _state.update { it.copy(watchAdd = WatchAddState(phase = "done", percent = 100, message = "\"$cleanTitle\" is on the shelf.")) }
-                loadWatch()
-            } catch (e: Exception) {
+        request(
+            failing = { e ->
                 android.util.Log.e("TinyWebWatch", "watch: item add failed: ${HumanError.detail(e)}", e)
                 _state.update { it.copy(watchAdd = WatchAddState(phase = "failed", message = "That video could not be added: ${HumanError.forThrowable(e)} Nothing was put on the shelf.")) }
+            },
+        ) { id ->
+            val picked = withContext(Dispatchers.IO) { WatchAdd.probe(ctx, uri) }
+            val (decision, why) = win.tinyweb.wire.WatchFormats.decide(picked.probe)
+            if (decision == win.tinyweb.wire.FormatDecision.REFUSE) {
+                _state.update { it.copy(watchAdd = WatchAddState(phase = "failed", message = why)) }
+                return@request
             }
+            if (decision == win.tinyweb.wire.FormatDecision.CONVERT) {
+                _state.update { it.copy(watchAdd = WatchAddState(phase = "failed", message = "That video is not yet MP4 with H.264 video and AAC sound, so it cannot go on the shelf from this phone. Convert it to MP4 on a computer first, then add it here. Nothing was uploaded.")) }
+                return@request
+            }
+            val cleanKind = if (kind == "episode") "episode" else "movie"
+            if (cleanKind == "episode" && showTitle.isBlank()) {
+                _state.update { it.copy(watchAdd = WatchAddState(phase = "failed", message = "Give the show a name first, so this episode lands on the right shelf.")) }
+                return@request
+            }
+            val workDir = java.io.File(ctx.cacheDir, "watch-add").apply { mkdirs() }
+            val mediaFile = java.io.File(workDir, "picked.mp4")
+            WatchAdd.copyToFile(ctx, uri, mediaFile) { sent, total ->
+                val pct = if (total > 0) (sent * 100 / total).toInt() else 0
+                _state.update { it.copy(watchAdd = WatchAddState(phase = "copying", percent = pct, message = "Copying the video… $pct%")) }
+            }
+            val posterJpeg = withContext(Dispatchers.IO) { WatchAdd.grabPosterJpeg(ctx, uri) }
+            val c = client()
+            val now = System.currentTimeMillis() / 1000
+            val mediaBytes = withContext(Dispatchers.IO) { mediaFile.readBytes() }
+            val mediaBlobId = win.tinyweb.wire.Crypto.sha256(mediaBytes)
+            val mediaHex = Hex.encode(mediaBlobId)
+            withContext(Dispatchers.IO) {
+                c.submitContent(id, win.tinyweb.wire.Watch.buildLibraryBlobEnvelope(id, mediaBlobId, mediaBytes.size.toLong(), "video", mediaFile.name, now, now))
+            }
+            _state.update { it.copy(watchAdd = WatchAddState(phase = "uploading", percent = 0, message = "Uploading… 0%")) }
+            withContext(Dispatchers.IO) {
+                c.putBlob(id, mediaHex, mediaBytes) { sent, total ->
+                    val pct = if (total > 0) (sent * 100 / total).toInt() else 100
+                    _state.update { s -> s.copy(watchAdd = WatchAddState(phase = "uploading", percent = pct, message = "Uploading… $pct%")) }
+                }
+            }
+            var posterBlobId = ByteArray(0)
+            if (posterJpeg != null) {
+                posterBlobId = win.tinyweb.wire.Crypto.sha256(posterJpeg)
+                val posterHex = Hex.encode(posterBlobId)
+                withContext(Dispatchers.IO) {
+                    c.submitContent(id, win.tinyweb.wire.Watch.buildLibraryBlobEnvelope(id, posterBlobId, posterJpeg.size.toLong(), "photo", "poster.jpg", now, now))
+                    c.putBlob(id, posterHex, posterJpeg)
+                }
+            }
+            val cleanTitle = title.trim().ifEmpty { picked.displayName.substringBeforeLast('.').ifEmpty { "Untitled video" } }
+            val item = win.tinyweb.wire.WatchLibraryItem(
+                itemId = win.tinyweb.wire.Crypto.randomBytes(16),
+                title = cleanTitle,
+                kind = cleanKind,
+                showTitle = if (cleanKind == "episode") showTitle.trim() else "",
+                season = if (cleanKind == "episode") season else 0,
+                episode = if (cleanKind == "episode") episode else 0,
+                runtimeSeconds = picked.runtimeSeconds,
+                mediaBlobId = mediaBlobId,
+                posterBlobId = posterBlobId,
+                format = win.tinyweb.wire.WatchFormats.TARGET_FORMAT,
+                createdAt = now, updatedAt = maxOf(now, nextWatchStamp()),
+            )
+            withContext(Dispatchers.IO) { c.submitWatchItem(id, win.tinyweb.wire.Watch.buildWatchItemEnvelope(id, item)) }
+            try { mediaFile.delete() } catch (e: Exception) { }
+            _state.update { it.copy(watchAdd = WatchAddState(phase = "done", percent = 100, message = "\"$cleanTitle\" is on the shelf.")) }
+            loadWatch()
         }
     }
 
@@ -2425,14 +2447,13 @@ class AppViewModel(
      * is logged and shown in plain words on the TV card, never left
      * to escape the coroutine and kill the app, and never swallowed.
      */
-    private fun launchTvAction(block: suspend () -> Unit) {
-        scope.launch {
-            try { block() } catch (e: Exception) {
-                android.util.Log.e("TinyWebTV", "tv: action failed: ${HumanError.detail(e)}", e)
-                _state.update { it.copy(tvRefusal = HumanError.forThrowable(e)) }
-            }
-        }
-    }
+    private fun launchTvAction(block: suspend (Identity) -> Unit) = request(
+        failing = { e ->
+            android.util.Log.e("TinyWebTV", "tv: action failed: ${HumanError.detail(e)}", e)
+            _state.update { it.copy(tvRefusal = HumanError.forThrowable(e)) }
+        },
+        work = block,
+    )
 
     private fun plainTvRefusal(code: Int, body: String): String {
         val reason = HumanError.safeServerReason(body) ?: ""
@@ -2464,8 +2485,7 @@ class AppViewModel(
         )
 
     fun turnOnTv(item: win.tinyweb.wire.WatchItem) {
-        val id = identity() ?: return
-        launchTvAction {
+        launchTvAction { id ->
             val stamp = nextWatchStamp()
             val state = win.tinyweb.wire.TvState(
                 itemId = Hex.decode(item.itemIdHex), status = "playing", positionSeconds = tvStartPositionSeconds(item), stampedAt = stamp,
@@ -2480,9 +2500,9 @@ class AppViewModel(
 
     /** Holder (or parent) play/pause toggle at the player's current position. Pausing also saves progress (167). */
     fun tvPlayPause(currentPositionSeconds: Long) {
-        val id = identity() ?: return; val tv = _state.value.tvState ?: return; if (!tv.isOn) return
+        val tv = _state.value.tvState ?: return; if (!tv.isOn) return
         if (tv.status == "playing") saveCurrentTvProgress(currentPositionSeconds)
-        launchTvAction {
+        launchTvAction { id ->
             val stamp = nextWatchStamp()
             val nowSec = System.currentTimeMillis() / 1000
             val live = win.tinyweb.wire.TvMath.livePositionSeconds(tv, nowSec)
@@ -2501,8 +2521,8 @@ class AppViewModel(
 
     /** Holder (or parent) seek to an absolute live position. */
     fun tvSeekTo(positionSeconds: Long) {
-        val id = identity() ?: return; val tv = _state.value.tvState ?: return; if (!tv.isOn) return
-        launchTvAction {
+        val tv = _state.value.tvState ?: return; if (!tv.isOn) return
+        launchTvAction { id ->
             val stamp = nextWatchStamp()
             val state = win.tinyweb.wire.TvState(
                 itemId = Hex.decode(tv.itemIdHex), status = tv.status,
@@ -2518,13 +2538,12 @@ class AppViewModel(
 
     /** Holder-only: set shared playback speed (TvState field 12). */
     fun tvSetPlaybackRate(rate: Double) {
-        val id = identity() ?: return
         val tv = _state.value.tvState ?: return
         if (!tv.isOn) return
         val effective = win.tinyweb.wire.TvMath.playbackRateEffective(rate)
         if (effective == win.tinyweb.wire.TvMath.playbackRateEffective(tv.playbackRate)) return
         if (!win.tinyweb.wire.TvMath.isValidPlaybackRate(rate)) return
-        launchTvAction {
+        launchTvAction { id ->
             val stamp = nextWatchStamp()
             val nowSec = System.currentTimeMillis() / 1000
             val live = win.tinyweb.wire.TvMath.livePositionSeconds(tv, nowSec)
@@ -2547,7 +2566,7 @@ class AppViewModel(
      * refusal is surfaced in plain words by publishTvEnvelope.
      */
     private suspend fun turnOffTvInternal() {
-        val id = identity() ?: return; val tv = _state.value.tvState ?: return; if (!tv.isOn) return
+        val id = signedIn(); val tv = _state.value.tvState ?: return; if (!tv.isOn) return
         // Stopping saves progress (167) at the live position before the TV goes off.
         saveCurrentTvProgress(win.tinyweb.wire.TvMath.livePositionSeconds(tv, System.currentTimeMillis() / 1000))
         // Leave the couch first so the seat does not linger into the next session.
@@ -2566,8 +2585,8 @@ class AppViewModel(
 
     /** Pass the remote to another member (holder/parent only on the server); their device is resolved via the bulletin group. */
     fun passRemoteTo(member: NodeUser) {
-        val id = identity() ?: return; val tv = _state.value.tvState ?: return; if (!tv.isOn) return
-        launchTvAction {
+        val tv = _state.value.tvState ?: return; if (!tv.isOn) return
+        launchTvAction { id ->
             val stamp = nextWatchStamp()
             val nowSec = System.currentTimeMillis() / 1000
             val live = win.tinyweb.wire.TvMath.livePositionSeconds(tv, nowSec)
@@ -2596,9 +2615,9 @@ class AppViewModel(
     }
 
     fun sitOnCouch() {
-        val id = identity() ?: return; val tv = _state.value.tvState ?: return; if (!tv.isOn) return
+        val tv = _state.value.tvState ?: return; if (!tv.isOn) return
         lastSeatHeartbeatAt = System.currentTimeMillis() / 1000
-        launchTvAction {
+        launchTvAction { id ->
             val ok = withContext(Dispatchers.IO) { publishSeatInternal(id, Hex.decode(tv.sessionIdHex), true) }
             if (ok) _state.update { it.copy(tvSeated = true) }
             try { withContext(Dispatchers.IO) { loadTvInternal() } } catch (e: Exception) { }
@@ -2606,8 +2625,8 @@ class AppViewModel(
     }
 
     fun leaveCouch() {
-        val id = identity() ?: return; val tv = _state.value.tvState ?: return; if (!tv.isOn) return
-        launchTvAction {
+        val tv = _state.value.tvState ?: return; if (!tv.isOn) return
+        launchTvAction { id ->
             val ok = withContext(Dispatchers.IO) { publishSeatInternal(id, Hex.decode(tv.sessionIdHex), false) }
             if (ok) _state.update { it.copy(tvSeated = false) }
             try { withContext(Dispatchers.IO) { loadTvInternal() } } catch (e: Exception) { }
@@ -2620,8 +2639,8 @@ class AppViewModel(
             _state.update { it.copy(tvRefusal = "Couch chat lines are at most ${win.tinyweb.wire.Tv.MAX_CHAT_CHARS} characters — that one is ${trimmed.length}.") }
             return
         }
-        val id = identity() ?: return; val tv = _state.value.tvState ?: return; if (!tv.isOn) return
-        launchTvAction {
+        val tv = _state.value.tvState ?: return; if (!tv.isOn) return
+        launchTvAction { id ->
             val stamp = nextWatchStamp()
             withContext(Dispatchers.IO) {
                 publishTvEnvelope(id, win.tinyweb.wire.Tv.buildCouchChatEnvelope(id, Hex.decode(tv.sessionIdHex), win.tinyweb.wire.Crypto.randomBytes(16), win.tinyweb.wire.Tv.KIND_TEXT, trimmed, stamp))
@@ -2632,8 +2651,8 @@ class AppViewModel(
 
     /** Ask-for-remote is a couch chat line of kind remote_request. */
     fun askForRemote() {
-        val id = identity() ?: return; val tv = _state.value.tvState ?: return; if (!tv.isOn) return
-        launchTvAction {
+        val tv = _state.value.tvState ?: return; if (!tv.isOn) return
+        launchTvAction { id ->
             val stamp = nextWatchStamp()
             withContext(Dispatchers.IO) {
                 publishTvEnvelope(id, win.tinyweb.wire.Tv.buildCouchChatEnvelope(id, Hex.decode(tv.sessionIdHex), win.tinyweb.wire.Crypto.randomBytes(16), win.tinyweb.wire.Tv.KIND_REMOTE_REQUEST, "Can I have the remote?", stamp))
@@ -2643,18 +2662,19 @@ class AppViewModel(
     }
 
     fun openTvPlayer() {
-        val id = identity() ?: return; val tv = _state.value.tvState ?: return; if (!tv.isOn) return
+        val tv = _state.value.tvState ?: return; if (!tv.isOn) return
         val item = _state.value.watchItems.firstOrNull { it.itemIdHex.equals(tv.itemIdHex, ignoreCase = true) }
         if (item == null) { _state.update { it.copy(tvRefusal = "That video is no longer on the shelf, so it cannot be joined here.") }; return }
         _state.update { it.copy(screen = Screen.TV_PLAYER, tvPlayerItem = item, tvPlayerUrl = null) }
         startTvPolling()
-        scope.launch {
-            try {
-                val (token, _) = withContext(Dispatchers.IO) { client().streamToken(id, item.mediaBlobHex) }
-                _state.update { it.copy(tvPlayerUrl = client().blobStreamUrl(item.mediaBlobHex, token)) }
-            } catch (e: Exception) {
-                android.util.Log.e("TinyWebTV", "tv: join failed: ${HumanError.detail(e)}", e); _state.update { it.copy(tvRefusal = HumanError.forThrowable(e), screen = Screen.LIVING_ROOM, tvPlayerItem = null) }
-            }
+        request(
+            failing = { e ->
+                android.util.Log.e("TinyWebTV", "tv: join failed: ${HumanError.detail(e)}", e)
+                _state.update { it.copy(tvRefusal = HumanError.forThrowable(e), screen = Screen.LIVING_ROOM, tvPlayerItem = null) }
+            },
+        ) { id ->
+            val (token, _) = withContext(Dispatchers.IO) { client().streamToken(id, item.mediaBlobHex) }
+            _state.update { it.copy(tvPlayerUrl = client().blobStreamUrl(item.mediaBlobHex, token)) }
         }
     }
 
@@ -2947,7 +2967,8 @@ class AppViewModel(
      */
     fun startCall(member: NodeUser, video: Boolean) {
         if (!canCall) return
-        val id = identity() ?: return
+        val id = identity()
+        if (id == null) { _state.update { it.copy(callError = HumanError.NOT_CONNECTED) }; return }
         val machine = ensureCallMachine() ?: return
         if (machine.snapshot.phase != CallPhase.IDLE) { _state.update { it.copy(callError = "You are already in a call.") }; return }
         _state.update { it.copy(callError = null) }
@@ -3075,20 +3096,21 @@ class AppViewModel(
 
     fun toggleVoiceNotePlayback(note: NodeClient.MissedNoteRow) {
         if (_state.value.playingVoiceNoteCallId == note.callId) { stopVoiceNotePlayback(); return }
-        val id = identity() ?: return
-        scope.launch {
-            try {
-                val bytes = withContext(Dispatchers.IO) { client().getBlob(id, note.voiceBlobId) }
-                val file = java.io.File(app.cacheDir, "voice-note-play.m4a")
-                withContext(Dispatchers.IO) { file.writeBytes(bytes) }
-                stopVoiceNotePlayback()
-                val mp = android.media.MediaPlayer()
-                mp.setDataSource(file.absolutePath)
-                mp.setOnCompletionListener { stopVoiceNotePlayback() }
-                mp.prepare(); mp.start()
-                voiceNotePlayer = mp
-                _state.update { it.copy(playingVoiceNoteCallId = note.callId) }
-            } catch (e: Exception) { _state.update { it.copy(callError = HumanError.forThrowable(e)) } }
+        request(
+            failing = { e ->
+                _state.update { it.copy(callError = HumanError.forThrowable(e)) }
+            },
+        ) { id ->
+            val bytes = withContext(Dispatchers.IO) { client().getBlob(id, note.voiceBlobId) }
+            val file = java.io.File(app.cacheDir, "voice-note-play.m4a")
+            withContext(Dispatchers.IO) { file.writeBytes(bytes) }
+            stopVoiceNotePlayback()
+            val mp = android.media.MediaPlayer()
+            mp.setDataSource(file.absolutePath)
+            mp.setOnCompletionListener { stopVoiceNotePlayback() }
+            mp.prepare(); mp.start()
+            voiceNotePlayer = mp
+            _state.update { it.copy(playingVoiceNoteCallId = note.callId) }
         }
     }
 
@@ -3100,26 +3122,28 @@ class AppViewModel(
 
     /** Uploads the recording as a blob and posts the signed missed-call note that carries it. The offer clears either way. */
     fun sendVoiceNote(offer: VoiceNoteOffer, audio: ByteArray, durationSeconds: Long) {
-        val id = identity()
-        if (id == null) { dismissVoiceNoteOffer(); return }
-        scope.launch {
-            try {
-                withContext(Dispatchers.IO) {
-                    val blobId = win.tinyweb.wire.Hex.encode(win.tinyweb.wire.Crypto.sha256(audio))
-                    client().putBlob(id, blobId, audio)
-                    val env = win.tinyweb.wire.MissedNotes.buildEnvelope(id, win.tinyweb.wire.MissedCallRecord(
-                        callId = win.tinyweb.wire.Hex.decode(offer.callIdHex),
-                        calleeMemberPubkey = win.tinyweb.wire.Hex.decode(offer.partnerHex),
-                        createdAt = System.currentTimeMillis() / 1000,
-                        voiceBlobId = win.tinyweb.wire.Hex.decode(blobId),
-                        voiceDurationSeconds = durationSeconds,
-                        voiceFormat = "m4a",
-                    ))
-                    client().submitContent(id, env)
-                }
-                android.util.Log.i(CALL_LOG_TAG, "voice note left call=${offer.callIdHex.take(8)}")
-            } catch (e: Exception) { _state.update { it.copy(callError = HumanError.forThrowable(e)) } }
-            dismissVoiceNoteOffer()
+        request(
+            failing = { e ->
+                _state.update { it.copy(callError = HumanError.forThrowable(e)) }
+            },
+            always = {
+                dismissVoiceNoteOffer()
+            },
+        ) { id ->
+            withContext(Dispatchers.IO) {
+                val blobId = win.tinyweb.wire.Hex.encode(win.tinyweb.wire.Crypto.sha256(audio))
+                client().putBlob(id, blobId, audio)
+                val env = win.tinyweb.wire.MissedNotes.buildEnvelope(id, win.tinyweb.wire.MissedCallRecord(
+                    callId = win.tinyweb.wire.Hex.decode(offer.callIdHex),
+                    calleeMemberPubkey = win.tinyweb.wire.Hex.decode(offer.partnerHex),
+                    createdAt = System.currentTimeMillis() / 1000,
+                    voiceBlobId = win.tinyweb.wire.Hex.decode(blobId),
+                    voiceDurationSeconds = durationSeconds,
+                    voiceFormat = "m4a",
+                ))
+                client().submitContent(id, env)
+            }
+            android.util.Log.i(CALL_LOG_TAG, "voice note left call=${offer.callIdHex.take(8)}")
         }
     }
 
@@ -3319,7 +3343,7 @@ class AppViewModel(
     }
 
     private suspend fun postGroupCallNote(groupIdHex: String, kind: String, groupCallId: ByteArray, participantCount: Long = 0, durationSeconds: Long = 0, media: String = ""): GroupCallNote? {
-        val id = identity() ?: return null
+        val id = signedIn()
         val now = System.currentTimeMillis() / 1000
         val envelope = GroupCalls.buildNoteEnvelope(
             id,
@@ -3379,7 +3403,6 @@ class AppViewModel(
     /** Start a group call in [group]: posts the started note (the roster anchor), then waits in the grid. */
     fun startGroupCall(group: NodeGroup) {
         if (!canCall) return
-        val id = identity() ?: return
         if (_state.value.inGroupCall) { _state.update { it.copy(groupCallError = "You are already in a group call.") }; return }
         if (callMachine?.snapshot?.phase != null && callMachine?.snapshot?.phase != CallPhase.IDLE) {
             _state.update { it.copy(groupCallError = "Finish your current call before starting a group call.") }; return
@@ -3387,52 +3410,51 @@ class AppViewModel(
         val roster = rosterFor(group.groupIdHex)
         if (roster.isLive) { joinGroupCall(group); return }
         _state.update { it.copy(groupCallError = null) }
-        scope.launch {
-            try {
-                groupCallRelayServers = fetchRelayServers()
-                val callId = GroupCalls.newGroupCallId()
-                postGroupCallNote(group.groupIdHex, GroupCalls.KIND_STARTED, callId, media = GroupCalls.MEDIA_VOICE)
-                myGroupCallGroupHex = group.groupIdHex.lowercase()
-                groupPairEndedPeers.clear()
-                _state.update { it.copy(inGroupCall = true, groupCallGroupIdHex = group.groupIdHex.lowercase(), callSpeakerOn = true, callCameraOn = false, groupCallMinimized = false) }
-                publishGroupCallUi()
-                reconcileGroupMesh()
-            } catch (e: Exception) {
+        request(
+            failing = { e ->
                 android.util.Log.e(CALL_LOG_TAG, "group call start failed: ${HumanError.detail(e)}", e); _state.update { it.copy(groupCallError = HumanError.forThrowable(e)) }
-            }
+            },
+        ) { id ->
+            groupCallRelayServers = fetchRelayServers()
+            val callId = GroupCalls.newGroupCallId()
+            postGroupCallNote(group.groupIdHex, GroupCalls.KIND_STARTED, callId, media = GroupCalls.MEDIA_VOICE)
+            myGroupCallGroupHex = group.groupIdHex.lowercase()
+            groupPairEndedPeers.clear()
+            _state.update { it.copy(inGroupCall = true, groupCallGroupIdHex = group.groupIdHex.lowercase(), callSpeakerOn = true, callCameraOn = false, groupCallMinimized = false) }
+            publishGroupCallUi()
+            reconcileGroupMesh()
         }
     }
 
     /** Join the live group call in [group]; at the 6-person cap this explains plainly instead. */
     fun joinGroupCall(group: NodeGroup) {
-        val id = identity() ?: return
         if (_state.value.inGroupCall) return
         if (callMachine?.snapshot?.phase != null && callMachine?.snapshot?.phase != CallPhase.IDLE) {
             _state.update { it.copy(groupCallError = "Finish your current call before joining a group call.") }; return
         }
         _state.update { it.copy(groupCallError = null) }
-        scope.launch {
-            try {
-                // Non-terminal: notes refresh retries on the call poll; joining proceeds on the roster read below.
-                try { refreshGroupCallNotesSuspending() } catch (e: Exception) { android.util.Log.w(CALL_LOG_TAG, "group call: refreshing call notes on join failed, will retry on poll: ${e.message}") }
-                val roster = rosterFor(group.groupIdHex)
-                when (roster.joinCheck(id.memberHex())) {
-                    GroupCallJoinCheck.FULL -> { _state.update { it.copy(groupCallError = GroupCalls.FULL_MESSAGE) }; return@launch }
-                    GroupCallJoinCheck.ENDED -> { _state.update { it.copy(groupCallError = "That group call has ended.") }; return@launch }
-                    GroupCallJoinCheck.NOT_LIVE -> { _state.update { it.copy(groupCallError = "That group call is no longer going on.") }; return@launch }
-                    GroupCallJoinCheck.JOINABLE ->
-                        postGroupCallNote(group.groupIdHex, GroupCalls.KIND_JOINED, Hex.decode(roster.groupCallIdHex))
-                    GroupCallJoinCheck.ALREADY_IN -> Unit
-                }
-                groupCallRelayServers = fetchRelayServers()
-                myGroupCallGroupHex = group.groupIdHex.lowercase()
-                groupPairEndedPeers.clear()
-                _state.update { it.copy(inGroupCall = true, groupCallGroupIdHex = group.groupIdHex.lowercase(), callSpeakerOn = true, callCameraOn = false, groupCallMinimized = false) }
-                publishGroupCallUi()
-                reconcileGroupMesh()
-            } catch (e: Exception) {
+        request(
+            failing = { e ->
                 android.util.Log.e(CALL_LOG_TAG, "group call join failed: ${HumanError.detail(e)}", e); _state.update { it.copy(groupCallError = HumanError.forThrowable(e)) }
+            },
+        ) { id ->
+            // Non-terminal: notes refresh retries on the call poll; joining proceeds on the roster read below.
+            try { refreshGroupCallNotesSuspending() } catch (e: Exception) { android.util.Log.w(CALL_LOG_TAG, "group call: refreshing call notes on join failed, will retry on poll: ${e.message}") }
+            val roster = rosterFor(group.groupIdHex)
+            when (roster.joinCheck(id.memberHex())) {
+                GroupCallJoinCheck.FULL -> { _state.update { it.copy(groupCallError = GroupCalls.FULL_MESSAGE) }; return@request }
+                GroupCallJoinCheck.ENDED -> { _state.update { it.copy(groupCallError = "That group call has ended.") }; return@request }
+                GroupCallJoinCheck.NOT_LIVE -> { _state.update { it.copy(groupCallError = "That group call is no longer going on.") }; return@request }
+                GroupCallJoinCheck.JOINABLE ->
+                    postGroupCallNote(group.groupIdHex, GroupCalls.KIND_JOINED, Hex.decode(roster.groupCallIdHex))
+                GroupCallJoinCheck.ALREADY_IN -> Unit
             }
+            groupCallRelayServers = fetchRelayServers()
+            myGroupCallGroupHex = group.groupIdHex.lowercase()
+            groupPairEndedPeers.clear()
+            _state.update { it.copy(inGroupCall = true, groupCallGroupIdHex = group.groupIdHex.lowercase(), callSpeakerOn = true, callCameraOn = false, groupCallMinimized = false) }
+            publishGroupCallUi()
+            reconcileGroupMesh()
         }
     }
 
@@ -4025,7 +4047,7 @@ class AppViewModel(
     }
 
     private suspend fun postGameRecord(game: win.tinyweb.wire.FoldedGame, kind: String, payload: ByteArray) {
-        val id = identity() ?: return
+        val id = signedIn()
         val record = GameRecord(
             gameId = Hex.decode(game.gameIdHex),
             seq = game.lastSeq + 1,
@@ -4072,7 +4094,7 @@ class AppViewModel(
     fun setOutTelephone(opponents: List<NodeUser>) = runSetOut("Drawing Telephone") {
         if (opponents.size + 1 < win.tinyweb.wire.Telephone.MIN_PLAYERS) return@runSetOut
         if (opponents.size + 1 > win.tinyweb.wire.Telephone.MAX_PLAYERS) return@runSetOut
-        val id = identity() ?: return@runSetOut
+        val id = signedIn()
         val gameId = win.tinyweb.wire.Crypto.randomBytes(16)
         val record = GameRecord(
             gameId = gameId,
@@ -4093,7 +4115,7 @@ class AppViewModel(
     fun setOutTrivia(opponents: List<NodeUser>) = runSetOut("Trivia night") {
         if (opponents.size + 1 < 2) return@runSetOut
         if (opponents.size + 1 > 6) return@runSetOut
-        val id = identity() ?: return@runSetOut
+        val id = signedIn()
         val gameId = win.tinyweb.wire.Crypto.randomBytes(16)
         val record = GameRecord(
             gameId = gameId,
@@ -4131,7 +4153,7 @@ class AppViewModel(
     fun setOutYahtzee(opponents: List<NodeUser>) = runSetOut("Yahtzee") {
         if (opponents.size + 1 < 2) return@runSetOut
         if (opponents.size + 1 > 6) return@runSetOut
-        val id = identity() ?: return@runSetOut
+        val id = signedIn()
         val gameId = win.tinyweb.wire.Crypto.randomBytes(16)
         val record = GameRecord(
             gameId = gameId,
@@ -4168,7 +4190,7 @@ class AppViewModel(
     fun setOutPromptGame(kind: String, opponents: List<NodeUser>) = runSetOut(gameKindTitle(kind)) {
         if (opponents.size + 1 < win.tinyweb.wire.PromptGame.MIN_PLAYERS) return@runSetOut
         if (opponents.size + 1 > win.tinyweb.wire.PromptGame.MAX_PLAYERS) return@runSetOut
-        val id = identity() ?: return@runSetOut
+        val id = signedIn()
         val gameId = win.tinyweb.wire.Crypto.randomBytes(16)
         val record = GameRecord(
             gameId = gameId,
@@ -4189,7 +4211,7 @@ class AppViewModel(
     fun postPromptDrawing(game: win.tinyweb.wire.FoldedGame, png: ByteArray) = run {
         val pg = game.promptGame ?: return@run
         if (pg.isOver) return@run
-        val id = identity() ?: return@run
+        val id = signedIn()
         val blobId = Hex.encode(win.tinyweb.wire.Crypto.sha256(png))
         client().putBlob(id, blobId, png)
         postGameRecord(game, "move", win.tinyweb.wire.PromptGame.encodeDrawing(pg.turn, Hex.decode(blobId)))
@@ -4216,7 +4238,7 @@ class AppViewModel(
     fun setOutTournament(bracketKind: String, opponents: List<NodeUser>) = runSetOut("Tournament") {
         if (opponents.size + 1 < 2) return@runSetOut
         if (opponents.size + 1 > 6) return@runSetOut
-        val id = identity() ?: return@runSetOut
+        val id = signedIn()
         val gameId = win.tinyweb.wire.Crypto.randomBytes(16)
         val record = GameRecord(
             gameId = gameId,
@@ -4241,7 +4263,7 @@ class AppViewModel(
     /** Upload the drawing to the blob store, then post the
      *  entry naming it — pages are PNGs on the box. */
     fun postTelephoneDrawing(game: win.tinyweb.wire.FoldedGame, png: ByteArray) = run {
-        val id = identity() ?: return@run
+        val id = signedIn()
         val blobId = Hex.encode(win.tinyweb.wire.Crypto.sha256(png))
         client().putBlob(id, blobId, png)
         postGameRecord(game, "move", win.tinyweb.wire.Telephone.encodeDrawing(Hex.decode(blobId)))
@@ -4291,7 +4313,7 @@ class AppViewModel(
      *  its commitment hash. The salt itself stays secret
      *  until both sides are locked in. */
     fun commitCrazyEights(game: win.tinyweb.wire.FoldedGame) = run {
-        val id = identity() ?: return@run
+        val id = signedIn()
         val salt = ByteArray(32) { kotlin.random.Random.nextInt(0, 256).toByte() }
         eightsPrefs().edit().putString(FamilyStateManifest.crazySaltKey(id.memberHex(), game.gameIdHex), Hex.encode(salt)).apply()
         val hash = win.tinyweb.wire.CrazyEights.saltCommitment(
@@ -4337,7 +4359,7 @@ class AppViewModel(
 
 
     private fun setOut(gameKind: String, opponent: NodeUser) = runSetOut(gameKindTitle(gameKind)) {
-        val id = identity() ?: return@runSetOut
+        val id = signedIn()
         // One live match per kind against the same player:
         // if one is already on the table, go back to it
         // instead of setting out a second one.
@@ -4447,7 +4469,7 @@ class AppViewModel(
         salt: ByteArray,
         fleet: List<win.tinyweb.wire.Battleship.Ship>,
     ) = run {
-        val id = identity() ?: return@run
+        val id = signedIn()
         saveBattleshipLocal(game.gameIdHex, salt, fleet)
         val hash = win.tinyweb.wire.Battleship.commitment(
             Hex.decode(game.gameIdHex), id.memberPubkey, salt, fleet,
@@ -4508,7 +4530,7 @@ class AppViewModel(
     }
 
     fun sendGameChat(gameIdHex: String, text: String) = run {
-        val id = identity() ?: return@run
+        val id = signedIn()
         val trimmed = text.trim()
         if (trimmed.isEmpty()) return@run
         val chat = GameChat(
@@ -4618,7 +4640,7 @@ class AppViewModel(
      * group creation in loadHouse does; failures land in plain words.
      */
     fun addGroupMember(group: NodeGroup, memberHex: String) = run {
-        val id = identity() ?: return@run
+        val id = signedIn()
         val updated = client().addGroupMember(id, group.groupIdHex, memberHex)
         refreshGroupsAfterMembership(id, updated)
         _state.update { it.copy(notice = "Added to ${updated.name}.") }
@@ -4629,7 +4651,7 @@ class AppViewModel(
      * conversation closes and the chat list (Living Room) comes back.
      */
     fun removeGroupMember(group: NodeGroup, memberHex: String) = run {
-        val id = identity() ?: return@run
+        val id = signedIn()
         val leaving = memberHex.equals(id.memberHex(), ignoreCase = true)
         val updated = client().removeGroupMember(id, group.groupIdHex, memberHex)
         if (leaving) {
@@ -4764,9 +4786,10 @@ class AppViewModel(
     }
 
     fun sendMessage(text: String) {
-        val id = identity() ?: return; val trimmed = text.trim(); if (trimmed.isEmpty()) return
+        val trimmed = text.trim(); if (trimmed.isEmpty()) return
         val s = _state.value; val replyId = s.replyTo?.id; val payload = PayloadV2.encode(trimmed, replyId)
         run {
+            val id = signedIn()
             val c = client(); val now = System.currentTimeMillis() / 1000
             val group = s.chatGroup
             if (group != null) {
@@ -4827,62 +4850,59 @@ class AppViewModel(
         caption: String, videoDurationSeconds: Double? = null,
         onSent: () -> Unit = {},
     ) {
-        val id = identity() ?: return
         val partner = _state.value.chatPartner ?: return
         if (_state.value.isSendingChatMedia) return
         _state.update { it.copy(isSendingChatMedia = true, error = null) }
-        scope.launch {
-            try {
-                withContext(Dispatchers.IO) {
-                    val kind = ChatMedia.validate(mimeType, mediaData.size)
-                    val prepared: ByteArray = if (kind == "photo") {
-                        try {
-                            PhotoWallImagePrep.prepareJPEG(mediaData)
-                        } catch (e: PhotoWallImagePrep.PrepException) {
-                            throw ChatMediaError.UndecodablePhoto()
-                        }
-                    } else {
-                        if (videoDurationSeconds != null && videoDurationSeconds.isFinite() &&
-                            videoDurationSeconds > ChatMedia.MAX_VIDEO_SECONDS.toDouble()
-                        ) {
-                            throw ChatMediaError.VideoTooLong(
-                                kotlin.math.round(videoDurationSeconds).toInt(), ChatMedia.MAX_VIDEO_SECONDS,
-                            )
-                        }
-                        mediaData
-                    }
-                    ChatMedia.assertCiphertextWithinCap(
-                        kind, prepared.size + ChatMedia.BLOB_NONCE_BYTES + ChatMedia.SECRETBOX_MAC_BYTES,
-                    )
-                    val encrypted = ChatMedia.encryptBlob(prepared)
-                    ChatMedia.assertCiphertextWithinCap(kind, encrypted.blobBytes.size)
-                    val partnerPubkey = Hex.decode(partner.pubkeyHex)
-                    val wrapRecipients = mutableListOf(partnerPubkey)
-                    if (!partnerPubkey.contentEquals(id.memberPubkey)) wrapRecipients.add(id.memberPubkey)
-                    val wraps = ChatMedia.wrapBlobKey(encrypted.blobKey, wrapRecipients)
-                    val now = System.currentTimeMillis() / 1000
-                    val envelope = ChatMedia.buildAnnouncementEnvelope(
-                        encrypted.blobId, encrypted.blobBytes.size, kind, filename, wraps, id, now,
-                    )
-                    val c = client()
-                    c.submitContent(id, envelope)
-                    c.putBlob(id, Hex.encode(encrypted.blobId), encrypted.blobBytes)
-                    val message = Chat.buildDirectMessageWithMedia(
-                        id, partnerPubkey, caption.trim(), encrypted.blobId, System.currentTimeMillis() / 1000,
-                    )
-                    c.submitMessage(id, message)
-                }
-                loadChatInternal()
-                onSent()
-            } catch (e: ChatMediaError) {
-                android.util.Log.e("TinyWebChatMedia", "chat media send refused: ${e.plainMessage}", e)
-                _state.update { it.copy(error = e.plainMessage) }
-            } catch (e: Exception) {
+        request(
+            failing = { e ->
                 android.util.Log.e("TinyWebChatMedia", "chat media send failed: ${HumanError.detail(e)}", e)
-                _state.update { it.copy(error = HumanError.forThrowable(e)) }
-            } finally {
+                _state.update { it.copy(error = if (e is ChatMediaError) e.plainMessage else HumanError.forThrowable(e)) }
+            },
+            always = {
                 _state.update { it.copy(isSendingChatMedia = false) }
+            },
+        ) { id ->
+            withContext(Dispatchers.IO) {
+                val kind = ChatMedia.validate(mimeType, mediaData.size)
+                val prepared: ByteArray = if (kind == "photo") {
+                    try {
+                        PhotoWallImagePrep.prepareJPEG(mediaData)
+                    } catch (e: PhotoWallImagePrep.PrepException) {
+                        throw ChatMediaError.UndecodablePhoto()
+                    }
+                } else {
+                    if (videoDurationSeconds != null && videoDurationSeconds.isFinite() &&
+                        videoDurationSeconds > ChatMedia.MAX_VIDEO_SECONDS.toDouble()
+                    ) {
+                        throw ChatMediaError.VideoTooLong(
+                            kotlin.math.round(videoDurationSeconds).toInt(), ChatMedia.MAX_VIDEO_SECONDS,
+                        )
+                    }
+                    mediaData
+                }
+                ChatMedia.assertCiphertextWithinCap(
+                    kind, prepared.size + ChatMedia.BLOB_NONCE_BYTES + ChatMedia.SECRETBOX_MAC_BYTES,
+                )
+                val encrypted = ChatMedia.encryptBlob(prepared)
+                ChatMedia.assertCiphertextWithinCap(kind, encrypted.blobBytes.size)
+                val partnerPubkey = Hex.decode(partner.pubkeyHex)
+                val wrapRecipients = mutableListOf(partnerPubkey)
+                if (!partnerPubkey.contentEquals(id.memberPubkey)) wrapRecipients.add(id.memberPubkey)
+                val wraps = ChatMedia.wrapBlobKey(encrypted.blobKey, wrapRecipients)
+                val now = System.currentTimeMillis() / 1000
+                val envelope = ChatMedia.buildAnnouncementEnvelope(
+                    encrypted.blobId, encrypted.blobBytes.size, kind, filename, wraps, id, now,
+                )
+                val c = client()
+                c.submitContent(id, envelope)
+                c.putBlob(id, Hex.encode(encrypted.blobId), encrypted.blobBytes)
+                val message = Chat.buildDirectMessageWithMedia(
+                    id, partnerPubkey, caption.trim(), encrypted.blobId, System.currentTimeMillis() / 1000,
+                )
+                c.submitMessage(id, message)
             }
+            loadChatInternal()
+            onSent()
         }
     }
 
@@ -4892,72 +4912,69 @@ class AppViewModel(
         caption: String, videoDurationSeconds: Double? = null,
         onSent: () -> Unit = {},
     ) {
-        val id = identity() ?: return
         val group = _state.value.chatGroup ?: return
         if (_state.value.isSendingChatMedia) return
         _state.update { it.copy(isSendingChatMedia = true, error = null) }
-        scope.launch {
-            try {
-                withContext(Dispatchers.IO) {
-                    val kind = ChatMedia.validate(mimeType, mediaData.size)
-                    val prepared: ByteArray = if (kind == "photo") {
-                        try {
-                            PhotoWallImagePrep.prepareJPEG(mediaData)
-                        } catch (e: PhotoWallImagePrep.PrepException) {
-                            throw ChatMediaError.UndecodablePhoto()
-                        }
-                    } else {
-                        if (videoDurationSeconds != null && videoDurationSeconds.isFinite() &&
-                            videoDurationSeconds > ChatMedia.MAX_VIDEO_SECONDS.toDouble()
-                        ) {
-                            throw ChatMediaError.VideoTooLong(
-                                kotlin.math.round(videoDurationSeconds).toInt(), ChatMedia.MAX_VIDEO_SECONDS,
-                            )
-                        }
-                        mediaData
-                    }
-                    ChatMedia.assertCiphertextWithinCap(
-                        kind, prepared.size + ChatMedia.BLOB_NONCE_BYTES + ChatMedia.SECRETBOX_MAC_BYTES,
-                    )
-                    val encrypted = ChatMedia.encryptBlob(prepared)
-                    ChatMedia.assertCiphertextWithinCap(kind, encrypted.blobBytes.size)
-                    val wrapRecipients = group.membersHex.map { Hex.decode(it) }
-                    val wraps = ChatMedia.wrapBlobKey(encrypted.blobKey, wrapRecipients)
-                    val now = System.currentTimeMillis() / 1000
-                    val envelope = ChatMedia.buildAnnouncementEnvelope(
-                        encrypted.blobId, encrypted.blobBytes.size, kind, filename, wraps, id, now,
-                    )
-                    val c = client()
-                    c.submitContent(id, envelope)
-                    c.putBlob(id, Hex.encode(encrypted.blobId), encrypted.blobBytes)
-                    val gs = groupSessions
-                    val session = ensureOwnGroupSessionForSend(gs, c, id, group.groupIdHex)
-                    val replyTs = _state.value.replyTo?.timestamp ?: 0L
-                    val groupIdBytes = Hex.decode(group.groupIdHex)
-                    val trimmed = caption.trim()
-                    val msg = Chat.buildSessionMessage(
-                        id, session, wrapRecipients, trimmed, now,
-                        mediaRef = encrypted.blobId, replyToTimestamp = replyTs,
-                    )
-                    gs.rememberPayload(
-                        msg, GroupMessagePayload(trimmed, groupIdBytes, encrypted.blobId, replyTs),
-                    )
-                    family()?.ownTexts?.put(ThreadIds.itemId(msg), trimmed)
-                    c.submitMessage(id, msg)
-                    persist()
-                }
-                _state.update { it.copy(replyTo = null) }
-                loadChatInternal()
-                onSent()
-            } catch (e: ChatMediaError) {
-                android.util.Log.e("TinyWebChatMedia", "group chat media send refused: ${e.plainMessage}", e)
-                _state.update { it.copy(error = e.plainMessage) }
-            } catch (e: Exception) {
+        request(
+            failing = { e ->
                 android.util.Log.e("TinyWebChatMedia", "group chat media send failed: ${HumanError.detail(e)}", e)
-                _state.update { it.copy(error = HumanError.forThrowable(e)) }
-            } finally {
+                _state.update { it.copy(error = if (e is ChatMediaError) e.plainMessage else HumanError.forThrowable(e)) }
+            },
+            always = {
                 _state.update { it.copy(isSendingChatMedia = false) }
+            },
+        ) { id ->
+            withContext(Dispatchers.IO) {
+                val kind = ChatMedia.validate(mimeType, mediaData.size)
+                val prepared: ByteArray = if (kind == "photo") {
+                    try {
+                        PhotoWallImagePrep.prepareJPEG(mediaData)
+                    } catch (e: PhotoWallImagePrep.PrepException) {
+                        throw ChatMediaError.UndecodablePhoto()
+                    }
+                } else {
+                    if (videoDurationSeconds != null && videoDurationSeconds.isFinite() &&
+                        videoDurationSeconds > ChatMedia.MAX_VIDEO_SECONDS.toDouble()
+                    ) {
+                        throw ChatMediaError.VideoTooLong(
+                            kotlin.math.round(videoDurationSeconds).toInt(), ChatMedia.MAX_VIDEO_SECONDS,
+                        )
+                    }
+                    mediaData
+                }
+                ChatMedia.assertCiphertextWithinCap(
+                    kind, prepared.size + ChatMedia.BLOB_NONCE_BYTES + ChatMedia.SECRETBOX_MAC_BYTES,
+                )
+                val encrypted = ChatMedia.encryptBlob(prepared)
+                ChatMedia.assertCiphertextWithinCap(kind, encrypted.blobBytes.size)
+                val wrapRecipients = group.membersHex.map { Hex.decode(it) }
+                val wraps = ChatMedia.wrapBlobKey(encrypted.blobKey, wrapRecipients)
+                val now = System.currentTimeMillis() / 1000
+                val envelope = ChatMedia.buildAnnouncementEnvelope(
+                    encrypted.blobId, encrypted.blobBytes.size, kind, filename, wraps, id, now,
+                )
+                val c = client()
+                c.submitContent(id, envelope)
+                c.putBlob(id, Hex.encode(encrypted.blobId), encrypted.blobBytes)
+                val gs = groupSessions
+                val session = ensureOwnGroupSessionForSend(gs, c, id, group.groupIdHex)
+                val replyTs = _state.value.replyTo?.timestamp ?: 0L
+                val groupIdBytes = Hex.decode(group.groupIdHex)
+                val trimmed = caption.trim()
+                val msg = Chat.buildSessionMessage(
+                    id, session, wrapRecipients, trimmed, now,
+                    mediaRef = encrypted.blobId, replyToTimestamp = replyTs,
+                )
+                gs.rememberPayload(
+                    msg, GroupMessagePayload(trimmed, groupIdBytes, encrypted.blobId, replyTs),
+                )
+                family()?.ownTexts?.put(ThreadIds.itemId(msg), trimmed)
+                c.submitMessage(id, msg)
+                persist()
             }
+            _state.update { it.copy(replyTo = null) }
+            loadChatInternal()
+            onSent()
         }
     }
 
@@ -5056,8 +5073,9 @@ class AppViewModel(
     }
 
     fun toggleReaction(line: ChatLine, emoji: String) {
-        val id = identity() ?: return; val s = _state.value
+        val s = _state.value
         run {
+            val id = signedIn()
             val existing = try { client().reactions(id, s.chatContext, line.id) } catch (e: Exception) { emptyList() }
             val mine = existing.firstOrNull { it.actorHex.equals(id.memberHex(), true) && !it.removed }
             val now = maxOf(System.currentTimeMillis() / 1000, (mine?.updatedAt ?: 0L) + 1)
@@ -5124,25 +5142,25 @@ class AppViewModel(
             _state.update { it.copy(rsvpErrorsByEvent = it.rsvpErrorsByEvent + (key to "That answer could not be sent. Please try again.")) }
             return
         }
-        val id = identity() ?: return
         if (_state.value.rsvpPostingEventIds.contains(key)) return
         // Tapping your current answer again posts nothing new.
         if (myRsvpStatus(key) == status) return
         _state.update { it.copy(rsvpPostingEventIds = it.rsvpPostingEventIds + key) }
-        scope.launch {
-            try {
-                val now = System.currentTimeMillis() / 1000
-                val envelope = withContext(Dispatchers.IO) {
-                    EventRsvps.buildEnvelope(id, key, status, now)
-                }
-                withContext(Dispatchers.IO) { client().submitEventRsvp(id, envelope) }
-                loadRsvpsForEvent(id, key)
-            } catch (e: Exception) {
+        request(
+            failing = { e ->
                 android.util.Log.w("TinyWeb", "event answer post failed event=${key.take(8)}: ${HumanError.detail(e)}")
                 _state.update { it.copy(rsvpErrorsByEvent = it.rsvpErrorsByEvent + (key to HumanError.forThrowable(e))) }
-            } finally {
+            },
+            always = {
                 _state.update { it.copy(rsvpPostingEventIds = it.rsvpPostingEventIds - key) }
+            },
+        ) { id ->
+            val now = System.currentTimeMillis() / 1000
+            val envelope = withContext(Dispatchers.IO) {
+                EventRsvps.buildEnvelope(id, key, status, now)
             }
+            withContext(Dispatchers.IO) { client().submitEventRsvp(id, envelope) }
+            loadRsvpsForEvent(id, key)
         }
     }
 
@@ -5314,7 +5332,7 @@ class AppViewModel(
         if (kidPubkeyHex.isBlank()) { _state.update { it.copy(choreNotice = "Choose who the chore is for.") }; return }
         if (!iAmHouseholdParent()) { _state.update { it.copy(choreNotice = "Only parents can add chores.") }; return }
         val id = identity()
-        if (id == null) { _state.update { it.copy(choreNotice = "Not connected to the family box.") }; return }
+        if (id == null) { _state.update { it.copy(choreNotice = HumanError.NOT_CONNECTED) }; return }
         if (_state.value.chorePostingIds.contains("new")) return
         _state.update { it.copy(choreNotice = null, chorePostingIds = it.chorePostingIds + "new") }
         scope.launch {
@@ -5364,7 +5382,7 @@ class AppViewModel(
                 }
         }
         val id = identity()
-        if (id == null) { _state.update { it.copy(choreNotice = "Not connected to the family box.") }; return }
+        if (id == null) { _state.update { it.copy(choreNotice = HumanError.NOT_CONNECTED) }; return }
         if (_state.value.chorePostingIds.contains(chore.choreId)) return
         _state.update { it.copy(choreNotice = null, chorePostingIds = it.chorePostingIds + chore.choreId) }
         scope.launch {
@@ -5385,8 +5403,8 @@ class AppViewModel(
     }
 
     fun createEvent(title: String, startUnix: Long, endUnix: Long) {
-        val id = identity() ?: return
         run {
+            val id = signedIn()
             require(title.trim().isNotEmpty()) { "Event needs a title." }
             require(endUnix >= startUnix) { "Event end is before its start." }
             val now = System.currentTimeMillis() / 1000
@@ -5407,8 +5425,8 @@ class AppViewModel(
      * all_day/rrule carried unchanged. A box refusal surfaces in plain words.
      */
     fun updateEvent(event: NodeClient.EventRow, title: String, startUnix: Long, endUnix: Long) {
-        val id = identity() ?: return
         run {
+            val id = signedIn()
             require(title.trim().isNotEmpty()) { "Event needs a title." }
             require(endUnix >= startUnix) { "Event end is before its start." }
             val now = System.currentTimeMillis() / 1000
@@ -5425,8 +5443,8 @@ class AppViewModel(
      * separate records keyed by event id, so there is no RSVP cleanup.
      */
     fun deleteEvent(event: NodeClient.EventRow) {
-        val id = identity() ?: return
         run {
+            val id = signedIn()
             val now = System.currentTimeMillis() / 1000
             val env = Records.buildEventTombstoneEnvelope(id, Records.existingRecord(event), now)
             client().deleteEvent(id, event.eventIdHex, env)
@@ -5562,27 +5580,22 @@ class AppViewModel(
 
     /** Runs one neighborhood action; [onError] puts a refusal where that action's card shows it. */
     private fun neighborhoodAction(onError: UiState.(String) -> UiState, work: suspend (Identity) -> Unit) {
-        val id = identity() ?: return
         if (_state.value.isFoundingBusy) return
         _state.update {
             it.copy(isFoundingBusy = true, foundingError = null, foundingNotice = null, neighborhoodMembersError = null, neighborhoodMembersNotice = null)
         }
-        scope.launch {
-            try {
-                work(id)
-            } catch (e: FamilyStoreOpenException) {
-                enterStoreFatal(e)
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (e: NeighborhoodRefusal) {
-                _state.update { it.onError(e.message) }
-            } catch (e: Exception) {
-                android.util.Log.w("TinyWeb", "neighborhood action failed: ${HumanError.detail(e)}")
-                _state.update { it.onError(remoteBoxMessage(e)) }
-            } finally {
-                _state.update { it.copy(isFoundingBusy = false) }
-            }
-        }
+        request(
+            failing = { e ->
+                if (e is NeighborhoodRefusal) {
+                    _state.update { it.onError(e.message) }
+                } else {
+                    android.util.Log.w("TinyWeb", "neighborhood action failed: ${HumanError.detail(e)}")
+                    _state.update { it.onError(remoteBoxMessage(e)) }
+                }
+            },
+            always = { _state.update { it.copy(isFoundingBusy = false) } },
+            work = work,
+        )
     }
 
     /** Plain words for this screen, from this phone's own checks or the box's answer. */
@@ -5894,17 +5907,17 @@ class AppViewModel(
             _state.update { it.copy(remoteInviteError = "Only the founder can change this.") }
             return
         }
-        val id = identity() ?: return
-        scope.launch {
-            _state.update { it.copy(isRemoteInviteBusy = true, remoteInviteError = null) }
-            try {
-                val stored = withContext(Dispatchers.IO) { client().setRemoteAdd(id, enabled) }
-                _state.update { it.copy(remoteAddEnabled = stored.enabled) }
-            } catch (e: Exception) {
+        _state.update { it.copy(isRemoteInviteBusy = true, remoteInviteError = null) }
+        request(
+            failing = { e ->
                 _state.update { it.copy(remoteInviteError = remoteBoxMessage(e)) }
-            } finally {
+            },
+            always = {
                 _state.update { it.copy(isRemoteInviteBusy = false) }
-            }
+            },
+        ) { id ->
+            val stored = withContext(Dispatchers.IO) { client().setRemoteAdd(id, enabled) }
+            _state.update { it.copy(remoteAddEnabled = stored.enabled) }
         }
     }
 
@@ -5918,33 +5931,33 @@ class AppViewModel(
             _state.update { it.copy(remoteInviteError = pickError) }
             return
         }
-        val id = identity() ?: return
-        scope.launch {
-            _state.update { it.copy(isRemoteInviteBusy = true, remoteInviteError = null) }
-            try {
-                val prepared = withContext(Dispatchers.IO) {
-                    val c = client()
-                    val householdId = try { c.remoteInviteStatus(id).householdId } catch (e: Exception) { null }
-                        ?.takeIf { it.isNotBlank() } ?: id.memberHex()
-                    val boxUrl = nodeUrlFor() ?: throw NodeUrlMissingException()
-                    val p = RemoteInvite.prepareInvite(
-                        id, role, kind, sponsorHex, householdId, boxUrl,
-                        System.currentTimeMillis() / 1000,
-                    )
-                    c.issueRemoteInvite(id, p.body)
-                    p
-                }
-                _state.update {
-                    it.copy(
-                        remoteInviteWords = prepared.words, remoteInviteLink = prepared.link,
-                        remoteInviteStatus = prepared.record,
-                    )
-                }
-            } catch (e: Exception) {
+        _state.update { it.copy(isRemoteInviteBusy = true, remoteInviteError = null) }
+        request(
+            failing = { e ->
                 _state.update { it.copy(remoteInviteError = remoteBoxMessage(e)) }
                 if (e is NodeHttpException && e.statusCode == 409) refreshRemoteInviteStatus()
-            } finally {
+            },
+            always = {
                 _state.update { it.copy(isRemoteInviteBusy = false) }
+            },
+        ) { id ->
+            val prepared = withContext(Dispatchers.IO) {
+                val c = client()
+                val householdId = try { c.remoteInviteStatus(id).householdId } catch (e: Exception) { null }
+                    ?.takeIf { it.isNotBlank() } ?: id.memberHex()
+                val boxUrl = nodeUrlFor() ?: throw NodeUrlMissingException()
+                val p = RemoteInvite.prepareInvite(
+                    id, role, kind, sponsorHex, householdId, boxUrl,
+                    System.currentTimeMillis() / 1000,
+                )
+                c.issueRemoteInvite(id, p.body)
+                p
+            }
+            _state.update {
+                it.copy(
+                    remoteInviteWords = prepared.words, remoteInviteLink = prepared.link,
+                    remoteInviteStatus = prepared.record,
+                )
             }
         }
     }
@@ -5955,17 +5968,17 @@ class AppViewModel(
             _state.update { it.copy(remoteInviteError = "Only the founder may cancel a remote invite") }
             return
         }
-        val id = identity() ?: return
-        scope.launch {
-            _state.update { it.copy(isRemoteInviteBusy = true, remoteInviteError = null) }
-            try {
-                withContext(Dispatchers.IO) { client().cancelRemoteInvite(id, inviteId) }
-                _state.update { it.copy(remoteInviteStatus = null, remoteInviteLink = null, remoteInviteWords = null) }
-            } catch (e: Exception) {
+        _state.update { it.copy(isRemoteInviteBusy = true, remoteInviteError = null) }
+        request(
+            failing = { e ->
                 _state.update { it.copy(remoteInviteError = remoteBoxMessage(e)) }
-            } finally {
+            },
+            always = {
                 _state.update { it.copy(isRemoteInviteBusy = false) }
-            }
+            },
+        ) { id ->
+            withContext(Dispatchers.IO) { client().cancelRemoteInvite(id, inviteId) }
+            _state.update { it.copy(remoteInviteStatus = null, remoteInviteLink = null, remoteInviteWords = null) }
         }
     }
 
@@ -6334,15 +6347,14 @@ class AppViewModel(
 
     /** Level change: PUT carries the level only (monitored omitted, box keeps the switch). Renders stored values. */
     fun setFamilyVisibilityLevel(memberHex: String, level: VisibilityLevel) {
-        val id = identity() ?: return
         _state.update { it.copy(familyVisibilityError = null, familyVisibilityNotice = null) }
-        scope.launch {
-            try {
-                val written = withContext(Dispatchers.IO) { client().setFamilyVisibility(id, memberHex, level, null) }
-                applyVisibilityWrite(written)
-            } catch (e: Exception) {
-                surfaceVisibilityRefusal(e); return@launch
-            }
+        request(
+            failing = { e ->
+                surfaceVisibilityRefusal(e)
+            },
+        ) { id ->
+            val written = withContext(Dispatchers.IO) { client().setFamilyVisibility(id, memberHex, level, null) }
+            applyVisibilityWrite(written)
             loadPeoplePermissions()
         }
     }
@@ -6359,17 +6371,16 @@ class AppViewModel(
             _state.update { it.copy(familyPermissionsError = pickError) }
             return
         }
-        val id = identity() ?: return
         _state.update { it.copy(familyPermissionsError = null, isFamilyAdminBusy = true) }
-        scope.launch {
-            try {
-                withContext(Dispatchers.IO) { client().setFamilyRole(id, memberHex, role, sponsorHex) }
-            } catch (e: Exception) {
+        request(
+            failing = { e ->
                 _state.update { it.copy(familyPermissionsError = HumanError.forThrowable(e), isFamilyAdminBusy = false) }
-                return@launch
-            } finally {
+            },
+            always = {
                 _state.update { it.copy(isFamilyAdminBusy = false) }
-            }
+            },
+        ) { id ->
+            withContext(Dispatchers.IO) { client().setFamilyRole(id, memberHex, role, sponsorHex) }
             loadPeoplePermissions()
             pushFamilyRosterInternal()
         }
@@ -6382,17 +6393,16 @@ class AppViewModel(
             _state.update { it.copy(familyPermissionsError = "You cannot remove this person.") }
             return
         }
-        val id = identity() ?: return
         _state.update { it.copy(familyPermissionsError = null, isFamilyAdminBusy = true) }
-        scope.launch {
-            try {
-                withContext(Dispatchers.IO) { client().removeFamilyMember(id, memberHex) }
-            } catch (e: Exception) {
+        request(
+            failing = { e ->
                 _state.update { it.copy(familyPermissionsError = HumanError.forThrowable(e), isFamilyAdminBusy = false) }
-                return@launch
-            } finally {
+            },
+            always = {
                 _state.update { it.copy(isFamilyAdminBusy = false) }
-            }
+            },
+        ) { id ->
+            withContext(Dispatchers.IO) { client().removeFamilyMember(id, memberHex) }
             _state.update { it.copy(screen = Screen.SETTINGS) }
             loadPeoplePermissions()
             pushFamilyRosterInternal()
@@ -6424,17 +6434,16 @@ class AppViewModel(
             _state.update { it.copy(familyPermissionsError = "That device cannot be revoked.") }
             return
         }
-        val id = identity() ?: return
         _state.update { it.copy(familyPermissionsError = null, isFamilyAdminBusy = true) }
-        scope.launch {
-            try {
-                withContext(Dispatchers.IO) { client().revokeDevice(id, memberHex, device.devicePubkey) }
-            } catch (e: Exception) {
+        request(
+            failing = { e ->
                 _state.update { it.copy(familyPermissionsError = revokeRefusalMessage(e), isFamilyAdminBusy = false) }
-                return@launch
-            } finally {
+            },
+            always = {
                 _state.update { it.copy(isFamilyAdminBusy = false) }
-            }
+            },
+        ) { id ->
+            withContext(Dispatchers.IO) { client().revokeDevice(id, memberHex, device.devicePubkey) }
             loadPeoplePermissions()
         }
     }
@@ -6458,18 +6467,18 @@ class AppViewModel(
             _state.update { it.copy(familyPermissionsError = "Only the founder can change this.") }
             return
         }
-        val id = identity() ?: return
         _state.update { it.copy(familyPermissionsError = null, isChangingFamilyMonitoring = true) }
-        scope.launch {
-            try {
-                val stored = withContext(Dispatchers.IO) { client().setFamilyMonitoring(id, enabled) }
-                _state.update { it.copy(familyMonitoring = stored) }
-            } catch (e: Exception) {
+        request(
+            failing = { e ->
                 _state.update { it.copy(familyPermissionsError = HumanError.forThrowable(e)) }
-            } finally {
+            },
+            always = {
                 _state.update { it.copy(isChangingFamilyMonitoring = false) }
-            }
-            loadPeoplePermissions()
+                loadPeoplePermissions()
+            },
+        ) { id ->
+            val stored = withContext(Dispatchers.IO) { client().setFamilyMonitoring(id, enabled) }
+            _state.update { it.copy(familyMonitoring = stored) }
         }
     }
 
@@ -6488,27 +6497,27 @@ class AppViewModel(
             _state.update { it.copy(familyPermissionsError = ENTERED_HOUSEHOLD_NAME_SEPARATOR_MESSAGE) }
             return
         }
-        val id = identity() ?: return
         _state.update { it.copy(familyPermissionsError = null, isFamilyAdminBusy = true) }
-        scope.launch {
-            try {
-                val stored = withContext(Dispatchers.IO) { client().setHouseholdConfigFull(id, null, trimmed) }
-                when (val admission = householdNameAdmission(stored.householdName)) {
-                    is HouseholdNameAdmission.Accepted -> {
-                        updateFamily { it.copy(householdName = admission.name) }
-                        _state.update { it.copy(householdName = admission.name, enabledApps = stored.enabledApps, datasetKind = stored.datasetKind) }
-                    }
-                    is HouseholdNameAdmission.Absent ->
-                        _state.update { it.copy(householdName = null, enabledApps = stored.enabledApps, datasetKind = stored.datasetKind) }
-                    is HouseholdNameAdmission.Refused -> {
-                        android.util.Log.w("TinyWeb", "household name from the family box cannot be saved on this phone; keeping the last saved name")
-                        _state.update { it.copy(familyPermissionsError = BOX_HOUSEHOLD_NAME_SEPARATOR_MESSAGE, enabledApps = stored.enabledApps, datasetKind = stored.datasetKind) }
-                    }
-                }
-            } catch (e: Exception) {
+        request(
+            failing = { e ->
                 _state.update { it.copy(familyPermissionsError = HumanError.forThrowable(e)) }
-            } finally {
+            },
+            always = {
                 _state.update { it.copy(isFamilyAdminBusy = false) }
+            },
+        ) { id ->
+            val stored = withContext(Dispatchers.IO) { client().setHouseholdConfigFull(id, null, trimmed) }
+            when (val admission = householdNameAdmission(stored.householdName)) {
+                is HouseholdNameAdmission.Accepted -> {
+                    updateFamily { it.copy(householdName = admission.name) }
+                    _state.update { it.copy(householdName = admission.name, enabledApps = stored.enabledApps, datasetKind = stored.datasetKind) }
+                }
+                is HouseholdNameAdmission.Absent ->
+                    _state.update { it.copy(householdName = null, enabledApps = stored.enabledApps, datasetKind = stored.datasetKind) }
+                is HouseholdNameAdmission.Refused -> {
+                    android.util.Log.w("TinyWeb", "household name from the family box cannot be saved on this phone; keeping the last saved name")
+                    _state.update { it.copy(familyPermissionsError = BOX_HOUSEHOLD_NAME_SEPARATOR_MESSAGE, enabledApps = stored.enabledApps, datasetKind = stored.datasetKind) }
+                }
             }
         }
     }
@@ -6520,15 +6529,14 @@ class AppViewModel(
             _state.update { it.copy(familyVisibilityError = "That person's settings have not loaded yet.") }
             return
         }
-        val id = identity() ?: return
         _state.update { it.copy(familyVisibilityError = null, familyVisibilityNotice = null) }
-        scope.launch {
-            try {
-                val written = withContext(Dispatchers.IO) { client().setFamilyVisibility(id, memberHex, current.level, monitored) }
-                applyVisibilityWrite(written)
-            } catch (e: Exception) {
-                surfaceVisibilityRefusal(e); return@launch
-            }
+        request(
+            failing = { e ->
+                surfaceVisibilityRefusal(e)
+            },
+        ) { id ->
+            val written = withContext(Dispatchers.IO) { client().setFamilyVisibility(id, memberHex, current.level, monitored) }
+            applyVisibilityWrite(written)
             loadPeoplePermissions()
         }
     }
@@ -6608,7 +6616,7 @@ class AppViewModel(
     fun removeBackupKey() {
         val id = identity()
         if (id == null || !id.enrolled) {
-            _state.update { it.copy(backupKeyError = "Not connected to the family box.") }
+            _state.update { it.copy(backupKeyError = HumanError.NOT_CONNECTED) }
             return
         }
         if (_state.value.isBackupKeyBusy) return
@@ -6676,8 +6684,8 @@ class AppViewModel(
     fun addFamily() = _state.update { it.copy(screen = Screen.ADD_FAMILY, pairingCode = null) }
 
     fun setEnabledApps(apps: List<String>) {
-        val id = identity() ?: return
         run {
+            val id = signedIn()
             val (code, body) = client().setHouseholdConfig(id, apps)
             if (code in 200..299) {
                 val stored = try { win.tinyweb.wire.FamilyAdmin.parseHouseholdConfig(body) } catch (e: Exception) { null }
