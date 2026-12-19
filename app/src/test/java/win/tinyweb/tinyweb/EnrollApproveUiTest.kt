@@ -58,8 +58,7 @@ class EnrollApproveUiTest {
 
     @Test
     fun inviteScreenOffersRoleKindAndSponsorPickersPerRow() {
-        val main = source("MainActivity.kt")
-        val invite = main.substring(main.indexOf("private fun InviteSomeoneSection"))
+        val invite = screenSection("InviteSomeoneSection")
         // Only the roles the box says this person may give.
         assertTrue(invite.contains("EnrollApproval.offeredRoles.filter { it in s.approvalsCan.assignableRoles }"))
         assertTrue(invite.contains("Capability.APPROVE in s.approvalsCan && win.tinyweb.wire.EnrollApproval.pickError("))

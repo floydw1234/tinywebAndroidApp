@@ -27,14 +27,6 @@ class ChoresUiTest {
     return file.readText()
   }
 
-  private fun section(source: String, name: String): String {
-    val start = source.indexOf("private fun $name")
-    assertTrue("missing composable $name", start >= 0)
-    val rest = source.substring(start)
-    val next = Regex("\n(private fun |@Composable\nprivate fun )").find(rest, 1)
-    return if (next == null) rest else rest.substring(0, next.range.first)
-  }
-
   private fun vmFunction(source: String, name: String): String {
     val start = source.indexOf("fun $name")
     assertTrue("missing function $name", start >= 0)
@@ -45,13 +37,12 @@ class ChoresUiTest {
 
   @Test
   fun kitchenShowsChoreChartNextToCalendarWithoutMovingIt() {
-    val main = source("MainActivity.kt")
-    val kitchen = section(main, "KitchenScreen")
+    val kitchen = screenSection("KitchenScreen")
     assertTrue(kitchen.contains("ChoreChartSection"))
     // The chart sits on the fridge before the calendar events list; the calendar itself stays put.
     assertTrue(kitchen.indexOf("ChoreChartSection") < kitchen.indexOf("items(s.events"))
     assertTrue(kitchen.contains("EventRsvpSection"))
-    val chart = section(main, "ChoreChartSection")
+    val chart = screenSection("ChoreChartSection")
     assertTrue(chart.contains("\"Chore chart\""))
     assertTrue(chart.contains("No chores yet — the chart is clear."))
     assertTrue(chart.contains("Chores couldn't load:"))
@@ -60,7 +51,7 @@ class ChoresUiTest {
 
   @Test
   fun choreRowShowsPlainWordsAndViewerCorrectActions() {
-    val row = section(source("MainActivity.kt"), "ChoreRow")
+    val row = screenSection("ChoreRow")
     assertTrue(row.contains("vm.choreKidName"))
     assertTrue(row.contains("chore.stateLabel"))
     assertTrue(row.contains("repeatKind.chartLabel"))
@@ -75,11 +66,11 @@ class ChoresUiTest {
 
   @Test
   fun parentsGetAddAChoreFlow() {
-    val chart = section(source("MainActivity.kt"), "ChoreChartSection")
+    val chart = screenSection("ChoreChartSection")
     assertTrue(chart.contains("Capability.MANAGE in s.choresCan"))
     assertTrue(chart.contains("\"Add a chore\""))
     assertTrue(chart.contains("AddChoreDialog"))
-    val dialog = section(source("MainActivity.kt"), "AddChoreDialog")
+    val dialog = screenSection("AddChoreDialog")
     assertTrue(dialog.contains("\"Title\""))
     assertTrue(dialog.contains("\"Who is it for?\""))
     assertTrue(dialog.contains("\"How often?\""))

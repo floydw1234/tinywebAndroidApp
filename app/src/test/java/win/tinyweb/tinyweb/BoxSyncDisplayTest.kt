@@ -16,19 +16,11 @@ class BoxSyncDisplayTest {
     return file.readText()
   }
 
-  private fun section(source: String, name: String): String {
-    val start = source.indexOf("private fun $name")
-    assertTrue("missing composable $name", start >= 0)
-    val rest = source.substring(start)
-    val next = Regex("\n(private fun |@Composable\nprivate fun )").find(rest, 1)
-    return if (next == null) rest else rest.substring(0, next.range.first)
-  }
-
   @Test
   fun utilityRoomShowsBoxSyncSection() {
-    val settings = section(source("MainActivity.kt"), "SettingsScreen")
+    val settings = screenSection("SettingsScreen")
     assertTrue(settings.contains("BoxSyncSection"))
-    val boxSync = section(source("MainActivity.kt"), "BoxSyncSection")
+    val boxSync = screenSection("BoxSyncSection")
     assertTrue(boxSync.contains("Box sync"))
     assertTrue(boxSync.contains("No other boxes yet."))
     assertTrue(boxSync.contains("This box holds"))

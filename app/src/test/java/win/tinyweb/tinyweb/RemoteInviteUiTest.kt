@@ -73,7 +73,7 @@ class RemoteInviteUiTest {
 
     @Test
     fun frontDoorShowsTheInviteCardWhenTheBoxAllowsIt() {
-        val main = source("MainActivity.kt")
+        val main = screenSources()
         assertTrue(main.contains("if (Capability.INVITE in s.remoteAddCan) RemoteInviteFounderCard(vm, s)"))
         assertTrue(main.contains("Invite someone remotely"))
         assertTrue(main.contains("Allow remote invites"))
@@ -95,7 +95,7 @@ class RemoteInviteUiTest {
 
     @Test
     fun firstRunShowsJoinerCard() {
-        val main = source("MainActivity.kt")
+        val main = screenSources()
         assertTrue(main.contains("RemoteJoinCard(vm, s)"))
         assertTrue(main.contains("Join with a link"))
         assertTrue(main.contains("Paste the invite link you were sent, then type the 3 words you were told by voice."))

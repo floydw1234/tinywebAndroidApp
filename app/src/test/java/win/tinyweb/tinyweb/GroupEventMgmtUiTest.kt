@@ -75,7 +75,7 @@ class GroupEventMgmtUiTest {
 
   @Test
   fun groupMembersUiIsWired() {
-    val main = source("MainActivity.kt")
+    val main = screenSources()
     assertTrue(main.contains("GroupMembersDialog"))
     assertTrue(main.contains("Add people"))
     assertTrue(main.contains("Leave group"))
@@ -91,7 +91,7 @@ class GroupEventMgmtUiTest {
 
   @Test
   fun eventDetailEditDeleteUiIsWired() {
-    val main = source("MainActivity.kt")
+    val main = screenSources()
     assertTrue(main.contains("EventDetailDialog"))
     assertTrue(main.contains("EditEventDialog"))
     assertTrue(main.contains("EventFormFields"))

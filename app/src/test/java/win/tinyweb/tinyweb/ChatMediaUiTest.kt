@@ -21,14 +21,6 @@ class ChatMediaUiTest {
         return file.readText()
     }
 
-    private fun section(source: String, name: String): String {
-        val start = source.indexOf("private fun $name")
-        assertTrue("missing function $name", start >= 0)
-        val rest = source.substring(start)
-        val next = Regex("\n(private fun |@Composable\nprivate fun |fun )").find(rest, 1)
-        return if (next == null) rest else rest.substring(0, next.range.first)
-    }
-
     @Test
     fun chatLineCarriesMediaRefAndDefaultsToNone() {
         val plain = ChatLine(id = "d:1", text = "hi", mine = false, senderName = "Bob", timestamp = 1L)
@@ -52,8 +44,7 @@ class ChatMediaUiTest {
 
     @Test
     fun chatScreenRendersInlineMediaWithRetryOnlyInDirectThreads() {
-        val main = source("MainActivity.kt")
-        val bubble = section(main, "ChatMediaBubble")
+        val bubble = screenSection("ChatMediaBubble")
         assertTrue(bubble.contains("ChatMediaState.READY"))
         assertTrue(bubble.contains("ChatMediaState.REMOVED"))
         assertTrue(bubble.contains("ChatMediaState.DECRYPT_FAILED"))
@@ -61,7 +52,7 @@ class ChatMediaUiTest {
         assertTrue(bubble.contains("Retry"))
         assertTrue(bubble.contains("vm.resolveChatMedia"))
 
-        val chat = section(main, "ChatScreen")
+        val chat = screenSection("ChatScreen")
         assertTrue(chat.contains("sendGroupMedia"))
         assertTrue(chat.contains("sendDirectMedia"))
         assertTrue(chat.contains("chatMediaPicker.launch"))

@@ -60,7 +60,7 @@ class WatchUiParityTest {
 
     @Test
     fun tvCardMirrorsIosCard() {
-        val card = section(source("MainActivity.kt"), "private fun TvCard", "private fun LivingRoomScreen")
+        val card = screenSection("TvCard")
         assertTrue(card.contains("\"Living Room TV\""))
         assertTrue(card.contains("\"TV is off\""))
         assertTrue(card.contains("\"Put something on\""))
@@ -79,7 +79,7 @@ class WatchUiParityTest {
 
     @Test
     fun tvCardOffStateOpensPutOnTheTvPicker() {
-        val card = section(source("MainActivity.kt"), "private fun TvCard", "private fun LivingRoomScreen")
+        val card = screenSection("TvCard")
         assertTrue(card.contains("\"Put on the TV\""))
         assertTrue(card.contains("\"Cancel\""))
         assertTrue(card.contains("vm.turnOnTv(pickerItem)"))
@@ -88,7 +88,7 @@ class WatchUiParityTest {
 
     @Test
     fun livingRoomPutsTvFirst() {
-        val room = section(source("MainActivity.kt"), "private fun LivingRoomScreen", "private fun PhotoImageView")
+        val room = screenSection("LivingRoomScreen")
         val tv = room.indexOf("TvCard(vm, s)")
         val photo = room.indexOf("Photo Wall")
         val groups = room.indexOf("\"Other groups\"")

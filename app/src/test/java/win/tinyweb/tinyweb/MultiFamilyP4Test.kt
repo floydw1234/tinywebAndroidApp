@@ -121,7 +121,7 @@ class MultiFamilyP4Test {
             listOf("bb".repeat(32)),
             bedroomsForViewer(members, me, isHelper = false).map { it.pubkeyHex },
         )
-        val main = source("MainActivity.kt")
+        val main = screenSources()
         assertTrue(main.contains("HELPER_HOUSE_CAPTION"))
         assertTrue(main.contains("if (!vm.iAmHelper())"))
         val vm = source("AppViewModel.kt")
@@ -146,7 +146,7 @@ class MultiFamilyP4Test {
         assertEquals("The Smiths", fields[27])
         val legacy = FamilyLineCodec.decode(fields.dropLast(1).joinToString("|"))!!
         assertNull(legacy.householdName)
-        val main = source("MainActivity.kt")
+        val main = screenSources()
         assertTrue(main.contains("f.switcherTitle"))
     }
 
@@ -164,7 +164,7 @@ class MultiFamilyP4Test {
         )
         val plain = NodeFamilyRole("aa".repeat(32), "user")
         assertEquals(listOf("Kind: Resident"), familyRoleDetailLines(plain) { it })
-        val main = source("MainActivity.kt")
+        val main = screenSources()
         assertTrue(main.contains("familyRoleDetailLines(entry)"))
         assertTrue(main.contains("familyRoleDetailLines(target)"))
     }

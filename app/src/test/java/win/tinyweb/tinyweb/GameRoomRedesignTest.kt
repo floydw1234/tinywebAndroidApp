@@ -21,14 +21,6 @@ class GameRoomRedesignTest {
     return file.readText()
   }
 
-  private fun section(source: String, name: String): String {
-    val start = source.indexOf("private fun $name")
-    assertTrue("missing composable $name", start >= 0)
-    val rest = source.substring(start)
-    val next = Regex("\n(private fun |@Composable\nprivate fun |private data class |private val )").find(rest, 1)
-    return if (next == null) rest else rest.substring(0, next.range.first)
-  }
-
   private fun vmFunction(source: String, name: String): String {
     val start = source.indexOf("fun $name")
     assertTrue("missing function $name", start >= 0)
@@ -39,7 +31,7 @@ class GameRoomRedesignTest {
 
   @Test
   fun gameRoomOrdersSectionsMostAliveFirst() {
-    val room = section(source("MainActivity.kt"), "GameRoomScreen")
+    val room = screenSection("GameRoomScreen")
     val table = room.indexOf("\"On the table\"")
     val shelf = room.indexOf("\"Game shelf\"")
     val group = room.indexOf("\"Group events\"")
@@ -51,10 +43,7 @@ class GameRoomRedesignTest {
 
   @Test
   fun shelfHasExactlyTenTilesAndNoSetOutTextInGameRoom() {
-    val main = source("MainActivity.kt")
-    val tilesStart = main.indexOf("private val gameShelfTiles")
-    assertTrue(tilesStart >= 0)
-    val tiles = main.substring(tilesStart, main.indexOf("private fun GameRoomLobbyBar", tilesStart))
+    val tiles = screenSection("gameShelfTiles")
     assertEquals(10, Regex("GameShelfTile\\(").findAll(tiles).count())
     listOf(
       "checkers" to "Checkers", "chess" to "Chess", "connectfour" to "Connect Four",
@@ -69,7 +58,7 @@ class GameRoomRedesignTest {
       "2 players · 15 min", "2–5 players · 10 min", "4+ players · 15 min", "2–6 players · 20 min",
     ).forEach { assertTrue(tiles.contains(it)) }
     assertFalse(tiles.contains("charades"))
-    val room = section(main, "GameRoomScreen")
+    val room = screenSection("GameRoomScreen")
     assertTrue(room.contains("\"Tap one to set it out\""))
     assertFalse(room.contains("\"Set out"))
     assertFalse(room.contains("Set out "))
@@ -77,7 +66,7 @@ class GameRoomRedesignTest {
 
   @Test
   fun tableCardsShowPlayOrWatchOnOpenMatchAction() {
-    val row = section(source("MainActivity.kt"), "GameTableRow")
+    val row = screenSection("GameTableRow")
     assertTrue(row.contains("vm.games.openGame(g.gameIdHex)"))
     assertTrue(row.contains("if (iPlay) \"Play\" else \"Watch\""))
     assertTrue(row.contains("gameStatusText(s, g)"))
@@ -85,7 +74,7 @@ class GameRoomRedesignTest {
 
   @Test
   fun groupEventsAreSlimTilesSeparateFromShelf() {
-    val room = section(source("MainActivity.kt"), "GameRoomScreen")
+    val room = screenSection("GameRoomScreen")
     assertTrue(room.contains("\"Tournament\""))
     assertTrue(room.contains("\"Family cup\""))
     assertTrue(room.contains("\"Trivia night\""))
@@ -97,14 +86,13 @@ class GameRoomRedesignTest {
 
   @Test
   fun trophyShelfIsCompactWithDetailScreen() {
-    val main = source("MainActivity.kt")
-    val compact = section(main, "TrophyShelf")
+    val compact = screenSection("TrophyShelf")
     assertTrue(compact.contains("\"See all\""))
     assertTrue(compact.contains("vm.games.openTrophyShelf()"))
     assertFalse(compact.contains("recentResults"))
-    val data = section(main, "trophyShelfData")
+    val data = screenSection("trophyShelfData")
     assertTrue(data.contains("leads the family cup"))
-    val detail = section(main, "TrophyShelfDetailScreen")
+    val detail = screenSection("TrophyShelfDetailScreen")
     assertTrue(detail.contains("data.lines"))
     assertTrue(detail.contains("data.recentResults"))
     assertTrue(detail.contains("vm.games.backToRoom()"))
@@ -116,13 +104,12 @@ class GameRoomRedesignTest {
 
   @Test
   fun lobbyBarIsSlimAndExplanationShowsOnlyUntilFirstJoin() {
-    val main = source("MainActivity.kt")
-    val room = section(main, "GameRoomScreen")
+    val room = screenSection("GameRoomScreen")
     assertTrue(room.contains("hasJoinedLobbyOnce"))
     assertTrue(room.contains("if (!hasJoinedLobbyOnce)"))
     assertTrue(room.contains("Step in and talk while you play — a standing room, not a call. It never rings anyone."))
     assertTrue(room.contains("GameRoomLobbyBar(vm, s)"))
-    val bar = section(main, "GameRoomLobbyBar")
+    val bar = screenSection("GameRoomLobbyBar")
     assertTrue(bar.contains("\"Quiet right now\""))
     assertTrue(bar.contains("\"In the lobby:"))
     assertTrue(bar.contains("Text(\"Join\")"))
@@ -156,15 +143,15 @@ class GameRoomRedesignTest {
     assertFalse(vmSrc.contains("isLobbyGroupId"))
     assertFalse(vmSrc.contains("lobbyRouteForGroup"))
     assertFalse(vmSrc.contains("fun isLobbyCall"))
-    val main = source("MainActivity.kt")
+    val main = screenSources()
     assertTrue(main.contains("if (showsGroupCallOverlay(s)) GroupCallOverlay(vm, s)"))
-    val bar = section(main, "LobbyBar")
+    val bar = screenSection("LobbyBar")
     assertTrue(bar.contains("\"In the voice lobby\""))
     assertTrue(bar.contains("\"Unmute\" else \"Mute\""))
     assertTrue(bar.contains("\"Leave\""))
     assertFalse(bar.contains("Show call"))
     assertFalse(bar.contains("setGroupCallMinimized(false)"))
-    val roomBar = section(main, "GameRoomLobbyBar")
+    val roomBar = screenSection("GameRoomLobbyBar")
     assertTrue(roomBar.contains("\"Someone is in the lobby\""))
     assertTrue(roomBar.contains("\"In the lobby:"))
     // The in-lobby bar carries the audio-route selector and the

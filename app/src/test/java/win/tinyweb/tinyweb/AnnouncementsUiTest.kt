@@ -31,14 +31,6 @@ class AnnouncementsUiTest {
     return file.readText()
   }
 
-  private fun section(source: String, name: String): String {
-    val start = source.indexOf("private fun $name")
-    assertTrue("missing composable $name", start >= 0)
-    val rest = source.substring(start)
-    val next = Regex("\n(private fun |@Composable\nprivate fun )").find(rest, 1)
-    return if (next == null) rest else rest.substring(0, next.range.first)
-  }
-
   private fun vmFunction(source: String, name: String): String {
     val start = source.indexOf("fun $name")
     assertTrue("missing function $name", start >= 0)
@@ -84,8 +76,7 @@ class AnnouncementsUiTest {
 
   @Test
   fun houseShowsBannerAtTopAndParentsOnlyIntercom() {
-    val main = source("MainActivity.kt")
-    val house = section(main, "HouseScreen")
+    val house = screenSection("HouseScreen")
     // Banner sits at the top of the House, above Bedrooms.
     assertTrue(house.contains("AnnouncementBanner"))
     assertTrue(house.indexOf("AnnouncementBanner") < house.indexOf("\"Bedrooms\""))
@@ -94,7 +85,7 @@ class AnnouncementsUiTest {
     assertTrue(house.contains("Capability.POST in s.announcementsCan"))
     assertTrue(house.contains("\"Intercom\""))
     assertTrue(house.contains("IntercomDialog"))
-    val banner = section(main, "AnnouncementBanner")
+    val banner = screenSection("AnnouncementBanner")
     assertTrue(banner.contains("Icons.Filled.Campaign"))
     assertTrue(banner.contains("vm.announcementAuthorName"))
     assertTrue(banner.contains("announcement.text"))
@@ -104,7 +95,7 @@ class AnnouncementsUiTest {
 
   @Test
   fun intercomDialogMirrorsIosWording() {
-    val dialog = section(source("MainActivity.kt"), "IntercomDialog")
+    val dialog = screenSection("IntercomDialog")
     assertTrue(dialog.contains("\"Intercom\""))
     assertTrue(dialog.contains("Everyone in the house will see this at the top of Home."))
     assertTrue(dialog.contains("\"Announcement\""))

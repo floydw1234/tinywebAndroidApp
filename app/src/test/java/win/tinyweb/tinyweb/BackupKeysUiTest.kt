@@ -33,14 +33,6 @@ class BackupKeysUiTest {
     return file.readText()
   }
 
-  private fun section(source: String, name: String): String {
-    val start = source.indexOf("private fun $name")
-    assertTrue("missing composable $name", start >= 0)
-    val rest = source.substring(start)
-    val next = Regex("\n(private fun |@Composable\nprivate fun )").find(rest, 1)
-    return if (next == null) rest else rest.substring(0, next.range.first)
-  }
-
   private fun vmFunction(source: String, name: String): String {
     val start = source.indexOf("fun $name")
     assertTrue("missing function $name", start >= 0)
@@ -120,10 +112,9 @@ class BackupKeysUiTest {
 
   @Test
   fun settingsHostsBackupKeyCardWithExactCopyAndStates() {
-    val main = source("MainActivity.kt")
-    val settings = section(main, "SettingsScreen")
+    val settings = screenSection("SettingsScreen")
     assertTrue(settings.contains("BackupKeyCard"))
-    val card = section(main, "BackupKeyCard")
+    val card = screenSection("BackupKeyCard")
     assertTrue(card.contains("\"Backup key\""))
     assertTrue(card.contains("A backup key lets you come back as yourself on a new phone. It is saved as one backup file, locked with a passphrase you choose."))
     assertTrue(card.contains("Anyone with this file and its passphrase can become you — keep it somewhere safe and offline."))
@@ -151,7 +142,7 @@ class BackupKeysUiTest {
 
   @Test
   fun createSheetHasPassphraseFieldsMismatchAndPendingSaveStep() {
-    val sheet = section(source("MainActivity.kt"), "CreateBackupSheet")
+    val sheet = screenSection("CreateBackupSheet")
     assertTrue(sheet.contains("\"Backup key\""))
     assertTrue(sheet.contains("Lock your backup file"))
     assertTrue(sheet.contains("\"Passphrase\""))
@@ -167,16 +158,15 @@ class BackupKeysUiTest {
 
   @Test
   fun firstRunHostsRecoveryOnlyNoCreation() {
-    val main = source("MainActivity.kt")
-    val firstRun = section(main, "FirstRunScreen")
+    val firstRun = screenSection("FirstRunScreen") + screenSection("ScannedNameStepContent")
     assertTrue(firstRun.contains("BackupRecoveryCard"))
     assertFalse(firstRun.contains("Create a backup key"))
     assertFalse(firstRun.contains("BackupKeyCard"))
-    val card = section(main, "BackupRecoveryCard")
+    val card = screenSection("BackupRecoveryCard")
     assertTrue(card.contains("Coming back?"))
     assertTrue(card.contains("If you saved a backup file on your old phone, you can use it here to come back as yourself on this phone."))
     assertTrue(card.contains("Recover with a backup"))
-    val sheet = section(main, "BackupRecoverySheet")
+    val sheet = screenSection("BackupRecoverySheet")
     assertTrue(sheet.contains("Recover with a backup"))
     assertTrue(sheet.contains("Pick your backup file"))
     assertTrue(sheet.contains("OpenDocument"))
