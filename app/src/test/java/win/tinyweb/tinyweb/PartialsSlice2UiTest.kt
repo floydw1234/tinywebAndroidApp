@@ -52,7 +52,7 @@ class PartialsSlice2UiTest {
 
   @Test
   fun appWiringUsesFixedRoutesAndMerges() {
-    val vm = source("AppViewModel.kt")
+    val vm = modelSources()
     assertTrue(vm.contains("client().submitEvent(id, env)"))
     assertFalse(vm.contains("createGroup(id, \"Living Room\""))
     assertTrue(vm.contains("Photos.mergeCommentsFromRecent"))

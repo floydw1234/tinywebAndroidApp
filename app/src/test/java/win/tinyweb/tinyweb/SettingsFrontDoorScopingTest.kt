@@ -79,7 +79,7 @@ class SettingsFrontDoorScopingTest {
 
     @Test
     fun viewModelExposesActiveFamilyNeighborhoodFacts() {
-        val vm = source("AppViewModel.kt")
+        val vm = modelSources()
         assertTrue(vm.contains("fun activeFamilyHasNeighborhood()"))
         assertTrue(vm.contains("FamilyBoxScope.activeFamilyHasOwnNeighborhood"))
     }

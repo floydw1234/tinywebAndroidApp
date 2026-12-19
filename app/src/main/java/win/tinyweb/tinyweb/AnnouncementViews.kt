@@ -38,10 +38,10 @@ internal fun AnnouncementBanner(vm: AppViewModel, announcement: win.tinyweb.wire
         ) {
             Icon(Icons.Filled.Campaign, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(vm.announcementAuthorName(announcement), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                Text(vm.intercom.announcementAuthorName(announcement), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
                 Text(announcement.text, style = MaterialTheme.typography.bodyMedium)
             }
-            IconButton(onClick = { vm.dismissHouseAnnouncement(announcement) }) {
+            IconButton(onClick = { vm.intercom.dismissHouseAnnouncement(announcement) }) {
                 Icon(Icons.Filled.Close, contentDescription = "Dismiss announcement")
             }
         }
@@ -70,7 +70,7 @@ internal fun IntercomDialog(vm: AppViewModel, s: UiState, onDismiss: () -> Unit)
         },
         confirmButton = {
             Button(
-                onClick = { vm.postAnnouncement(draft) { onDismiss() } },
+                onClick = { vm.intercom.postAnnouncement(draft) { onDismiss() } },
                 enabled = draft.trim().isNotEmpty(),
             ) { Text("Announce") }
         },

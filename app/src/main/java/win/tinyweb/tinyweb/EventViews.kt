@@ -46,7 +46,7 @@ internal fun EventFormFields(
 @Composable
 internal fun EventDetailDialog(vm: AppViewModel, s: UiState, event: NodeClient.EventRow, onDismiss: () -> Unit) {
     val live = s.events.firstOrNull { it.eventIdHex.equals(event.eventIdHex, ignoreCase = true) } ?: event
-    val creator = vm.isMyEvent(live)
+    val creator = vm.calendar.isMyEvent(live)
     var showEdit by remember { mutableStateOf(false) }
     var showDelete by remember { mutableStateOf(false) }
     androidx.compose.material3.AlertDialog(
@@ -75,7 +75,7 @@ internal fun EventDetailDialog(vm: AppViewModel, s: UiState, event: NodeClient.E
             onDismissRequest = { showDelete = false },
             title = { Text("Delete this event? It will be removed from the family calendar.") },
             confirmButton = {
-                Button(onClick = { showDelete = false; onDismiss(); vm.deleteEvent(live) }) { Text("Delete") }
+                Button(onClick = { showDelete = false; onDismiss(); vm.calendar.deleteEvent(live) }) { Text("Delete") }
             },
             dismissButton = { TextButton(onClick = { showDelete = false }) { Text("Cancel") } },
         )
@@ -104,7 +104,7 @@ private fun EditEventDialog(vm: AppViewModel, s: UiState, event: NodeClient.Even
         },
         confirmButton = {
             Button(
-                onClick = { tried = true; vm.updateEvent(event, title, parsedStart!!, parsedEnd!!) { onDismiss() } },
+                onClick = { tried = true; vm.calendar.updateEvent(event, title, parsedStart!!, parsedEnd!!) { onDismiss() } },
                 enabled = !s.busy && title.isNotBlank() && parsedStart != null && parsedEnd != null && parsedEnd >= parsedStart,
             ) { Text("Save") }
         },
@@ -134,8 +134,8 @@ internal fun EventRsvpSection(vm: AppViewModel, s: UiState, event: NodeClient.Ev
             )
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            RsvpAnswerButton("Going", EventRsvps.GOING_STATUS, myStatus, posting) { vm.postRsvp(event.eventIdHex, it) }
-            RsvpAnswerButton("Not going", EventRsvps.NOT_GOING_STATUS, myStatus, posting) { vm.postRsvp(event.eventIdHex, it) }
+            RsvpAnswerButton("Going", EventRsvps.GOING_STATUS, myStatus, posting) { vm.calendar.postRsvp(event.eventIdHex, it) }
+            RsvpAnswerButton("Not going", EventRsvps.NOT_GOING_STATUS, myStatus, posting) { vm.calendar.postRsvp(event.eventIdHex, it) }
         }
         if (rsvps.isEmpty() && error == null) {
             Text(

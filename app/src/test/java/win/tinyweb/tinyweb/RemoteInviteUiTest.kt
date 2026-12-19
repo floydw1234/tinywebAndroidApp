@@ -52,7 +52,7 @@ class RemoteInviteUiTest {
 
     @Test
     fun viewModelMirrorsIosFounderAndJoinerFlows() {
-        val vm = source("AppViewModel.kt")
+        val vm = modelSources()
         assertTrue(vm.contains("fun loadRemoteInviteState()"))
         assertTrue(vm.contains("fun refreshRemoteInviteStatus()"))
         assertTrue(vm.contains("fun setRemoteAdd("))

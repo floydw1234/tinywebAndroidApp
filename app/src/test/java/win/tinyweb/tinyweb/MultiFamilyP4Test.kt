@@ -123,9 +123,9 @@ class MultiFamilyP4Test {
         )
         val main = screenSources()
         assertTrue(main.contains("HELPER_HOUSE_CAPTION"))
-        assertTrue(main.contains("if (!vm.iAmHelper())"))
-        val vm = source("AppViewModel.kt")
-        assertTrue(vm.contains("if (iAmHelper()) return"))
+        assertTrue(main.contains("if (!vm.choreChart.iAmHelper())"))
+        val vm = modelSources()
+        assertTrue(vm.contains("if (choreChart.iAmHelper()) return"))
     }
 
     @Test
@@ -171,7 +171,7 @@ class MultiFamilyP4Test {
 
     @Test
     fun enrollmentFlowsDeriveHostedKindFromNodeBase() {
-        val vm = source("AppViewModel.kt")
+        val vm = modelSources()
         assertTrue(vm.contains("kind = FamilyKind.fromNodeBase(nodeUrl)"))
         assertTrue(vm.contains("kind = FamilyKind.fromNodeBase(nodeBase)"))
     }

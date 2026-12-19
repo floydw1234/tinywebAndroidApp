@@ -46,7 +46,7 @@ class BoxRequestTest {
     @Test
     fun actionsInTheSharedRunnerSaySoAndStopBeingBusy() {
         val model = model()
-        model.createEvent("Picnic", 100, 200)
+        model.calendar.createEvent("Picnic", 100, 200)
         model.eventually("event error") { it.error == HumanError.NOT_CONNECTED && !it.busy }
         model.sendMessage("hello")
         model.eventually("message error") { it.error == HumanError.NOT_CONNECTED && !it.busy }
@@ -55,18 +55,18 @@ class BoxRequestTest {
     @Test
     fun actionsWithTheirOwnErrorSpotUseIt() {
         val model = model()
-        model.sendFeedComment(member, "nice")
+        model.photos.sendFeedComment(member, "nice")
         model.eventually("comment") { it.feedCommentErrors[member] == HumanError.NOT_CONNECTED }
         model.setFamilyVisibilityLevel(member, win.tinyweb.wire.VisibilityLevel.FULL)
         model.eventually("visibility") { it.familyVisibilityError == HumanError.NOT_CONNECTED }
-        model.postRsvp("e1", win.tinyweb.wire.EventRsvps.GOING_STATUS)
+        model.calendar.postRsvp("e1", win.tinyweb.wire.EventRsvps.GOING_STATUS)
         model.eventually("rsvp") { it.rsvpErrorsByEvent.containsValue(HumanError.NOT_CONNECTED) }
         assertTrue("the answer buttons come back", model.state.value.rsvpPostingEventIds.isEmpty())
-        model.postAnnouncement("Dinner!")
+        model.intercom.postAnnouncement("Dinner!")
         model.eventually("announcement") { it.intercomNotice == HumanError.NOT_CONNECTED }
-        model.createChore("Dishes", member, win.tinyweb.wire.ChoreRepeat.NONE)
+        model.choreChart.createChore("Dishes", member, win.tinyweb.wire.ChoreRepeat.NONE)
         model.eventually("chore") { it.choreNotice == HumanError.NOT_CONNECTED && it.chorePostingIds.isEmpty() }
-        model.removeBackupKey()
+        model.backupKeys.removeBackupKey()
         model.eventually("backup key") { it.backupKeyError == HumanError.NOT_CONNECTED && !it.isBackupKeyBusy }
         assertNull("not in the app-wide banner too", model.state.value.error)
     }
@@ -78,11 +78,11 @@ class BoxRequestTest {
         val cleared = mutableListOf<String>()
         model.sendMessage("hello") { cleared += "message" }
         model.eventually("message") { it.error != null && !it.busy }
-        model.createEvent("Picnic", 100, 200) { cleared += "event" }
+        model.calendar.createEvent("Picnic", 100, 200) { cleared += "event" }
         model.eventually("event") { it.error != null && !it.busy }
         model.games.sendGameChat(member, "gg") { cleared += "game chat" }
         model.eventually("game chat") { it.error != null && !it.busy }
-        model.sendFeedComment(member, "nice") { cleared += "comment" }
+        model.photos.sendFeedComment(member, "nice") { cleared += "comment" }
         model.eventually("comment") { it.feedCommentErrors.isNotEmpty() && it.feedCommentPosting.isEmpty() }
         assertEquals(emptyList<String>(), cleared)
     }
@@ -91,7 +91,7 @@ class BoxRequestTest {
     fun noComposerClearsItsTextBeforeTheBoxAnswers() {
         val screens = screenSources()
         for (call in listOf("sendMessage", "sendFeedComment", "sendGameChat", "sendCouchChat", "createEvent", "updateEvent", "createChore", "postTelephonePhrase", "postPromptGuess")) {
-            val uses = Regex("""vm\.(?:games\.)?$call\([^\n]*""").findAll(screens).map { it.value }.filter { "emoji" !in it }.toList()
+            val uses = Regex("""vm\.(?:\w+\.)?$call\([^\n]*""").findAll(screens).map { it.value }.filter { "emoji" !in it }.toList()
             assertTrue("$call is used", uses.isNotEmpty())
             uses.forEach { assertTrue("$call must clear from its callback: $it", Regex("""\) \{ (if \(|onDismiss\(\))""").containsMatchIn(it)) }
         }
@@ -126,13 +126,10 @@ class BoxRequestTest {
 
     @Test
     fun noNewSilentStopWithoutAnIdentity() {
-        val files = listOf("AppViewModel.kt", "GamesController.kt").map { name ->
-            listOf("src/main", "app/src/main").map { File("$it/java/win/tinyweb/tinyweb/$name") }.first { it.exists() }
-        }
         val name = Regex("""\bfun (?:<\w+> )?(\w+)\(""")
         var function = ""
         val quiet = mutableSetOf<String>()
-        for (line in files.flatMap { it.readLines() }) {
+        for (line in modelSources().lines()) {
             name.find(line)?.let { function = it.groupValues[1] }
             if ("identity() ?: return" in line) quiet += function
         }

@@ -35,7 +35,7 @@ class ClanSpacesP5Test {
         // at call sites — a clan model never issues house-only routes.
         assertFalse(ClanSpaces.houseLoaderMayRun(isClan = true))
         assertTrue(ClanSpaces.houseLoaderMayRun(isClan = false))
-        val vm = source("AppViewModel.kt")
+        val vm = modelSources()
         assertTrue(vm.contains("if (!ClanSpaces.houseLoaderMayRun(isClan())) return\n        val id = identity() ?: return; if (!id.enrolled) return\n        val rows = client().locations(id)"))
     }
 
@@ -67,7 +67,7 @@ class ClanSpacesP5Test {
             assertEquals("$clanBase$path", NodeClient.requestUrl(clanBase, path))
         }
         // The app builds every client from the active family's base, so switching to the clan re-aims all of them.
-        val vm = source("AppViewModel.kt")
+        val vm = modelSources()
         assertTrue(vm.contains("NodeClient(url, BuildConfig.TW_DEV_KEY, fam?.tlsCertSha256)"))
         assertTrue(vm.contains("nodeUrlFor(fam) ?: throw NodeUrlMissingException()"))
         assertTrue(vm.contains("ClanSpaces.kindForDatasetKind(full?.datasetKind"))
@@ -102,9 +102,9 @@ class ClanSpacesP5Test {
         assertTrue(main.contains("ClanSpaces.showsChores(vm.isClan())"))
         assertTrue(main.contains("ClanSpaces.showsUtilityRoom(vm.isClan())"))
         assertTrue(main.contains("ClanSpaces.showsWatchTv(vm.isClan())"))
-        val vm = source("AppViewModel.kt")
+        val vm = modelSources()
         assertTrue(vm.contains("if (isClan()) return"))
-        assertTrue(vm.contains("if (!isClan()) { loadChores(); loadLocations() }"))
+        assertTrue(vm.contains("if (!isClan()) { choreChart.loadChores(); loadLocations() }"))
     }
 
     @Test

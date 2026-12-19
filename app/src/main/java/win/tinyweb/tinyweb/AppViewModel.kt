@@ -18,15 +18,12 @@ import win.tinyweb.wire.ChatMediaState
 import win.tinyweb.wire.Crypto
 import win.tinyweb.wire.Digests
 import win.tinyweb.wire.Announcements
-import win.tinyweb.wire.ChoreRepeat
-import win.tinyweb.wire.ChoreUpdateAction
 import win.tinyweb.wire.Chores
 import win.tinyweb.wire.ContentTypes
 import win.tinyweb.wire.ConversationSummary
 import win.tinyweb.wire.GroupMessagePayload
 import win.tinyweb.wire.HouseAnnouncements
 import win.tinyweb.wire.NodeAnnouncement
-import win.tinyweb.wire.EventRsvps
 import win.tinyweb.wire.NodeChore
 import win.tinyweb.wire.NodeFamilyRole
 import win.tinyweb.wire.FamilyMonitoring
@@ -66,12 +63,10 @@ import win.tinyweb.wire.RemoteSealedPayload
 import win.tinyweb.wire.NodePhotoComment
 import win.tinyweb.wire.NodePhotoPost
 import win.tinyweb.wire.NodeWallPhoto
-import win.tinyweb.wire.PhotoWallSeen
 import win.tinyweb.wire.Photos
 import win.tinyweb.wire.BackupBlessing
 import win.tinyweb.wire.BackupFileError
 import win.tinyweb.wire.BackupKeyError
-import win.tinyweb.wire.BackupKeyRegistration
 import win.tinyweb.wire.BackupKeyStatus
 import win.tinyweb.wire.TinyWebBackupFile
 import win.tinyweb.wire.PayloadV2
@@ -763,6 +758,11 @@ class AppViewModel(
     private val groupSessions: GroupSessions by lazy { GroupSessions(checkNotNull(identity()) { "no family here" }) }
     /** The games room and every table in it. */
     val games = GamesController(Host(), LobbyBesideTheGames())
+    val choreChart = ChoresController(Host(), ::keepRoles)
+    val calendar = EventsController(Host())
+    val intercom = AnnouncementsController(Host())
+    val photos = PhotosController(Host())
+    val backupKeys = BackupKeysController(Host())
     private var pollJob: kotlinx.coroutines.Job? = null
     private val bleAdvertiser by lazy { PresenceAdvertiser(app) }
     private val bleScanner by lazy { PresenceScanner(app) }
@@ -961,15 +961,19 @@ class AppViewModel(
         override val scope get() = this@AppViewModel.scope
         override val state get() = this@AppViewModel.state
         override val isOnScreen get() = this@AppViewModel.isOnScreen
+        override val neighborhoodUrl get() = this@AppViewModel.neighborhoodUrl
         override fun update(change: (UiState) -> UiState) = _state.update(change)
         override fun client() = this@AppViewModel.client()
         override fun identity() = this@AppViewModel.identity()
         override fun signedIn() = this@AppViewModel.signedIn()
         override fun family() = this@AppViewModel.family()
+        override fun updateFamily(change: (Family) -> Family) = this@AppViewModel.updateFamily(change)
         override fun storeBecameFatal(e: FamilyStoreOpenException) = enterStoreFatal(e)
         override fun run(block: suspend () -> Unit) = this@AppViewModel.run(block)
         override fun runWithError(block: suspend () -> Unit, onError: (Exception) -> Unit) =
             this@AppViewModel.runWithError(block, onError)
+        override fun request(failing: ((Exception) -> Unit)?, always: () -> Unit, work: suspend (Identity) -> Unit) =
+            this@AppViewModel.request(failing ?: ::surface, always, work)
     }
 
     private inner class LobbyBesideTheGames : GameRoomLobby {
@@ -1897,8 +1901,8 @@ class AppViewModel(
                 _state.update { it.copy(badges = computed) }
             },
             // P5: chores and locations are house-only (box 404s them in a clan).
-            HouseStep("Chores", idempotent = true) { loadChoresThrowing(id) },
-            HouseStep("Announcements", idempotent = true) { loadAnnouncementsInternal(id) },
+            HouseStep("Chores", idempotent = true) { choreChart.loadChoresThrowing(id) },
+            HouseStep("Announcements", idempotent = true) { intercom.loadAnnouncementsInternal(id) },
             HouseStep("Locations", idempotent = true) { if (!isClan()) loadLocationsThrowing() },
             HouseStep("Missed-call notes", idempotent = true) { if (home == null) refreshMissedNotesThrowing(id) },
             // Games can post a finish for an open game, so it keeps the non-idempotent tag.
@@ -1931,7 +1935,7 @@ class AppViewModel(
         // open the own room either.
         if (isOwnBedroomMember(member.pubkeyHex, identity()?.memberHex())) return
         // A helper has no bedroom/room tab in this family (P4).
-        if (iAmHelper()) return
+        if (choreChart.iAmHelper()) return
         // No bedrooms in a clan (P5).
         if (isClan()) return
         // K33: entering the room no longer clears the unread badge.
@@ -1942,222 +1946,9 @@ class AppViewModel(
         loadLocations()
     }
 
-    fun openLivingRoom() { _state.update { it.copy(screen = Screen.LIVING_ROOM) }; loadHouse(); loadWatch(); loadTv(); startTvPolling(); refreshPhotoPosts() }
+    fun openLivingRoom() { _state.update { it.copy(screen = Screen.LIVING_ROOM) }; loadHouse(); loadWatch(); loadTv(); startTvPolling(); photos.refreshPhotoPosts() }
 
     // ---- Photo wall (types 184 + 165 + 176) ----
-
-    private fun photoSeenPrefs() =
-        app.getSharedPreferences(FamilyStateManifest.PHOTO_SEEN_PREFS, android.content.Context.MODE_PRIVATE)
-
-    private fun photoSeenKey(familyId: String): String =
-        if (neighborhoodUrl == null) FamilyStateManifest.photoSeenKey(familyId)
-        else FamilyStateManifest.photoSeenKey(familyId, neighborhoodUrl)
-
-    private fun photoSeenMarker(): String? {
-        val fam = family() ?: return null
-        return photoSeenPrefs().getString(photoSeenKey(fam.id), null)
-    }
-
-    fun recomputeUnseenPhotoCount() {
-        val fam = family()
-        if (fam == null) { _state.update { it.copy(unseenPhotoCount = 0) }; return }
-        val count = PhotoWallSeen.unseenCount(_state.value.wallPosts, identity()?.memberHex(), photoSeenMarker())
-        _state.update { it.copy(unseenPhotoCount = count) }
-    }
-
-    fun markPhotoWallSeen() {
-        val fam = family() ?: return
-        val newest = _state.value.wallPosts.firstOrNull() ?: return
-        photoSeenPrefs().edit().putString(photoSeenKey(fam.id), PhotoWallSeen.markerString(newest)).apply()
-        recomputeUnseenPhotoCount()
-    }
-
-    fun openPhotoWall() {
-        _state.update { it.copy(screen = Screen.PHOTO_WALL) }
-        scope.launch {
-            try { refreshPhotoPostsInternal() } catch (e: Exception) { /* already surfaced in state */ }
-            markPhotoWallSeen()
-        }
-    }
-
-    fun openPhotoDetail(post: NodePhotoPost) {
-        _state.update { it.copy(photoDetailBlobId = post.blobId.lowercase(), screen = Screen.PHOTO_DETAIL) }
-        loadFeedComments(post.blobId)
-    }
-
-    fun backToPhotoWall() { _state.update { it.copy(screen = Screen.PHOTO_WALL) } }
-
-    fun refreshPhotoPosts() {
-        scope.launch {
-            try { refreshPhotoPostsInternal() } catch (e: Exception) { /* surfaced in state */ }
-        }
-    }
-
-    /** Loads the wall feed + strip. A failure keeps last-good posts and records photoWallError — never renders as "wall is empty". */
-    private suspend fun refreshPhotoPostsInternal() {
-        val id = identity() ?: return
-        if (!id.enrolled) return
-        try {
-            val fetched = withContext(Dispatchers.IO) { client().photoPosts(id) }
-            _state.update { it.copy(wallPosts = Photos.sortedPosts(fetched), photoWallError = null) }
-            recomputeUnseenPhotoCount()
-        } catch (e: Exception) {
-            android.util.Log.e("TinyWebPhotos", "photo wall fetch failed; keeping last known wall: ${HumanError.detail(e)}", e)
-            _state.update { it.copy(photoWallError = HumanError.forThrowable(e)) }
-        }
-        loadPhotoWallStripInternal(id)
-    }
-
-    /** Wall strip: live photo announcements via GET /content/recent?content_type=165, newest version per blob wins. */
-    private suspend fun loadPhotoWallStripInternal(id: Identity) {
-        try {
-            val fetched = withContext(Dispatchers.IO) { client().contentRecent(id, id.memberHex(), win.tinyweb.wire.ContentTypes.BLOB_ANNOUNCEMENT, 100) }
-            val records = fetched.filter { it.contentType == win.tinyweb.wire.ContentTypes.BLOB_ANNOUNCEMENT }
-                .map { Photos.blobAnnouncementInEnvelope(it.envelope) }
-            _state.update { it.copy(wallPhotos = Photos.wallPhotos(records)) }
-        } catch (e: Exception) {
-            android.util.Log.e("TinyWebPhotos", "photo wall strip fetch failed: ${HumanError.detail(e)}", e)
-            if (_state.value.wallPosts.isEmpty()) _state.update { it.copy(photoWallError = HumanError.forThrowable(e)) }
-        }
-    }
-
-    /** Image bytes for one wall photo, cached as a Bitmap; failures land in wallPhotoFailedIds so the view can retry, never spin forever. */
-    fun fetchWallPhotoImage(blobIdHex: String) {
-        val idHex = blobIdHex.trim().lowercase()
-        if (idHex.isEmpty() || _state.value.photoImages.containsKey(idHex)) return
-        val id = identity() ?: return
-        if (!id.enrolled) return
-        scope.launch {
-            try {
-                val bytes = withContext(Dispatchers.IO) { client().getBlob(id, idHex) }
-                if (Hex.encode(Crypto.sha256(bytes)) != idHex) throw IllegalStateException("blob $idHex failed its content-hash check")
-                val bmp = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                    ?: throw IllegalStateException("blob $idHex could not be decoded as an image")
-                _state.update { it.copy(photoImages = it.photoImages + (idHex to bmp), wallPhotoFailedIds = it.wallPhotoFailedIds - idHex) }
-            } catch (e: Exception) {
-                android.util.Log.e("TinyWebPhotos", "wall photo fetch failed for blob ${idHex.take(8)}: ${HumanError.detail(e)}", e)
-                _state.update { it.copy(wallPhotoFailedIds = it.wallPhotoFailedIds + idHex) }
-            }
-        }
-    }
-
-    fun wallPhotoFailed(blobIdHex: String): Boolean = _state.value.wallPhotoFailedIds.contains(blobIdHex.lowercase())
-
-    fun feedCommentsFor(blobIdHex: String): List<NodePhotoComment> =
-        _state.value.feedComments[blobIdHex.trim().lowercase()] ?: emptyList()
-
-    fun loadFeedComments(blobIdHex: String) {
-        val idHex = blobIdHex.trim().lowercase()
-        val id = identity() ?: return
-        if (!id.enrolled || idHex.isEmpty()) return
-        _state.update { it.copy(feedCommentErrors = it.feedCommentErrors - idHex) }
-        scope.launch {
-            try {
-                val fetched = withContext(Dispatchers.IO) { client().photoComments(id, idHex, 0L) }
-                _state.update { it.copy(feedComments = it.feedComments + (idHex to fetched)) }
-                mergeFeedCommentsFromRecent(id, idHex)
-            } catch (e: Exception) {
-                android.util.Log.e("TinyWebPhotos", "photo comments fetch failed: ${HumanError.detail(e)}", e)
-                _state.update { it.copy(feedCommentErrors = it.feedCommentErrors + (idHex to HumanError.forThrowable(e))) }
-            }
-        }
-    }
-
-    /**
-     * Type-176 freshness merge, mirroring iOS: comments for this
-     * photo that ride `/content/recent` but that the dedicated read
-     * might not have indexed yet are merged in. A failed merge
-     * fetch keeps the dedicated list, never an error.
-     */
-    private suspend fun mergeFeedCommentsFromRecent(id: Identity, idHex: String) {
-        try {
-            val fetched = withContext(Dispatchers.IO) {
-                client().contentRecent(id, id.deviceHex(), ContentTypes.PHOTO_COMMENT, 200)
-            }
-            var roster = _state.value.householdDevices
-            if (roster.isEmpty()) {
-                try {
-                    val devices = withContext(Dispatchers.IO) { client().householdDevices(id) }
-                    roster = devices.members
-                    _state.update { it.copy(householdDevices = devices.members, householdFounderHex = devices.founderMemberPubkey) }
-                } catch (e: Exception) { /* attribution falls back to my own device only */ }
-            }
-            val existing = _state.value.feedComments[idHex] ?: emptyList()
-            val merged = Photos.mergeCommentsFromRecent(existing, fetched, idHex, roster, id.memberHex(), id.deviceHex())
-            _state.update { it.copy(feedComments = it.feedComments + (idHex to merged)) }
-        } catch (e: Exception) {
-            android.util.Log.e("TinyWebPhotos", "photo comment merge fetch failed: ${HumanError.detail(e)}", e)
-        }
-    }
-
-    fun sendFeedComment(blobIdHex: String, text: String, onSent: () -> Unit = {}) {
-        val trimmed = text.trim()
-        val idHex = blobIdHex.trim().lowercase()
-        if (trimmed.isEmpty() || idHex.isEmpty()) return
-        if (idHex in _state.value.feedCommentPosting) return
-        _state.update { it.copy(feedCommentErrors = it.feedCommentErrors - idHex, feedCommentPosting = it.feedCommentPosting + idHex) }
-        request(
-            failing = { e ->
-                android.util.Log.e("TinyWebPhotos", "photo comment post failed: ${HumanError.detail(e)}", e)
-                _state.update { it.copy(feedCommentErrors = it.feedCommentErrors + (idHex to HumanError.forThrowable(e))) }
-            },
-            always = { _state.update { it.copy(feedCommentPosting = it.feedCommentPosting - idHex) } },
-        ) { id ->
-            withContext(Dispatchers.IO) {
-                val env = Photos.buildPhotoCommentEnvelope(id, idHex, trimmed, System.currentTimeMillis() / 1000)
-                client().submitPhotoComment(id, env)
-            }
-            onSent()
-            loadFeedComments(idHex)
-        }
-    }
-
-    /**
-     * Prepares a picked photo and posts it: JPEG bytes are
-     * announced (165) then uploaded, THEN the signed 184 post
-     * carries the caption. Every failure lands in
-     * wallPhotoPostError in plain words — never silent.
-     */
-    fun postWallPhoto(imageData: ByteArray, caption: String) {
-        if (_state.value.isPostingWallPhoto) return
-        val id = identity()
-        if (id == null || !id.enrolled) {
-            _state.update { it.copy(wallPhotoPostError = "That photo couldn't be posted. ${HumanError.NOT_A_MEMBER}") }
-            return
-        }
-        _state.update { it.copy(wallPhotoPostError = null, isPostingWallPhoto = true) }
-        val trimmedCaption = caption.trim()
-        scope.launch {
-            try {
-                val blobIdHex = withContext(Dispatchers.IO) {
-                    val jpeg = PhotoWallImagePrep.prepareJPEG(imageData)
-                    val blobId = Hex.encode(Crypto.sha256(jpeg))
-                    val announcement = Photos.buildBlobAnnouncementEnvelope(id, jpeg, kind = "photo", filename = "", now = System.currentTimeMillis() / 1000)
-                    client().submitContent(id, announcement)
-                    client().putBlob(id, blobId, jpeg)
-                    blobId
-                }
-                try {
-                    withContext(Dispatchers.IO) {
-                        val env = Photos.buildPhotoPostEnvelope(id, blobIdHex, trimmedCaption, System.currentTimeMillis() / 1000)
-                        client().submitPhotoPost(id, env)
-                    }
-                } catch (e: Exception) {
-                    android.util.Log.e("TinyWebPhotos", "photo post submit failed after upload: ${HumanError.detail(e)}", e)
-                    _state.update { it.copy(wallPhotoPostError = "Your photo is on the wall, but it was posted without its caption — the caption couldn't be saved. ${HumanError.forThrowable(e)}") }
-                }
-                refreshPhotoPostsInternal()
-            } catch (e: PhotoWallImagePrep.PrepException) {
-                android.util.Log.e("TinyWebPhotos", "photo prep failed: ${e.message}", e)
-                _state.update { it.copy(wallPhotoPostError = "That photo couldn't be posted. ${e.message}") }
-            } catch (e: Exception) {
-                android.util.Log.e("TinyWebPhotos", "photo post failed: ${HumanError.detail(e)}", e)
-                _state.update { it.copy(wallPhotoPostError = "That photo couldn't be posted. ${HumanError.forThrowable(e)}") }
-            } finally {
-                _state.update { it.copy(isPostingWallPhoto = false) }
-            }
-        }
-    }
 
     // ---- K5: Watch library, player ----
 
@@ -2650,7 +2441,7 @@ class AppViewModel(
         val tv = _state.value.tvState ?: return; if (!tv.isOn) return
         launchTvAction { id ->
             val stamp = nextWatchStamp()
-            val live = win.tinyweb.wire.TvMath.livePositionSeconds(tv, now())
+            val live = win.tinyweb.wire.TvMath.livePositionSeconds(tv, nowSeconds())
             val (member, device) = holder(id) ?: return@launchTvAction
             val state = win.tinyweb.wire.TvState(
                 itemId = Hex.decode(tv.itemIdHex), status = tv.status, positionSeconds = live, stampedAt = stamp,
@@ -4000,8 +3791,8 @@ class AppViewModel(
     fun setGroupCallMinimized(minimized: Boolean) = _state.update { it.copy(groupCallMinimized = minimized) }
 
     fun openKitchen() {
-        _state.update { it.copy(screen = Screen.KITCHEN) }; loadEvents()
-        if (!isClan()) { loadChores(); loadLocations() }
+        _state.update { it.copy(screen = Screen.KITCHEN) }; calendar.loadEvents()
+        if (!isClan()) { choreChart.loadChores(); loadLocations() }
     }
     fun openSettings() {
         if (isClan()) return
@@ -4050,7 +3841,7 @@ class AppViewModel(
             BackAction.OpenSettings -> goSettings()
             BackAction.OpenPerson -> backToPerson()
             BackAction.OpenMonitoringMember -> backToMonitoringMember()
-            BackAction.OpenPhotoWall -> backToPhotoWall()
+            BackAction.OpenPhotoWall -> photos.backToPhotoWall()
             BackAction.OpenStreet -> openStreet()
             BackAction.LeaveNeighborhood -> leaveNeighborhood()
         }
@@ -4539,326 +4330,9 @@ class AppViewModel(
 
     // ---- Kitchen ----
 
-    fun loadEvents() = run {
-        val id = identity() ?: return@run
-        val evs = client().events(id)
-        _state.update { it.copy(events = evs) }
-        loadRsvpsForEvents(id, evs)
-    }
-
-    private fun rsvpKey(eventIdHex: String): String = eventIdHex.trim().lowercase()
-
-    /** Resolved answers (latest per member) already loaded for one event. */
-    fun rsvpsForEvent(eventIdHex: String): List<NodeEventRsvp> =
-        _state.value.rsvpsByEvent[rsvpKey(eventIdHex)] ?: emptyList()
-
-    /** This phone's current answer for one event: "yes", "no", or null when there is no response yet. */
-    fun myRsvpStatus(eventIdHex: String): String? =
-        EventRsvps.myStatus(rsvpsForEvent(eventIdHex), identity()?.memberHex())
-
-    /**
-     * Fetches answers for one event and folds them latest-per-member.
-     * A failure is recorded on that event in plain words and the
-     * last good answers are kept — it never reads as an empty list.
-     */
-    private suspend fun loadRsvpsForEvent(id: Identity, eventIdHex: String) {
-        val key = rsvpKey(eventIdHex)
-        try {
-            val fetched = client().eventRsvps(id, key)
-            _state.update {
-                it.copy(
-                    rsvpsByEvent = it.rsvpsByEvent + (key to EventRsvps.resolve(fetched)),
-                    rsvpErrorsByEvent = it.rsvpErrorsByEvent - key,
-                )
-            }
-        } catch (e: Exception) {
-            android.util.Log.w("TinyWeb", "event answers fetch failed event=${key.take(8)}: ${HumanError.detail(e)}")
-            _state.update { it.copy(rsvpErrorsByEvent = it.rsvpErrorsByEvent + (key to HumanError.forThrowable(e))) }
-        }
-    }
-
-    /** Refreshes answers for every loaded event, one event at a time. */
-    private suspend fun loadRsvpsForEvents(id: Identity, evs: List<NodeClient.EventRow>) {
-        for (event in evs) loadRsvpsForEvent(id, event.eventIdHex)
-    }
-
-    /**
-     * Posts this phone's answer for one event ("yes" or "no") as a
-     * newer type-180 RSVP, then reloads that event's answers so the
-     * screen shows the box's answer, not just the tap. A failure is
-     * recorded on that event's answer section.
-     */
-    fun postRsvp(eventIdHex: String, status: String) {
-        val key = rsvpKey(eventIdHex)
-        if (status != EventRsvps.GOING_STATUS && status != EventRsvps.NOT_GOING_STATUS) {
-            _state.update { it.copy(rsvpErrorsByEvent = it.rsvpErrorsByEvent + (key to "That answer could not be sent. Please try again.")) }
-            return
-        }
-        if (_state.value.rsvpPostingEventIds.contains(key)) return
-        // Tapping your current answer again posts nothing new.
-        if (myRsvpStatus(key) == status) return
-        _state.update { it.copy(rsvpPostingEventIds = it.rsvpPostingEventIds + key) }
-        request(
-            failing = { e ->
-                android.util.Log.w("TinyWeb", "event answer post failed event=${key.take(8)}: ${HumanError.detail(e)}")
-                _state.update { it.copy(rsvpErrorsByEvent = it.rsvpErrorsByEvent + (key to HumanError.forThrowable(e))) }
-            },
-            always = {
-                _state.update { it.copy(rsvpPostingEventIds = it.rsvpPostingEventIds - key) }
-            },
-        ) { id ->
-            val now = System.currentTimeMillis() / 1000
-            val envelope = withContext(Dispatchers.IO) {
-                EventRsvps.buildEnvelope(id, key, status, now)
-            }
-            withContext(Dispatchers.IO) { client().submitEventRsvp(id, envelope) }
-            loadRsvpsForEvent(id, key)
-        }
-    }
-
     // ---- House intercom (type 179) ----
 
-    /** Newest announcement to show at the top of the House, or null when dismissed / none. */
-    fun houseAnnouncementBanner(): NodeAnnouncement? =
-        houseAnnouncementBanner(_state.value.announcements, family()?.dismissedAnnouncementId)
-
-    /** The banner author's name, from the loaded members; "Announcement" when unknown. */
-    fun announcementAuthorName(announcement: NodeAnnouncement): String =
-        announcementAuthorName(_state.value.members, announcement)
-
-    fun clearIntercomNotice() = _state.update { it.copy(intercomNotice = null) }
-
-    fun loadAnnouncements() {
-        val id = identity() ?: return
-        if (!id.enrolled) return
-        scope.launch { loadAnnouncementsInternal(id) }
-    }
-
-    /**
-     * Mirrors iOS `loadAnnouncements`: (1) GET /announcements,
-     * newest first; (2) /content/recent type 179 envelopes via
-     * [Announcements.nodeAnnouncement], with the member resolved
-     * from the household roster by device pubkey; (3)
-     * merge. Any failure keeps the last-good list and surfaces
-     * "Could not load announcements. <plain error>" as the house
-     * warning in [UiState.announcementsError] (the Android
-     * equivalent of iOS's refresh-step warning, following how
-     * chores surface `choresError`).
-     */
-    private suspend fun loadAnnouncementsInternal(id: Identity) {
-        var firstError: Exception? = null
-        var fromEndpoint: List<NodeAnnouncement> = emptyList()
-        try {
-            val listed = withContext(Dispatchers.IO) { client().announcements(id) }
-            _state.update { it.copy(announcementsCan = listed.can) }
-            fromEndpoint = listed.rows.sortedByDescending { it.createdAt }
-        } catch (e: Exception) {
-            firstError = e
-        }
-        var fromRecent: List<NodeAnnouncement> = emptyList()
-        try {
-            val envelopes = withContext(Dispatchers.IO) {
-                client().contentRecent(id, id.deviceHex(), ContentTypes.ANNOUNCEMENT, 20)
-            }
-            var roster = _state.value.householdDevices
-            if (roster.isEmpty()) {
-                try {
-                    val devices = withContext(Dispatchers.IO) { client().householdDevices(id) }
-                    roster = devices.members
-                    _state.update { it.copy(householdDevices = devices.members, householdFounderHex = devices.founderMemberPubkey) }
-                } catch (e: Exception) { /* recent members stay empty when the roster cannot be read */ }
-            }
-            fromRecent = envelopes
-                .filter { it.contentType == ContentTypes.ANNOUNCEMENT }
-                .mapNotNull { Announcements.nodeAnnouncement(it.envelope) }
-                .map { Announcements.withResolvedMember(it, roster) }
-        } catch (e: Exception) {
-            if (firstError == null) firstError = e
-        }
-        val error = firstError
-        if (error != null) {
-            android.util.Log.w("TinyWeb", "announcements fetch failed: ${HumanError.detail(error)}")
-            _state.update { it.copy(announcementsError = "Could not load announcements. ${HumanError.forThrowable(error)}") }
-            return
-        }
-        _state.update {
-            it.copy(announcements = Announcements.merge(fromEndpoint, fromRecent), announcementsError = null)
-        }
-    }
-
-    /** Posts one house-wide announcement. The box says who may; [onSuccess] clears what was typed. */
-    fun postAnnouncement(text: String, onSuccess: () -> Unit = {}) {
-        val notice = announcementPostNotice(text)
-        _state.update { it.copy(intercomNotice = notice) }
-        if (notice != null) return
-        request(
-            failing = { e ->
-                android.util.Log.w("TinyWeb", "announcement post failed: ${HumanError.detail(e)}")
-                _state.update { it.copy(intercomNotice = HumanError.forThrowable(e)) }
-            },
-        ) { id ->
-            withContext(Dispatchers.IO) {
-                client().submitAnnouncement(id, Announcements.buildEnvelope(id, text.trim(), now()))
-            }
-            updateFamily { it.copy(dismissedAnnouncementId = null) }
-            onSuccess()
-            loadAnnouncementsInternal(id)
-        }
-    }
-
-    /** Dismisses the banner: the announcement's id is kept per family on this device. */
-    fun dismissHouseAnnouncement(announcement: NodeAnnouncement) {
-        updateFamily { it.copy(dismissedAnnouncementId = announcement.id) }
-    }
-
     // ---- Chore chart (Kitchen fridge; definitions 181, updates 182) ----
-
-    /** True when this phone helps run this house (helper membership, P3/P4). */
-    fun iAmHelper(): Boolean =
-        isHelperMember(_state.value.familyRoles, identity()?.memberHex())
-
-    /** The assigned kid's name, from the loaded family members. */
-    fun choreKidName(chore: NodeChore): String =
-        _state.value.members.firstOrNull { it.pubkeyHex.lowercase() == chore.kidPubkey.lowercase() }?.username
-            ?: "Family member"
-
-    fun clearChoreNotice() = _state.update { it.copy(choreNotice = null) }
-
-    /**
-     * Fetches `GET /chores` and the family's roles. A failure keeps the last-good chart and records
-     * `choresError` — never an empty chart that looks like no chores.
-     */
-    fun loadChores() {
-        val id = identity() ?: return
-        if (!id.enrolled) return
-        scope.launch { loadChoresInternal(id) }
-    }
-
-    private suspend fun loadChoresInternal(id: Identity) {
-        try { loadChoresThrowing(id) } catch (e: Exception) { /* choresError already recorded */ }
-    }
-
-    /** Chores fetch that rethrows the chart failure (after recording `choresError`), for the house load's Chores step. */
-    private suspend fun loadChoresThrowing(id: Identity) {
-        // A neighborhood has roles but no chores route.
-        try {
-            val roles = withContext(Dispatchers.IO) { client().familyRoles(id) }
-            keepRoles(roles)
-        } catch (e: Exception) {
-            android.util.Log.w("TinyWeb", "family roles fetch failed: ${HumanError.detail(e)}")
-        }
-        if (!ClanSpaces.houseLoaderMayRun(isClan())) return
-        try {
-            val fetched = withContext(Dispatchers.IO) { client().chores(id) }
-            _state.update { it.copy(chores = fetched.rows, choresCan = fetched.can, choresError = null) }
-        } catch (e: Exception) {
-            android.util.Log.w("TinyWeb", "chores fetch failed: ${HumanError.detail(e)}")
-            _state.update { it.copy(choresError = HumanError.forThrowable(e)) }
-            throw e
-        }
-    }
-
-    /** Adds a chore for one kid. The box says who may; [onSaved] clears what was typed. */
-    fun createChore(title: String, kidPubkeyHex: String, repeat: ChoreRepeat, onSaved: () -> Unit = {}) {
-        val trimmed = title.trim()
-        if (trimmed.isEmpty()) { _state.update { it.copy(choreNotice = "Give the chore a name first.") }; return }
-        if (trimmed.toByteArray(Charsets.UTF_8).size > 512) { _state.update { it.copy(choreNotice = "That chore name is too long.") }; return }
-        if (kidPubkeyHex.isBlank()) { _state.update { it.copy(choreNotice = "Choose who the chore is for.") }; return }
-        choreRequest("new") { id ->
-            withContext(Dispatchers.IO) {
-                client().submitChoreDefinition(id, Chores.buildDefinitionEnvelope(id, trimmed, kidPubkeyHex, repeat, now()))
-            }
-            onSaved()
-        }
-    }
-
-    /** Sends one change to the chart, then reads it again. [key] is what waits meanwhile: a chore, or "new". */
-    private fun choreRequest(key: String, send: suspend (Identity) -> Unit) {
-        if (key in _state.value.chorePostingIds) return
-        _state.update { it.copy(choreNotice = null, chorePostingIds = it.chorePostingIds + key) }
-        request(
-            failing = { e ->
-                android.util.Log.w("TinyWeb", "chore change failed: ${HumanError.detail(e)}")
-                _state.update { it.copy(choreNotice = HumanError.forThrowable(e)) }
-            },
-            always = { _state.update { it.copy(chorePostingIds = it.chorePostingIds - key) } },
-        ) { id ->
-            send(id)
-            loadChoresInternal(id)
-        }
-    }
-
-    /** The assigned kid says the chore is done; a parent checks it. */
-    fun markChoreDone(chore: NodeChore) = postChoreUpdate(chore, ChoreUpdateAction.MARK_DONE)
-
-    /** A parent confirms a chore that is waiting to be checked. */
-    fun confirmChore(chore: NodeChore) = postChoreUpdate(chore, ChoreUpdateAction.CONFIRM)
-
-    /** A parent sends a chore back to "to do". */
-    fun reopenChore(chore: NodeChore) = postChoreUpdate(chore, ChoreUpdateAction.REOPEN)
-
-    /** A parent takes a chore off the chart. */
-    fun deleteChore(chore: NodeChore) = postChoreUpdate(chore, ChoreUpdateAction.DELETE)
-
-    private fun postChoreUpdate(chore: NodeChore, action: ChoreUpdateAction) = choreRequest(chore.choreId) { id ->
-        withContext(Dispatchers.IO) {
-            client().submitChoreUpdate(id, Chores.buildUpdateEnvelope(id, chore.choreId, action, now()))
-        }
-    }
-
-    fun createEvent(title: String, startUnix: Long, endUnix: Long, onSaved: () -> Unit = {}) {
-        run {
-            val id = signedIn()
-            require(title.trim().isNotEmpty()) { "Event needs a title." }
-            require(endUnix >= startUnix) { "Event end is before its start." }
-            val now = System.currentTimeMillis() / 1000
-            val env = Records.buildEventEnvelope(id, Records.newEvent(id, title.trim(), startUnix, endUnix, now))
-            client().submitEvent(id, env)
-            onSaved()
-            _state.update { it.copy(notice = "Event created.") }
-            val evs = client().events(id); _state.update { it.copy(events = evs) }
-            loadRsvpsForEvents(id, evs)
-        }
-    }
-
-    /** True when this phone created [event] (the only viewer offered Edit/Delete). */
-    fun isMyEvent(event: NodeClient.EventRow): Boolean = isEventCreator(event, identity()?.memberHex())
-
-    /**
-     * Saves a new version of an existing event: same id/creator/creation
-     * time, updatedAt strictly later, stored notes/location/timezone/
-     * all_day/rrule carried unchanged. A box refusal surfaces in plain words.
-     */
-    fun updateEvent(event: NodeClient.EventRow, title: String, startUnix: Long, endUnix: Long, onSaved: () -> Unit = {}) {
-        run {
-            val id = signedIn()
-            require(title.trim().isNotEmpty()) { "Event needs a title." }
-            require(endUnix >= startUnix) { "Event end is before its start." }
-            val now = System.currentTimeMillis() / 1000
-            val env = Records.buildEventVersionEnvelope(id, Records.existingRecord(event), title.trim(), startUnix, endUnix, now)
-            client().updateEvent(id, event.eventIdHex, env)
-            onSaved()
-            _state.update { it.copy(notice = "Event updated.") }
-            val evs = client().events(id); _state.update { it.copy(events = evs) }
-            loadRsvpsForEvents(id, evs)
-        }
-    }
-
-    /**
-     * Deletes an event via its signed tombstone version. RSVPs are
-     * separate records keyed by event id, so there is no RSVP cleanup.
-     */
-    fun deleteEvent(event: NodeClient.EventRow) {
-        run {
-            val id = signedIn()
-            val now = System.currentTimeMillis() / 1000
-            val env = Records.buildEventTombstoneEnvelope(id, Records.existingRecord(event), now)
-            client().deleteEvent(id, event.eventIdHex, env)
-            _state.update { it.copy(notice = "Event deleted.") }
-            val evs = client().events(id); _state.update { it.copy(events = evs) }
-            loadRsvpsForEvents(id, evs)
-        }
-    }
 
     // ---- Families + household config ----
 
@@ -4973,7 +4447,6 @@ class AppViewModel(
     /** [error] is the box's answer. */
     private fun refuseIf(error: String?) { if (error != null) throw BoxRefusal(error) }
 
-    private fun now(): Long = System.currentTimeMillis() / 1000
     private fun primaryBase(): String = NeighborhoodUrls.primaryBase(nodeUrlFor() ?: throw NodeUrlMissingException())
 
     /**
@@ -4990,7 +4463,7 @@ class AppViewModel(
         }
         val hoodBase = NeighborhoodUrls.hoodBase(primaryBase())
         val (config, error) = withContext(Dispatchers.IO) {
-            clientAt(hoodBase).foundNeighborhood(id, NeighborhoodFounding.foundBody(id, name, familyName, now()))
+            clientAt(hoodBase).foundNeighborhood(id, NeighborhoodFounding.foundBody(id, name, familyName, nowSeconds()))
         }
         refuseIf(error)
         if (config == null) refuse("The box did not confirm the neighborhood was created.")
@@ -5031,7 +4504,7 @@ class AppViewModel(
                 id, config.neighborhoodName, NeighborhoodUrls.datasetOf(hoodBase) ?: NeighborhoodUrls.DEFAULT_DATASET,
                 foundingBoxUrl = primaryBase(), targetBoxUrl = target,
                 memberFamilies = members.filter { it.isCurrent }.map { NeighborhoodMemberFamily(it.householdFounderPubkey, it.householdName) },
-                nowSeconds = now(),
+                nowSeconds = nowSeconds(),
             )
             built to clientAt(primaryBase()).inviteToNeighborhood(id, built.body)
         }
@@ -5063,7 +4536,7 @@ class AppViewModel(
     fun acceptFrontDoorInvite(invite: FrontDoorInvite) = neighborhoodAction({ copy(foundingError = it) }) { id ->
         if (invite.invitedHouseholdName.isNullOrBlank()) refuse("This invitation does not name your household, so it cannot be accepted.")
         refuseIf(withContext(Dispatchers.IO) {
-            clientAt(primaryBase()).acceptFrontDoorInvite(id, NeighborhoodFounding.acceptBody(id, invite, now()))
+            clientAt(primaryBase()).acceptFrontDoorInvite(id, NeighborhoodFounding.acceptBody(id, invite, nowSeconds()))
         })
         val hoodBase = NeighborhoodUrls.hoodBase(primaryBase(), invite.neighborhoodDataset ?: NeighborhoodUrls.DEFAULT_DATASET)
         updateFamily { it.joining(hoodBase, invite.neighborhoodName) }
@@ -5074,7 +4547,7 @@ class AppViewModel(
 
     fun declineFrontDoorInvite(invite: FrontDoorInvite) = neighborhoodAction({ copy(foundingError = it) }) { id ->
         refuseIf(withContext(Dispatchers.IO) {
-            clientAt(primaryBase()).declineFrontDoorInvite(id, NeighborhoodFounding.declineBody(id, invite, now()))
+            clientAt(primaryBase()).declineFrontDoorInvite(id, NeighborhoodFounding.declineBody(id, invite, nowSeconds()))
         })
         _state.update { it.copy(foundingNotice = "Declined the invitation to “${invite.neighborhoodName}”.") }
         loadFrontDoorInboxInternal(id)
@@ -5113,7 +4586,7 @@ class AppViewModel(
     fun removeNeighborhoodFamily(row: NeighborhoodMemberRow) = neighborhoodAction({ copy(neighborhoodMembersError = it) }) { id ->
         val peerNode = withContext(Dispatchers.IO) { peerNodePubkey(id, row) }
         refuseIf(withContext(Dispatchers.IO) {
-            client().removeNeighborhoodFamily(id, NeighborhoodFounding.removeBody(id, row.householdFounderPubkey, now(), peerNode))
+            client().removeNeighborhoodFamily(id, NeighborhoodFounding.removeBody(id, row.householdFounderPubkey, nowSeconds(), peerNode))
         })
         if (peerNode == null) _state.update {
             it.copy(neighborhoodMembersNotice = "Removed ${row.householdName}. This phone does not know that family’s box node key, so the founding box could not unpair it directly; the removal still applies and the removed box drops itself when it sees it.")
@@ -5138,7 +4611,7 @@ class AppViewModel(
     fun withdrawFromNeighborhood() = neighborhoodAction({ copy(neighborhoodMembersError = it) }) { id ->
         val founder = neighborhoodFounderHex() ?: refuse("The neighborhood's details are still loading. Try again in a moment.")
         refuseIf(withContext(Dispatchers.IO) {
-            client().withdrawFromNeighborhood(id, NeighborhoodFounding.withdrawBody(id, founder, now()))
+            client().withdrawFromNeighborhood(id, NeighborhoodFounding.withdrawBody(id, founder, nowSeconds()))
         })
         _state.update { it.copy(neighborhoodMembersNotice = "Your family withdrew from the neighborhood.") }
         loadNeighborhoodMembers()
@@ -5158,7 +4631,7 @@ class AppViewModel(
         val box = try { client() } catch (e: Exception) { null }
         home.forgetNeighborhood(url, "$named has been removed from this phone. You can start a new neighborhood or join one again from the Front Door.")
         if (founder != null && box != null) phone.scope.launch(Dispatchers.IO) {
-            try { box.withdrawFromNeighborhood(id, NeighborhoodFounding.withdrawBody(id, founder, now())) }
+            try { box.withdrawFromNeighborhood(id, NeighborhoodFounding.withdrawBody(id, founder, nowSeconds())) }
             catch (e: Exception) { android.util.Log.w("TinyWeb", "neighborhood: the box was not told it was forgotten: ${HumanError.detail(e)}") }
         }
     }
@@ -5181,7 +4654,7 @@ class AppViewModel(
         val failure = try {
             val roles = withContext(Dispatchers.IO) { client().familyRoles(id) }
             keepRoles(roles)
-            lastRosterUpdatedAt = maxOf(now(), lastRosterUpdatedAt + 1)
+            lastRosterUpdatedAt = maxOf(nowSeconds(), lastRosterUpdatedAt + 1)
             val body = NeighborhoodFounding.rosterBody(id, roles, lastRosterUpdatedAt)
             all.mapNotNull {
                 try { withContext(Dispatchers.IO) { clientAt(it.hoodBaseUrl).pushNeighborhoodRoster(id, body) } }
@@ -5838,85 +5311,6 @@ class AppViewModel(
     }
 
     // ---- Backup key (Utility Room only, BK2) + recovery ----
-
-    /** Loads the box's registered backup-key state; failures keep last-good and land in `backupKeyError`. */
-    fun loadBackupKeyStatus() {
-        val id = identity() ?: return
-        if (!id.enrolled) return
-        scope.launch { loadBackupKeyStatusInternal(id) }
-    }
-
-    private suspend fun loadBackupKeyStatusInternal(id: Identity) {
-        _state.update { it.copy(isBackupKeyBusy = true) }
-        try {
-            val status = withContext(Dispatchers.IO) {
-                try {
-                    client().getBackupKey(id, id.memberHex())
-                } catch (e: NodeHttpException) {
-                    if (e.statusCode == 404) BackupKeyStatus() else throw e
-                }
-            }
-            _state.update { it.copy(backupKeyStatus = status, backupKeyError = null) }
-        } catch (e: Exception) {
-            android.util.Log.w("TinyWeb", "backup key status failed: ${HumanError.detail(e)}")
-            _state.update { it.copy(backupKeyError = HumanError.forThrowable(e)) }
-        } finally {
-            _state.update { it.copy(isBackupKeyBusy = false) }
-        }
-    }
-
-    /**
-     * Creates (or replaces) the backup key: fresh keypair, register it,
-     * then build the encrypted file and hold it PENDING. Registration
-     * alone is never shown as success — the save step comes first.
-     */
-    fun createBackupKey(passphrase: String) {
-        val guard = backupCreateGuardError(passphrase, identity()?.enrolled == true)
-        if (guard != null) { _state.update { it.copy(backupKeyError = guard) }; return }
-        backupKeyRequest("create") { id ->
-            val now = now()
-            val data = withContext(Dispatchers.IO) {
-                var backup = Crypto.generateEd25519Keypair()
-                while (backup.first.contentEquals(id.memberPubkey)) backup = Crypto.generateEd25519Keypair()
-                val registration = BackupKeyRegistration.make(id, backup.first, now)
-                client().registerBackupKey(id, registration)
-                TinyWebBackupFile.make(id, backup.first, backup.second, passphrase, now).encoded()
-            }
-            _state.update { it.withPendingBackupFile(data) }
-        }
-    }
-
-    private fun backupKeyRequest(what: String, work: suspend (Identity) -> Unit) {
-        if (_state.value.isBackupKeyBusy) return
-        _state.update { it.copy(isBackupKeyBusy = true) }
-        request(
-            failing = { e ->
-                android.util.Log.w("TinyWeb", "backup key $what failed: ${HumanError.detail(e)}")
-                _state.update { it.copy(backupKeyError = backupPlainMessage(e)) }
-            },
-            always = { _state.update { it.copy(isBackupKeyBusy = false) } },
-            work = work,
-        )
-    }
-
-    /** The member confirms the backup file is saved: only now is the new key treated as done. Reloads state. */
-    fun confirmBackupFileSaved() {
-        _state.update { it.afterConfirmBackupFileSaved() }
-        loadBackupKeyStatus()
-    }
-
-    /** Drops the pending-save prompt without claiming success; registration stands, state is reloaded. */
-    fun dismissPendingBackupFile() {
-        _state.update { it.afterDismissPendingBackupFile() }
-        loadBackupKeyStatus()
-    }
-
-    /** Removes the registered backup key (DELETE, no body). Saved backup files stop working. */
-    fun removeBackupKey() = backupKeyRequest("remove") { id ->
-        withContext(Dispatchers.IO) { client().deleteBackupKey(id) }
-        _state.update { it.copy(pendingBackupFileData = null, backupKeyError = null) }
-        loadBackupKeyStatusInternal(id)
-    }
 
     /**
      * Recovers this member on a new phone, step for step as iOS: decrypt

@@ -103,7 +103,7 @@ class FamilyStoreWriterTest {
         val store = source("FamilyStore.kt")
         assertTrue(store.contains("FamilyWriteQueue"))
         assertFalse(store.contains("fun saveAll("))
-        val vm = source("AppViewModel.kt")
+        val vm = modelSources()
         assertFalse(vm.contains(".saveAll("))
         assertFalse("a family's model never saves the list itself", vm.contains(".enqueueSave("))
         assertTrue(source("PhoneModel.kt").contains("store.enqueueSave("))

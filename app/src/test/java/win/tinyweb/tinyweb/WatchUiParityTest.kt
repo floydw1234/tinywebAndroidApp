@@ -130,7 +130,7 @@ class WatchUiParityTest {
 
     @Test
     fun crashGuardsIntact() {
-        val vm = source("AppViewModel.kt")
+        val vm = modelSources()
         assertTrue(vm.contains("launchTvAction"))
         val player = source("TvPlayerScreen.kt")
         assertTrue(player.contains("seekThumbStartDp"))

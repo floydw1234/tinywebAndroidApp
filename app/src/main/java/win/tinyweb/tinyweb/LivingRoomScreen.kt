@@ -258,7 +258,7 @@ internal fun LivingRoomScreen(vm: AppViewModel, s: UiState) {
             }
         }
         if (appOn("photos")) {
-            GlassRoomCard(onClick = { vm.openPhotoWall() }, modifier = Modifier.fillMaxWidth()) {
+            GlassRoomCard(onClick = { vm.photos.openPhotoWall() }, modifier = Modifier.fillMaxWidth()) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Icon(Icons.Filled.CameraAlt, contentDescription = null, modifier = Modifier.size(28.dp))
                     Column(Modifier.weight(1f)) {

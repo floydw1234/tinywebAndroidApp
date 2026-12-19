@@ -123,8 +123,8 @@ class PhotosUiTest {
     assertFalse(living.contains("Slideshow"))
     assertTrue(living.contains("s.unseenPhotoCount > 0"))
     assertTrue(living.contains("new"))
-    assertTrue(living.contains("vm.openPhotoWall()"))
-    assertFalse(living.contains("vm.openPhotoSlideshow()"))
+    assertTrue(living.contains("vm.photos.openPhotoWall()"))
+    assertFalse(living.contains("openPhotoSlideshow()"))
     assertTrue(main.contains("Screen.PHOTO_WALL -> PhotoWallScreen"))
     assertTrue(main.contains("Screen.PHOTO_DETAIL -> PhotoDetailScreen"))
     assertFalse(main.contains("PHOTO_SLIDESHOW"))
@@ -134,13 +134,13 @@ class PhotosUiTest {
   @Test
   fun noSlideshowRemainsInAppSources() {
     val sources = mapOf("The screens" to screenSources()) +
-      listOf("AppViewModel.kt", "Navigation.kt", "PhotoWall.kt").associateWith { source(it) }
+      listOf("Navigation.kt", "PhotoWall.kt").associateWith { source(it) } + ("The model" to modelSources())
     for ((fileName, text) in sources) {
       assertFalse("$fileName must not mention Slideshow", text.contains("Slideshow"))
       assertFalse("$fileName must not mention slideshow", text.contains("slideshow"))
       assertFalse("$fileName must not mention PHOTO_SLIDESHOW", text.contains("PHOTO_SLIDESHOW"))
     }
-    val vm = source("AppViewModel.kt")
+    val vm = modelSources()
     assertFalse(vm.contains("fun openPhotoSlideshow"))
   }
 
@@ -163,7 +163,7 @@ class PhotosUiTest {
 
   @Test
   fun viewModelLoadsPostsStripImagesAndCommentsAndSurfacesErrors() {
-    val vm = source("AppViewModel.kt")
+    val vm = modelSources()
     assertTrue(vm.contains("val wallPosts: List<NodePhotoPost>"))
     assertTrue(vm.contains("val wallPhotos: List<NodeWallPhoto>"))
     assertTrue(vm.contains("val unseenPhotoCount: Int"))
@@ -188,7 +188,7 @@ class PhotosUiTest {
     assertTrue(vm.contains("PhotoWallSeen.unseenCount"))
     assertTrue(vm.contains("HumanError.forThrowable(e)"))
     // Living Room entry refreshes photo posts, mirroring iOS.
-    assertTrue(vm.contains("fun openLivingRoom() { _state.update { it.copy(screen = Screen.LIVING_ROOM) }; loadHouse(); loadWatch(); loadTv(); startTvPolling(); refreshPhotoPosts() }"))
+    assertTrue(vm.contains("fun openLivingRoom() { _state.update { it.copy(screen = Screen.LIVING_ROOM) }; loadHouse(); loadWatch(); loadTv(); startTvPolling(); photos.refreshPhotoPosts() }"))
   }
 
   @Test

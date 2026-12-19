@@ -65,7 +65,7 @@ class JoinApprovalTest {
         val approveAt = invite.indexOf(joined("vm.approve", "Nearby"))
         assertTrue(buttonAt >= 0 && approveAt > buttonAt)
         assertFalse(invite.contains("Card(onClick"))
-        val vm = source("AppViewModel.kt")
+        val vm = modelSources()
         assertTrue(vm.contains("fun approveNearby(address: String)"))
         assertEquals(1, Regex("fun approveNearby").findAll(vm).count())
     }
@@ -75,7 +75,7 @@ class JoinApprovalTest {
         val bannedField = joined("compar", "ison", "Code")
         val bannedDerivation = joined("TW", "JOIN")
         val main = screenSources()
-        val vm = source("AppViewModel.kt")
+        val vm = modelSources()
         assertFalse(main.contains(bannedField))
         assertFalse(vm.contains(bannedField))
         assertFalse(main.contains(bannedDerivation))
@@ -118,7 +118,7 @@ class JoinApprovalTest {
         assertTrue(firstRun.contains("Join my family"))
         // ViewModel: no single-name overload, and the no-route branch of
         // submitScannedEntry begins nothing.
-        val vm = source("AppViewModel.kt")
+        val vm = modelSources()
         assertFalse(vm.contains(joined("fun beginJoin(name: String) =")))
         assertFalse(vm.contains(joined("fun beginJoin(name: String)\n")))
         val submit = vmFunction(vm, "submitScannedEntry")

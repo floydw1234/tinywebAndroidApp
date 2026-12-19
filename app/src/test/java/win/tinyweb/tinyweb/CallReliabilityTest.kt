@@ -57,7 +57,7 @@ class CallReliabilityTest {
     }
 
     @Test fun viewModelWiresFallbackReconnectingAndStatsPost() {
-        val vm = source("java/win/tinyweb/tinyweb/AppViewModel.kt")
+        val vm = modelSources()
         assertTrue(vm.contains("turnCredentials"))
         assertTrue(vm.contains("fetchRelayServers"))
         assertTrue(vm.contains("sendRestartOffer"))

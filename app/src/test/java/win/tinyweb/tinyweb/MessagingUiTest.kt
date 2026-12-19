@@ -21,7 +21,7 @@ class MessagingUiTest {
     }
 
     @Test fun conversationsRouteWiredInHouseLoadAndLivingRoom() {
-        val vm = source("AppViewModel.kt")
+        val vm = modelSources()
         assertTrue(vm.contains("HouseStep(\"Conversations\""))
         assertTrue(vm.contains("conversations(id, id.memberHex())"))
         assertTrue(vm.contains("conversations: List<ConversationSummary>"))
@@ -33,7 +33,7 @@ class MessagingUiTest {
     }
 
     @Test fun groupMessagesUseDecryptPayloadMediaRefAndReplyTimestamp() {
-        val vm = source("AppViewModel.kt")
+        val vm = modelSources()
         assertTrue(vm.contains("decryptPayload(msg)"))
         assertTrue(vm.contains("replyToTimestamp"))
         assertTrue(vm.contains("mediaRefHex = mediaRefHex"))
@@ -56,7 +56,7 @@ class MessagingUiTest {
     }
 
     @Test fun openDirectChatByHexSurfacesNoticeWhenMemberMissing() {
-        val vm = source("AppViewModel.kt")
+        val vm = modelSources()
         val fn = vm.substring(vm.indexOf("fun openDirectChatByHex"))
         assertTrue(fn.contains("memberForDirectChat"))
         assertTrue(fn.contains("notice ="))

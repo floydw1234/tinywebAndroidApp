@@ -34,7 +34,7 @@ class ShimNoDevUrlTest {
     @Test
     fun pushAndVmUseNodeUrlGate() {
         assertTrue(source("PushRegistrar.kt").contains("NodeUrlGate.resolvedBaseUrl"))
-        assertTrue(source("AppViewModel.kt").contains("NodeUrlGate.resolvedBaseUrl"))
-        assertTrue(source("AppViewModel.kt").contains("NodeUrlMissingException"))
+        assertTrue(modelSources().contains("NodeUrlGate.resolvedBaseUrl"))
+        assertTrue(modelSources().contains("NodeUrlMissingException"))
     }
 }

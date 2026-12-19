@@ -73,7 +73,7 @@ class EnrollApproveUiTest {
 
     @Test
     fun viewModelPassesThePickThroughAndDefaultsFromThePending() {
-        val vm = source("AppViewModel.kt")
+        val vm = modelSources()
         assertTrue(vm.contains("EnrollApproval.defaultRoleFor(info)"))
         assertTrue(vm.contains("EnrollApproval.defaultSponsorFor(info)"))
         assertTrue(vm.contains("role = nearby.selectedRole"))

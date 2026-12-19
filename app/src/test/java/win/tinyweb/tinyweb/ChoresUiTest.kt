@@ -52,7 +52,7 @@ class ChoresUiTest {
   @Test
   fun choreRowShowsPlainWordsAndViewerCorrectActions() {
     val row = screenSection("ChoreRow")
-    assertTrue(row.contains("vm.choreKidName"))
+    assertTrue(row.contains("vm.choreChart.choreKidName"))
     assertTrue(row.contains("chore.stateLabel"))
     assertTrue(row.contains("repeatKind.chartLabel"))
     assertTrue(row.contains("\"Mark done\""))
@@ -60,7 +60,7 @@ class ChoresUiTest {
     assertTrue(row.contains("\"Confirm\""))
     assertTrue(row.contains("\"Send back\""))
     assertTrue(row.contains("Capability.MANAGE in s.choresCan && chore.state == \"awaiting_confirmation\""))
-    assertTrue(row.contains("vm.deleteChore"))
+    assertTrue(row.contains("vm.choreChart.deleteChore"))
     assertTrue(row.contains("\"Delete \${chore.title}\""))
   }
 
@@ -77,12 +77,12 @@ class ChoresUiTest {
     assertTrue(dialog.contains("No family members to choose from yet."))
     assertTrue(dialog.contains("ChoreRepeat.entries"))
     assertTrue(dialog.contains("pickerLabel"))
-    assertTrue(dialog.contains("vm.createChore"))
+    assertTrue(dialog.contains("vm.choreChart.createChore"))
   }
 
   @Test
   fun viewModelKeepsLastGoodChart() {
-    val vm = source("AppViewModel.kt")
+    val vm = modelSources()
     assertTrue(vm.contains("val chores: List<NodeChore>"))
     assertTrue(vm.contains("val choresError: String?"))
     assertTrue(vm.contains("val choreNotice: String?"))
@@ -96,7 +96,7 @@ class ChoresUiTest {
 
   @Test
   fun viewModelPostsActionsAndRefreshesAfterEach() {
-    val vm = source("AppViewModel.kt")
+    val vm = modelSources()
     assertTrue(vmFunction(vm, "createChore").contains("submitChoreDefinition"))
     assertTrue(vmFunction(vm, "createChore").contains("Give the chore a name first."))
     assertTrue(vmFunction(vm, "markChoreDone").contains("MARK_DONE"))

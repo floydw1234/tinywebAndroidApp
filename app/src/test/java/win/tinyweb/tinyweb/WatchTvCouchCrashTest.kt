@@ -62,7 +62,7 @@ class WatchTvCouchCrashTest {
 
     @Test
     fun sitAndLeaveCouchSurfaceFailuresInsteadOfCrashing() {
-        val vm = source("AppViewModel.kt")
+        val vm = modelSources()
         val sit = functionBody(vm, "fun sitOnCouch()", "fun leaveCouch()")
         val leave = functionBody(vm, "fun leaveCouch()", "fun sendCouchChat")
         assertTrue("sitOnCouch must run through the guarded TV action launcher", sit.contains("launchTvAction"))
@@ -71,7 +71,7 @@ class WatchTvCouchCrashTest {
 
     @Test
     fun couchChatAndRemoteRequestSurfaceFailuresInsteadOfCrashing() {
-        val vm = source("AppViewModel.kt")
+        val vm = modelSources()
         val chat = functionBody(vm, "fun sendCouchChat", "fun askForRemote()")
         val ask = functionBody(vm, "fun askForRemote()", "fun openTvPlayer()")
         assertTrue(chat.contains("launchTvAction"))
@@ -80,7 +80,7 @@ class WatchTvCouchCrashTest {
 
     @Test
     fun tvPublishTapsSurfaceFailuresInsteadOfCrashing() {
-        val vm = source("AppViewModel.kt")
+        val vm = modelSources()
         val turnOn = functionBody(vm, "fun turnOnTv(", "fun tvPlayPause(")
         val playPause = functionBody(vm, "fun tvPlayPause(", "fun tvSeekTo(")
         val seek = functionBody(vm, "fun tvSeekTo(", "fun turnOffTv()")
@@ -95,7 +95,7 @@ class WatchTvCouchCrashTest {
 
     @Test
     fun guardedTvActionLauncherShowsARealError() {
-        val vm = source("AppViewModel.kt")
+        val vm = modelSources()
         val helper = functionBody(vm, "private fun launchTvAction", "private fun plainTvRefusal")
         // The catch is the shared one every action's failure goes through.
         assertTrue(helper.contains("= request("))

@@ -28,7 +28,7 @@ class BoxSyncDisplayTest {
 
   @Test
   fun viewModelLoadsSyncWhenUtilityRoomOpens() {
-    val vm = source("AppViewModel.kt")
+    val vm = modelSources()
     val open = vmFunction(vm, "openSettings")
     assertTrue(open.contains("loadSyncStatus()"))
     assertTrue(vm.contains("fun loadSyncStatus()"))

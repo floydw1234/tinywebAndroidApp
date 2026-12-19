@@ -32,7 +32,7 @@ class WatchSubmitWiringTest {
 
     @Test
     fun viewModelUsesTheWireWritePaths() {
-        val vm = source("AppViewModel.kt")
+        val vm = modelSources()
         assertTrue(vm.contains("submitWatchProgress"))
         assertTrue(vm.contains("Watch.buildWatchProgressEnvelope"))
         assertTrue(vm.contains("submitWatchItem"))
@@ -46,7 +46,7 @@ class WatchSubmitWiringTest {
 
     @Test
     fun failuresSurfaceInStateAndLogNeverSilently() {
-        val vm = source("AppViewModel.kt")
+        val vm = modelSources()
         // Progress-save failure: logged and put into shelf-visible state.
         assertTrue(vm.contains("TinyWebWatch"))
         assertTrue(vm.contains("watchWarning"))
@@ -57,7 +57,7 @@ class WatchSubmitWiringTest {
     @Test
     fun playerSavesPeriodicallyOnPauseAndOnStop() {
         val player = source("TvPlayerScreen.kt")
-        val vm = source("AppViewModel.kt")
+        val vm = modelSources()
         assertTrue(player.contains("saveWatchProgress"))
         assertTrue(player.contains("WatchMath.isProgressSaveDue"))
         // Pause/stop go through the view-model funnels that also save.
