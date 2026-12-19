@@ -344,7 +344,7 @@ class FamilyStoreFatalTest {
         // The helpers the gate delegates to are the job/timer owners.
         assertTrue(slice(vm, "fun stopTvPolling()", "fun loadTv()").contains("tvPollJob?.cancel()"))
         assertTrue(slice(source("GamesController.kt"), "fun stopPolling()", "fun refresh()").contains("pollJob?.cancel()"))
-        assertTrue(slice(vm, "private fun cancelTvAutoOff()", "private fun reconcileTvAutoOff").contains("tvAutoOffJob?.cancel()"))
+        assertTrue(slice(vm, "fun cancelTvAutoOff()", "private fun reconcileTvAutoOff").contains("tvAutoOffJob?.cancel()"))
     }
 
     @Test
@@ -355,7 +355,7 @@ class FamilyStoreFatalTest {
         val tvFatal = tv.indexOf("catch (e: FamilyStoreOpenException)")
         assertTrue("TV poll must catch the fatal specifically", tvFatal >= 0)
         assertTrue("TV fatal catch must precede the generic retry catch", tvFatal < tv.indexOf("catch (e: Exception)"))
-        assertTrue("TV poll must route the fatal to the gate and stop", tv.contains("enterStoreFatal(e); break"))
+        assertTrue("TV poll must route the fatal to the gate and stop", tv.contains("host.storeBecameFatal(e); break"))
 
         val game = slice(source("GamesController.kt"), "fun startPolling()", "fun stopPolling()")
         assertTrue(
@@ -374,7 +374,7 @@ class FamilyStoreFatalTest {
     fun pollLoopsDoNotStartWhileFatal() {
         val vm = modelSources()
         val guard = "if (_state.value.storeFatalMessage != null) return"
-        assertTrue("TV poll must refuse to start while fatal", slice(vm, "fun startTvPolling()", "fun stopTvPolling()").contains(guard))
+        assertTrue("TV poll must refuse to start while fatal", slice(vm, "fun startTvPolling()", "fun stopTvPolling()").contains("if (state.storeFatalMessage != null) return"))
         assertTrue("game poll must refuse to start while fatal", slice(source("GamesController.kt"), "fun startPolling()", "fun stopPolling()").contains("if (state.storeFatalMessage != null) return"))
         assertTrue("invite poll must refuse to start while fatal", slice(vm, "private fun startInvitePolling()", "private suspend fun refreshParentInvitePending()").contains(guard))
         assertTrue("pending poll must refuse to start while fatal", slice(vm, "private fun startPolling()", "private fun stopPolling()").contains(guard))

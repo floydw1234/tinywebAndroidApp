@@ -277,7 +277,7 @@ fun TvPlayerScreen(vm: AppViewModel, s: UiState) {
     if (item == null || tv == null || !tv.isOn) {
         Column(Modifier.fillMaxSize().background(Color.Black).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = { vm.closeTvPlayer() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Color.White) }
+                IconButton(onClick = { vm.watch.closeTvPlayer() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Color.White) }
                 Text("Living Room", style = MaterialTheme.typography.titleLarge, color = Color.White)
             }
             Text("The TV is off.", color = Color.White)
@@ -341,7 +341,7 @@ fun TvPlayerScreen(vm: AppViewModel, s: UiState) {
                 }
                 if (state == androidx.media3.common.Player.STATE_ENDED) {
                     player.pause()
-                    vm.loadTv()
+                    vm.watch.loadTv()
                 }
             }
 
@@ -352,7 +352,7 @@ fun TvPlayerScreen(vm: AppViewModel, s: UiState) {
             // Stop/close saves progress (167), but only once the resume
             // seek has landed — an early save at ~0 must never overwrite it.
             if (latestJoined.value) {
-                vm.saveWatchProgress(item, player.currentPosition.coerceAtLeast(0L) / 1000, player.duration.coerceAtLeast(0L) / 1000)
+                vm.watch.saveWatchProgress(item, player.currentPosition.coerceAtLeast(0L) / 1000, player.duration.coerceAtLeast(0L) / 1000)
             }
             player.removeListener(listener); player.release()
         }
@@ -396,14 +396,14 @@ fun TvPlayerScreen(vm: AppViewModel, s: UiState) {
             val nowSeconds = System.currentTimeMillis() / 1000
             if (joined && player.isPlaying && WatchMath.isProgressSaveDue(lastProgressSaveSeconds, nowSeconds)) {
                 lastProgressSaveSeconds = nowSeconds
-                vm.saveWatchProgress(item, player.currentPosition.coerceAtLeast(0L) / 1000, player.duration.coerceAtLeast(0L) / 1000)
+                vm.watch.saveWatchProgress(item, player.currentPosition.coerceAtLeast(0L) / 1000, player.duration.coerceAtLeast(0L) / 1000)
             }
             delay(500)
         }
     }
     // One-shot notice clears itself.
     LaunchedEffect(s.tvNotice) {
-        if (s.tvNotice != null) { delay(3000); vm.clearTvNotice() }
+        if (s.tvNotice != null) { delay(3000); vm.watch.clearTvNotice() }
     }
 
     val standingBy = TvMath.isStandingBy(tv, item.runtimeSeconds, System.currentTimeMillis() / 1000)
@@ -423,7 +423,7 @@ fun TvPlayerScreen(vm: AppViewModel, s: UiState) {
     fun skipBy(deltaSeconds: Long, forward: Boolean) {
         note()
         if (!iHoldRemote) {
-            vm.showTvNotice("Ask for the remote to control playback.")
+            vm.watch.showTvNotice("Ask for the remote to control playback.")
             return
         }
         val target = TvMath.clampedSkipSeconds(player.currentPosition / 1000, deltaSeconds, runtimeSeconds)
@@ -431,7 +431,7 @@ fun TvPlayerScreen(vm: AppViewModel, s: UiState) {
         seekSeconds = target.toDouble()
         skipFlashForward = forward
         skipFlash = if (forward) "+30s" else "−10s"
-        vm.tvSeekTo(target)
+        vm.watch.tvSeekTo(target)
         scope.launch { delay(700); skipFlash = null }
     }
 
@@ -439,7 +439,7 @@ fun TvPlayerScreen(vm: AppViewModel, s: UiState) {
         val target = TvMath.clampedSkip(targetSeconds, 0.0, runtimeDouble).toLong()
         player.seekTo(target * 1000)
         seekSeconds = target.toDouble()
-        if (iHoldRemote) vm.tvSeekTo(target)
+        if (iHoldRemote) vm.watch.tvSeekTo(target)
     }
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {
@@ -560,7 +560,7 @@ fun TvPlayerScreen(vm: AppViewModel, s: UiState) {
                         }
                         if (sawTwoFingers && !chrome.isLocked) {
                             note()
-                            if (iHoldRemote) vm.tvPlayPause(player.currentPosition / 1000)
+                            if (iHoldRemote) vm.watch.tvPlayPause(player.currentPosition / 1000)
                         }
                     }
                 },
@@ -610,7 +610,7 @@ fun TvPlayerScreen(vm: AppViewModel, s: UiState) {
                         Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        ChromeRoundButton(Icons.Filled.Close, "Close") { vm.closeTvPlayer() }
+                        ChromeRoundButton(Icons.Filled.Close, "Close") { vm.watch.closeTvPlayer() }
                         Column(Modifier.weight(1f)) {
                             Text(item.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = Color.White, maxLines = 1)
                             if (item.kind == "episode") {
@@ -634,7 +634,7 @@ fun TvPlayerScreen(vm: AppViewModel, s: UiState) {
                             Text("${nameOf(pending.memberHex)} asked for the remote", style = MaterialTheme.typography.bodySmall, color = Color.White, modifier = Modifier.weight(1f))
                             val requester = s.members.firstOrNull { it.pubkeyHex.equals(pending.memberHex, ignoreCase = true) }
                             if (requester != null) {
-                                TextButton(onClick = { note(); vm.passRemoteTo(requester) }) { Text("Pass", color = Color.White, fontWeight = FontWeight.Bold) }
+                                TextButton(onClick = { note(); vm.watch.passRemoteTo(requester) }) { Text("Pass", color = Color.White, fontWeight = FontWeight.Bold) }
                             }
                         }
                     }
@@ -655,7 +655,7 @@ fun TvPlayerScreen(vm: AppViewModel, s: UiState) {
                                     Modifier.clip(CircleShape).background(Color.White.copy(alpha = 0.2f)).clickable {
                                         note(); player.seekTo(0); seekSeconds = 0.0
                                         // TV status is "playing": publishing playing at 0 via the seek funnel clears standing-by.
-                                        vm.tvSeekTo(0)
+                                        vm.watch.tvSeekTo(0)
                                     }.padding(horizontal = 12.dp, vertical = 8.dp),
                                     horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically,
                                 ) {
@@ -691,7 +691,7 @@ fun TvPlayerScreen(vm: AppViewModel, s: UiState) {
                             PlayerRoundButton(
                                 if (tv.status == "playing") Icons.Filled.Pause else Icons.Filled.PlayArrow,
                                 if (tv.status == "playing") "Pause" else "Play",
-                                onClick = { note(); vm.tvPlayPause(player.currentPosition / 1000) },
+                                onClick = { note(); vm.watch.tvPlayPause(player.currentPosition / 1000) },
                             )
                             IconButton(onClick = { skipBy(30L, forward = true) }) { Icon(Icons.Filled.Forward30, contentDescription = "+30s", tint = Color.White, modifier = Modifier.size(30.dp)) }
                             Spacer(Modifier.weight(1f))
@@ -707,7 +707,7 @@ fun TvPlayerScreen(vm: AppViewModel, s: UiState) {
                                             trailingIcon = if (rate == currentSpeed) ({ Icon(Icons.Filled.Done, contentDescription = null) }) else null,
                                             onClick = {
                                                 note(); speedOpen = false
-                                                vm.tvSetPlaybackRate(rate)
+                                                vm.watch.tvSetPlaybackRate(rate)
                                             },
                                         )
                                     }
@@ -757,7 +757,7 @@ fun TvPlayerScreen(vm: AppViewModel, s: UiState) {
                                     DropdownMenuItem(text = { Text("Change what's on") }, onClick = { overflowOpen = false; showPicker = true })
                                     DropdownMenuItem(
                                         text = { Text("Turn TV off") },
-                                        onClick = { overflowOpen = false; vm.turnOffTv() },
+                                        onClick = { overflowOpen = false; vm.watch.turnOffTv() },
                                     )
                                 }
                             }
@@ -766,15 +766,15 @@ fun TvPlayerScreen(vm: AppViewModel, s: UiState) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             Text("Remote: ${nameOf(tv.remoteMemberHex)}", style = MaterialTheme.typography.bodySmall, color = Color.White.copy(alpha = 0.85f), modifier = Modifier.weight(1f))
                             if (Capability.TAKE_REMOTE in tv.can) {
-                                ChromePill(Icons.Filled.SwapHoriz, "Take the remote") { note(); vm.takeRemote() }
+                                ChromePill(Icons.Filled.SwapHoriz, "Take the remote") { note(); vm.watch.takeRemote() }
                                 Box {
                                     IconButton(onClick = { note(); overflowOpen = true }) { Icon(Icons.Filled.MoreVert, contentDescription = "More", tint = Color.White) }
                                     DropdownMenu(expanded = overflowOpen, onDismissRequest = { overflowOpen = false }) {
-                                        DropdownMenuItem(text = { Text("Ask for the remote") }, onClick = { overflowOpen = false; vm.askForRemote() })
+                                        DropdownMenuItem(text = { Text("Ask for the remote") }, onClick = { overflowOpen = false; vm.watch.askForRemote() })
                                     }
                                 }
                             } else {
-                                ChromePill(Icons.Filled.PanTool, "Ask for the remote") { note(); vm.askForRemote() }
+                                ChromePill(Icons.Filled.PanTool, "Ask for the remote") { note(); vm.watch.askForRemote() }
                             }
                         }
                     }
@@ -798,7 +798,7 @@ fun TvPlayerScreen(vm: AppViewModel, s: UiState) {
                                         if (member != null) {
                                             Text(
                                                 "Pass", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = Color.White,
-                                                modifier = Modifier.clickable { note(); vm.passRemoteTo(member) },
+                                                modifier = Modifier.clickable { note(); vm.watch.passRemoteTo(member) },
                                             )
                                         }
                                     }
@@ -842,7 +842,7 @@ fun TvPlayerScreen(vm: AppViewModel, s: UiState) {
                         modifier = Modifier.weight(1f), singleLine = true,
                     )
                     FilledIconButton(
-                        onClick = { val sent = chatText; vm.sendCouchChat(sent) { if (chatText == sent) chatText = "" } },
+                        onClick = { val sent = chatText; vm.watch.sendCouchChat(sent) { if (chatText == sent) chatText = "" } },
                         enabled = !s.couchChatSending && chatText.isNotBlank(), shape = CircleShape,
                     ) { Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send") }
                 }
@@ -861,7 +861,7 @@ fun TvPlayerScreen(vm: AppViewModel, s: UiState) {
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     items(s.watchItems, key = { it.itemIdHex }) { pickerItem ->
                         WatchPickerRow(s, pickerItem, onClick = {
-                            note(); showPicker = false; vm.turnOnTv(pickerItem)
+                            note(); showPicker = false; vm.watch.turnOnTv(pickerItem)
                         })
                     }
                 }

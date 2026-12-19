@@ -148,7 +148,7 @@ class CapabilitiesModelTest {
         answers["/a/family/remove"] = LocalBox.refusal("founder_only", "Only the founder may remove this member")
         answers["/a/family/roles"] = roles("super_user", """"can_remove":false""")
         server.asked.clear()
-        model.removeFamilyMember(kid)
+        model.people.removeFamilyMember(kid)
         eventually("asked again to the end") { server.asked.any { it.startsWith("GET /a/family/visibility") } }
         eventually("row updated") { model.state.value.familyRoles.none { Capability.REMOVE in it.can } }
         assertEquals("Only the founder may remove this member.", model.state.value.familyPermissionsError)
@@ -162,7 +162,7 @@ class CapabilitiesModelTest {
         val model = phone().current.value
         model.rolesIn()
         answers["/a/family/monitoring"] = LocalBox.refusal("founder_only", "Only the founder may change monitoring")
-        model.setFamilyMonitoring(false)
+        model.people.setFamilyMonitoring(false)
         eventually("settled") { !model.state.value.isChangingFamilyMonitoring && server.asked.any { it.startsWith("GET /a/family/visibility") } }
         assertEquals("Only the founder may change monitoring.", model.state.value.familyPermissionsError)
     }
@@ -214,10 +214,10 @@ class CapabilitiesModelTest {
         answers["/a/content/submit"] = "{}"
         val model = phone().current.value
         model.rolesIn()
-        model.loadTv()
+        model.watch.loadTv()
         eventually("tv") { model.state.value.tvState?.isOn == true }
         assertTrue(Capability.TAKE_REMOTE in model.state.value.tvState!!.can)
-        model.takeRemote()
+        model.watch.takeRemote()
         eventually("sent") { server.asked.contains("POST /a/content/submit") }
         val envelope = win.tinyweb.wire.Envelope.parse(server.sentBytes.single { it.first == "/a/content/submit" }.second)
         val to = win.tinyweb.wire.TvState.parse(envelope.payloadCiphertext)

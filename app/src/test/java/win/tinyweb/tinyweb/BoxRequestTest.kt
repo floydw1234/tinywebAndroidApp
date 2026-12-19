@@ -57,7 +57,7 @@ class BoxRequestTest {
         val model = model()
         model.photos.sendFeedComment(member, "nice")
         model.eventually("comment") { it.feedCommentErrors[member] == HumanError.NOT_CONNECTED }
-        model.setFamilyVisibilityLevel(member, win.tinyweb.wire.VisibilityLevel.FULL)
+        model.people.setFamilyVisibilityLevel(member, win.tinyweb.wire.VisibilityLevel.FULL)
         model.eventually("visibility") { it.familyVisibilityError == HumanError.NOT_CONNECTED }
         model.calendar.postRsvp("e1", win.tinyweb.wire.EventRsvps.GOING_STATUS)
         model.eventually("rsvp") { it.rsvpErrorsByEvent.containsValue(HumanError.NOT_CONNECTED) }

@@ -69,7 +69,7 @@ class WatchUiParityTest {
         assertTrue(card.contains("\"Remote: "))
         // One tappable now-playing row joins the player; the card no
         // longer duplicates the player's transport/chat controls.
-        assertTrue(card.contains("vm.openTvPlayer()"))
+        assertTrue(card.contains("vm.watch.openTvPlayer()"))
         assertFalse(card.contains("Parent:"))
         assertFalse(card.contains("Nobody is on the couch yet."))
         assertFalse(card.contains("Couch chat"))
@@ -82,7 +82,7 @@ class WatchUiParityTest {
         val card = screenSection("TvCard")
         assertTrue(card.contains("\"Put on the TV\""))
         assertTrue(card.contains("\"Cancel\""))
-        assertTrue(card.contains("vm.turnOnTv(pickerItem)"))
+        assertTrue(card.contains("vm.watch.turnOnTv(pickerItem)"))
         assertTrue(card.contains("WatchPickerRow"))
     }
 

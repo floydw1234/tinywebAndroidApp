@@ -211,7 +211,7 @@ internal fun SettingsScreen(vm: AppViewModel, s: UiState) {
         if (mayEditHouse) {
             var householdNameDraft by remember(s.householdName) { mutableStateOf(s.householdName ?: "") }
             OutlinedTextField(householdNameDraft, { householdNameDraft = it }, label = { Text("Household name") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-            Button(onClick = { vm.setHouseholdName(householdNameDraft) }, modifier = Modifier.fillMaxWidth(), enabled = !s.isFamilyAdminBusy) { Text("Save household name") }
+            Button(onClick = { vm.people.setHouseholdName(householdNameDraft) }, modifier = Modifier.fillMaxWidth(), enabled = !s.isFamilyAdminBusy) { Text("Save household name") }
         } else {
             s.householdName?.takeIf { it.isNotBlank() }?.let { Text("Household: $it", style = MaterialTheme.typography.bodyMedium) }
         }
