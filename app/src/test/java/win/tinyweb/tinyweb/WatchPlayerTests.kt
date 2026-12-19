@@ -124,8 +124,8 @@ class WatchPlayerTests {
         assertTrue(player.contains("skipBy(-10L, forward = false)"))
         assertTrue(player.contains("skipBy(30L, forward = true)"))
         assertTrue(player.contains("TvMath.clampedSkipSeconds"))
-        assertTrue(player.contains("vm.tvSeekTo(target)"))
-        assertTrue(player.contains("vm.tvPlayPause(player.currentPosition / 1000)"))
+        assertTrue(player.contains("vm.watch.tvSeekTo(target)"))
+        assertTrue(player.contains("vm.watch.tvPlayPause(player.currentPosition / 1000)"))
         assertFalse(player.contains("-30"))
         // Track selection is local only.
         assertTrue(player.contains("trackSelectionParameters"))
@@ -133,7 +133,7 @@ class WatchPlayerTests {
 
     @Test
     fun turnOnTvStartsAtSavedResumePosition() {
-        val vm = source("AppViewModel.kt")
+        val vm = modelSources()
         assertTrue(vm.contains("fun tvStartPositionSeconds"))
         assertTrue(vm.contains("WatchMath.resumePositionSeconds"))
         assertTrue(vm.contains("positionSeconds = tvStartPositionSeconds(item)"))

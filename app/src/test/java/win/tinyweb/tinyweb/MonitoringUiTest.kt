@@ -93,7 +93,7 @@ class MonitoringUiTest {
     assertTrue(main.contains("PeoplePermissionsSection"))
     assertTrue(main.contains("\"People & permissions\""))
     assertTrue(main.contains("monitoringBadgeCount"))
-    assertTrue(main.contains("vm.openPerson"))
+    assertTrue(main.contains("vm.people.openPerson"))
     assertTrue(main.contains("\"Messages\""))
     assertTrue(main.contains("Screen.PERSON"))
     assertTrue(main.contains("Screen.MONITORING_MEMBER"))

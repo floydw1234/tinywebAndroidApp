@@ -23,7 +23,7 @@ class WatchSubmitWiringTest {
 
     @Test
     fun viewModelExposesProgressAddAndDeleteCalls() {
-        val methods = AppViewModel::class.java.declaredMethods.map { it.name }
+        val methods = WatchController::class.java.declaredMethods.map { it.name }
         assertTrue("saveWatchProgress" in methods)
         assertTrue("addVideo" in methods)
         assertTrue("deleteWatchItem" in methods)

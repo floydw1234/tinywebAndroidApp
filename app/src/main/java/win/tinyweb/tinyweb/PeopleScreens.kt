@@ -41,7 +41,7 @@ import win.tinyweb.wire.VisibilityLevel
 /** People & permissions in the Utility Room: household members, flag badges, person pages. */
 @Composable
 internal fun PeoplePermissionsSection(vm: AppViewModel, s: UiState) {
-    LaunchedEffect(s.activeFamily) { vm.loadPeoplePermissions() }
+    LaunchedEffect(s.activeFamily) { vm.people.loadPeoplePermissions() }
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("People & permissions", fontWeight = FontWeight.SemiBold)
@@ -58,7 +58,7 @@ internal fun PeoplePermissionsSection(vm: AppViewModel, s: UiState) {
                 s.familyRoles.forEach { entry ->
                     val manageable = !entry.can.isEmpty
                     Row(
-                        Modifier.fillMaxWidth().then(if (manageable) Modifier.clickable { vm.openPerson(entry.memberHex) } else Modifier),
+                        Modifier.fillMaxWidth().then(if (manageable) Modifier.clickable { vm.people.openPerson(entry.memberHex) } else Modifier),
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Column(Modifier.weight(1f)) {
@@ -100,7 +100,7 @@ internal fun PeoplePermissionsSection(vm: AppViewModel, s: UiState) {
                     Text("Household monitoring: ${if (monitoring.enabled) "On" else "Off"}", Modifier.weight(1f))
                     Switch(
                         checked = monitoring.enabled,
-                        onCheckedChange = { vm.setFamilyMonitoring(it) },
+                        onCheckedChange = { vm.people.setFamilyMonitoring(it) },
                         enabled = Capability.CHANGE in s.monitoringCan && !s.isChangingFamilyMonitoring,
                     )
                 }
@@ -145,7 +145,7 @@ internal fun PersonScreen(vm: AppViewModel, s: UiState) {
                                             pendingFledgling = true
                                         } else {
                                             pendingFledgling = false
-                                            vm.setFamilyRole(target.memberHex, role)
+                                            vm.people.setFamilyRole(target.memberHex, role)
                                         }
                                     },
                                     enabled = !s.isFamilyAdminBusy,
@@ -161,7 +161,7 @@ internal fun PersonScreen(vm: AppViewModel, s: UiState) {
                                         selected = target.sponsorHex?.equals(sponsor.memberHex, ignoreCase = true) == true,
                                         onClick = {
                                             pendingFledgling = false
-                                            vm.setFamilyRole(target.memberHex, "fledgling", sponsor.memberHex)
+                                            vm.people.setFamilyRole(target.memberHex, "fledgling", sponsor.memberHex)
                                         },
                                         enabled = !s.isFamilyAdminBusy,
                                     )
@@ -198,7 +198,7 @@ internal fun PersonScreen(vm: AppViewModel, s: UiState) {
                             title = { Text("Revoke this device?") },
                             text = { Text("${device.label.ifBlank { device.devicePubkey.take(12) }} will no longer be trusted for ${vm.memberDisplayName(target.memberHex)}. Only the founder can revoke a device.") },
                             confirmButton = {
-                                TextButton(onClick = { pendingRevokeDevice = null; vm.revokeDevice(target.memberHex, device) }) { Text("Revoke device") }
+                                TextButton(onClick = { pendingRevokeDevice = null; vm.people.revokeDevice(target.memberHex, device) }) { Text("Revoke device") }
                             },
                             dismissButton = { TextButton(onClick = { pendingRevokeDevice = null }) { Text("Cancel") } },
                         )
@@ -220,7 +220,7 @@ internal fun PersonScreen(vm: AppViewModel, s: UiState) {
                             title = { Text("Remove ${vm.memberDisplayName(target.memberHex)} from the household?") },
                             text = { Text("They will no longer be part of this household.") },
                             confirmButton = {
-                                TextButton(onClick = { showRemoveConfirmation = false; vm.removeFamilyMember(target.memberHex) }) { Text("Remove from household") }
+                                TextButton(onClick = { showRemoveConfirmation = false; vm.people.removeFamilyMember(target.memberHex) }) { Text("Remove from household") }
                             },
                             dismissButton = { TextButton(onClick = { showRemoveConfirmation = false }) { Text("Cancel") } },
                         )
@@ -230,12 +230,12 @@ internal fun PersonScreen(vm: AppViewModel, s: UiState) {
                         Text("Monitoring", fontWeight = FontWeight.SemiBold)
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Text("Monitored", Modifier.weight(1f))
-                            Switch(checked = state.monitored, onCheckedChange = { vm.setFamilyMonitored(target.memberHex, it) })
+                            Switch(checked = state.monitored, onCheckedChange = { vm.people.setFamilyMonitored(target.memberHex, it) })
                         }
                         Text("Visibility level", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         VisibilityLevel.entries.forEach { level ->
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                RadioButton(selected = state.storedLevel == level, onClick = { vm.setFamilyVisibilityLevel(target.memberHex, level) })
+                                RadioButton(selected = state.storedLevel == level, onClick = { vm.people.setFamilyVisibilityLevel(target.memberHex, level) })
                                 Text(level.displayName)
                             }
                         }
@@ -244,7 +244,7 @@ internal fun PersonScreen(vm: AppViewModel, s: UiState) {
                         s.familyVisibilityNotice?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                     }
                     if (Capability.MONITOR in target.can) {
-                        Button(onClick = { vm.openMonitoringMember(target.memberHex) }, modifier = Modifier.fillMaxWidth()) { Text("Messages") }
+                        Button(onClick = { vm.monitoring.openMonitoringMember(target.memberHex) }, modifier = Modifier.fillMaxWidth()) { Text("Messages") }
                     }
                 }
             }

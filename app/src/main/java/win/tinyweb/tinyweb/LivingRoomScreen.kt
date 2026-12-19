@@ -66,13 +66,13 @@ private fun ShelfList(vm: AppViewModel, s: UiState) {
         androidx.activity.result.contract.ActivityResultContracts.GetContent(),
     ) { uri ->
         if (uri != null) {
-            vm.addVideo(uri, addTitle, addKind, addShow, addSeason.toIntOrNull() ?: 0, addEpisode.toIntOrNull() ?: 0)
+            vm.watch.addVideo(uri, addTitle, addKind, addShow, addSeason.toIntOrNull() ?: 0, addEpisode.toIntOrNull() ?: 0)
         }
     }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("On the shelf", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-            IconButton(onClick = { vm.loadWatch() }, enabled = !s.busy) { Icon(Icons.Filled.Refresh, contentDescription = "Refresh") }
+            IconButton(onClick = { vm.watch.loadWatch() }, enabled = !s.busy) { Icon(Icons.Filled.Refresh, contentDescription = "Refresh") }
         }
         Text(
             "Everything on the shelf is watched together on the TV.",
@@ -86,7 +86,7 @@ private fun ShelfList(vm: AppViewModel, s: UiState) {
         s.watchItems.forEach { item ->
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 WatchPickerRow(s, item, onClick = null, contentColor = MaterialTheme.colorScheme.onSurface)
-                if (Capability.DELETE in item.can) TextButton(onClick = { vm.deleteWatchItem(item) }, enabled = !s.busy) {
+                if (Capability.DELETE in item.can) TextButton(onClick = { vm.watch.deleteWatchItem(item) }, enabled = !s.busy) {
                     Icon(Icons.Filled.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
                     Text("Delete from shelf", modifier = Modifier.padding(start = 6.dp))
                 }
@@ -119,7 +119,7 @@ private fun ShelfList(vm: AppViewModel, s: UiState) {
                 color = if (s.watchAdd.phase == "failed") MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
             )
             if (s.watchAdd.phase == "done" || s.watchAdd.phase == "failed") {
-                TextButton(onClick = { vm.clearWatchAdd() }) { Text("Dismiss") }
+                TextButton(onClick = { vm.watch.clearWatchAdd() }) { Text("Dismiss") }
             }
         }
     }
@@ -168,7 +168,7 @@ private fun TvCard(vm: AppViewModel, s: UiState) {
             }
         } else {
             Row(
-                Modifier.fillMaxWidth().clickable { vm.sitOnCouch(); vm.openTvPlayer() },
+                Modifier.fillMaxWidth().clickable { vm.watch.sitOnCouch(); vm.watch.openTvPlayer() },
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 val poster = item?.let { s.posters[it.posterBlobHex.lowercase()] }
@@ -220,7 +220,7 @@ private fun TvCard(vm: AppViewModel, s: UiState) {
             }
             if (s.watchItems.isEmpty()) Text("Nothing on the shelf yet — add a video from the shelf below.")
             s.watchItems.forEach { pickerItem ->
-                WatchPickerRow(s, pickerItem, onClick = { showPicker = false; vm.turnOnTv(pickerItem) }, contentColor = MaterialTheme.colorScheme.onSurface)
+                WatchPickerRow(s, pickerItem, onClick = { showPicker = false; vm.watch.turnOnTv(pickerItem) }, contentColor = MaterialTheme.colorScheme.onSurface)
             }
         }
     }

@@ -28,7 +28,7 @@ class WatchAddRemovalTest {
 
     @Test
     fun viewModelHasAddAndDeleteEntryPoints() {
-        val methods = AppViewModel::class.java.declaredMethods.map { it.name }
+        val methods = WatchController::class.java.declaredMethods.map { it.name }
         assertTrue("addVideo" in methods)
         assertTrue("clearWatchAdd" in methods)
         assertTrue("deleteWatchItem" in methods)

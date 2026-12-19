@@ -60,18 +60,18 @@ class FamilyAdminUiTest {
         val main = screenSources()
         // Monitoring master switch (founder-only Toggle).
         assertTrue(main.contains("Household monitoring:"))
-        assertTrue(main.contains("vm.setFamilyMonitoring(it)"))
+        assertTrue(main.contains("vm.people.setFamilyMonitoring(it)"))
         assertTrue(main.contains("Only the founder can change this."))
         // Role picker + sponsor picker + removal on the person page.
         assertTrue(main.contains("target.can.assignableRoles"))
-        assertTrue(main.contains("vm.setFamilyRole(target.memberHex"))
+        assertTrue(main.contains("vm.people.setFamilyRole(target.memberHex"))
         assertTrue(main.contains("Remove from household"))
-        assertTrue(main.contains("vm.removeFamilyMember(target.memberHex)"))
+        assertTrue(main.contains("vm.people.removeFamilyMember(target.memberHex)"))
         // Read-only device lists.
         assertTrue(main.contains("Your devices"))
         assertTrue(main.contains("No devices found."))
         // Household name write.
         assertTrue(main.contains("Save household name"))
-        assertTrue(main.contains("vm.setHouseholdName(householdNameDraft)"))
+        assertTrue(main.contains("vm.people.setHouseholdName(householdNameDraft)"))
     }
 }

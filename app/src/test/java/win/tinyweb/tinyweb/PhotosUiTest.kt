@@ -188,7 +188,7 @@ class PhotosUiTest {
     assertTrue(vm.contains("PhotoWallSeen.unseenCount"))
     assertTrue(vm.contains("HumanError.forThrowable(e)"))
     // Living Room entry refreshes photo posts, mirroring iOS.
-    assertTrue(vm.contains("fun openLivingRoom() { _state.update { it.copy(screen = Screen.LIVING_ROOM) }; loadHouse(); loadWatch(); loadTv(); startTvPolling(); photos.refreshPhotoPosts() }"))
+    assertTrue(vm.contains("fun openLivingRoom() { _state.update { it.copy(screen = Screen.LIVING_ROOM) }; loadHouse(); watch.loadWatch(); watch.loadTv(); watch.startTvPolling(); photos.refreshPhotoPosts() }"))
   }
 
   @Test

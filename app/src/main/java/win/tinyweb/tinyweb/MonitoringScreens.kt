@@ -44,7 +44,7 @@ internal fun MonitoringMemberScreen(vm: AppViewModel, s: UiState) {
     val level = s.monitoringLevel
     val searchResults = if (monitoringShowsContents(level) && query.isNotBlank()) monitoringSearchResults(query, s.monitoringFeed, s.monitoringTexts) else emptyList()
     Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        BackTitleRow(s.monitoringMemberName) { vm.backToPerson() }
+        BackTitleRow(s.monitoringMemberName) { vm.monitoring.backToPerson() }
         Card(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("Messages of ${s.monitoringMemberName}", fontWeight = FontWeight.SemiBold)
@@ -79,7 +79,7 @@ internal fun MonitoringMemberScreen(vm: AppViewModel, s: UiState) {
                     if (query.isNotBlank() && monitoringShowsContents(level)) {
                         searchResults.forEach { record ->
                             Column(Modifier.fillMaxWidth().clickable {
-                                vm.openMonitoringThread(record.groupId ?: "", targetRecordId = record.id)
+                                vm.monitoring.openMonitoringThread(record.groupId ?: "", targetRecordId = record.id)
                             }) {
                                 Text(s.monitoringTexts[record.id] ?: "", maxLines = 2)
                                 Text(monitoringDate(record.timestamp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -89,7 +89,7 @@ internal fun MonitoringMemberScreen(vm: AppViewModel, s: UiState) {
                     } else {
                         MonitoringLogic.sortedConversations(s.monitoringConversations).forEach { conversation ->
                             Row(Modifier.fillMaxWidth().clickable {
-                                vm.openMonitoringThread(conversation.groupId)
+                                vm.monitoring.openMonitoringThread(conversation.groupId)
                             }, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Column(Modifier.weight(1f)) {
                                     Text(conversation.counterparties.joinToString(", ") { vm.memberDisplayName(it) }, fontWeight = FontWeight.SemiBold)
@@ -114,7 +114,7 @@ private fun MonitoringFlagRow(vm: AppViewModel, s: UiState, flag: MonitoringFlag
     Row(Modifier.fillMaxWidth().clickable {
         val groupId = flag.groupId
         when {
-            groupId != null -> vm.openMonitoringThread(groupId, targetMessageId = flag.messageId.stringValue, targetIsJumpable = flag.canJumpToMessage)
+            groupId != null -> vm.monitoring.openMonitoringThread(groupId, targetMessageId = flag.messageId.stringValue, targetIsJumpable = flag.canJumpToMessage)
             !isFull -> onContentsOff()
             else -> Unit
         }
@@ -132,15 +132,15 @@ private fun MonitoringFlagRow(vm: AppViewModel, s: UiState, flag: MonitoringFlag
 @Composable
 internal fun MonitoringThreadScreen(vm: AppViewModel, s: UiState) {
     LaunchedEffect(s.monitoringHighlightId) {
-        if (s.monitoringHighlightId != null) { delay(2500); vm.clearMonitoringHighlight() }
+        if (s.monitoringHighlightId != null) { delay(2500); vm.monitoring.clearMonitoringHighlight() }
     }
     Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        BackTitleRow("Messages") { vm.backToMonitoringMember() }
+        BackTitleRow("Messages") { vm.monitoring.backToMonitoringMember() }
         if (!monitoringShowsContents(s.monitoringLevel)) {
             Card(Modifier.fillMaxWidth()) { Text("Message contents are off at this level.", Modifier.padding(12.dp)) }
         } else {
             if (!s.monitoringThreadReachedStart && s.monitoringThreadRecords.isNotEmpty()) {
-                OutlinedButton(onClick = { vm.loadMonitoringOlder() }, modifier = Modifier.fillMaxWidth()) { Text("Load older messages") }
+                OutlinedButton(onClick = { vm.monitoring.loadMonitoringOlder() }, modifier = Modifier.fillMaxWidth()) { Text("Load older messages") }
             }
             s.monitoringThreadNote?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
             s.monitoringThreadError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
