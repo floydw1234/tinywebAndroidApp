@@ -207,6 +207,26 @@ class CapabilitiesModelTest {
     }
 
     @Test
+    fun takingTheRemotePutsItOnThisPhoneAndLeavesTheFilmAlone() {
+        answers["/a/family/roles"] = roles("super_user")
+        val film = "07".repeat(16); val session = "01".repeat(16)
+        answers["/a/watch/tv"] = """{"capabilities":{"can_take_remote":true},"item_id":"$film","status":"paused","position_seconds":42,"playback_rate":1.5,"stamped_at":1,"remote_member_pubkey":"$kid","remote_device_pubkey":"$kid","session_id":"$session","updated_at":1,"actor_member_pubkey":"$kid","actor_device_pubkey":"$kid"}"""
+        answers["/a/content/submit"] = "{}"
+        val model = phone().current.value
+        model.rolesIn()
+        model.loadTv()
+        eventually("tv") { model.state.value.tvState?.isOn == true }
+        assertTrue(Capability.TAKE_REMOTE in model.state.value.tvState!!.can)
+        model.takeRemote()
+        eventually("sent") { server.asked.contains("POST /a/content/submit") }
+        val envelope = win.tinyweb.wire.Envelope.parse(server.sentBytes.single { it.first == "/a/content/submit" }.second)
+        val to = win.tinyweb.wire.TvState.parse(envelope.payloadCiphertext)
+        assertEquals(me.identity.memberHex() to me.identity.deviceHex(), win.tinyweb.wire.Hex.encode(to.remoteMemberPubkey) to win.tinyweb.wire.Hex.encode(to.remoteDevicePubkey))
+        assertEquals(listOf(film, session), listOf(to.itemId, to.sessionId).map { win.tinyweb.wire.Hex.encode(it) })
+        assertEquals(Triple("paused", 42L, 1.5), Triple(to.status, to.positionSeconds, to.playbackRate))
+    }
+
+    @Test
     fun noScreenWorksOutWhoMayDoWhat() {
         val screens = listOf("src/main", "app/src/main").map { File("$it/java/win/tinyweb/tinyweb/MainActivity.kt") }.first { it.exists() }.readText()
         assertEquals(emptyList<String>(), Regex("""vm\.(?:is|iAm|can)\w*(?:Founder|Admin|Parent)\w*\(""").findAll(screens).map { it.value }.toList())

@@ -18,6 +18,8 @@ class LocalBox(private val answer: (path: String) -> String?) {
     val asked = CopyOnWriteArrayList<String>()
     /** Every body sent, with the path it went to. */
     val sent = CopyOnWriteArrayList<Pair<String, String>>()
+    /** The same bodies as they came, for the ones that are not text. */
+    val sentBytes = CopyOnWriteArrayList<Pair<String, ByteArray>>()
     /** Every request target, query included, as `METHOD /path?query`. */
     val targets = CopyOnWriteArrayList<String>()
 
@@ -48,17 +50,17 @@ class LocalBox(private val answer: (path: String) -> String?) {
             if (header.isEmpty()) break
             if (header.startsWith("content-length:", ignoreCase = true)) length = header.substringAfter(":").trim().toInt()
         }
-        val sentBytes = ByteArray(length) { input.read().toByte() }
+        val body = ByteArray(length) { input.read().toByte() }
         val path = request[1].substringBefore('?')
-        if (length > 0) sent.add(path to String(sentBytes, Charsets.UTF_8))
+        if (length > 0) { sent.add(path to String(body, Charsets.UTF_8)); sentBytes.add(path to body) }
         asked.add("${request[0]} $path")
         targets.add("${request[0]} ${request[1]}")
         val answer = answer(path)
         val refused = answer?.startsWith(REFUSED) == true
-        val body = answer?.removePrefix(REFUSED)
-        val bytes = (body ?: """{"error":"not here"}""").toByteArray()
+        val reply = answer?.removePrefix(REFUSED)
+        val bytes = (reply ?: """{"error":"not here"}""").toByteArray()
         client.getOutputStream().apply {
-            write("HTTP/1.1 ${if (body == null) "404 Not Found" else if (refused) "403 Forbidden" else "200 OK"}\r\nContent-Type: application/json\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n".toByteArray())
+            write("HTTP/1.1 ${if (reply == null) "404 Not Found" else if (refused) "403 Forbidden" else "200 OK"}\r\nContent-Type: application/json\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n".toByteArray())
             write(bytes); flush()
         }
     }

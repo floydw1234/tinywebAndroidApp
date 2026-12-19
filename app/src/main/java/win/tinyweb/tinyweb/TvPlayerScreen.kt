@@ -87,6 +87,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import win.tinyweb.wire.Capability
 import win.tinyweb.wire.TvMath
 import win.tinyweb.wire.WatchItem
 import win.tinyweb.wire.WatchMath
@@ -178,6 +179,18 @@ private fun ChromeRoundButton(icon: androidx.compose.ui.graphics.vector.ImageVec
         onClick = onClick, modifier = Modifier.size(36.dp),
         colors = IconButtonDefaults.filledIconButtonColors(containerColor = Color.White.copy(alpha = 0.18f), contentColor = Color.White),
     ) { Icon(icon, contentDescription = label, modifier = Modifier.size(20.dp)) }
+}
+
+/** A glass pill with an icon and a few words. */
+@Composable
+private fun ChromePill(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, onClick: () -> Unit) {
+    Row(
+        Modifier.clip(CircleShape).background(Color.White.copy(alpha = 0.18f)).clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+        Text(label, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = Color.White)
+    }
 }
 
 /** Capsule seek track: buffered segment behind, played segment + thumb, one publish on release. */
@@ -752,23 +765,16 @@ fun TvPlayerScreen(vm: AppViewModel, s: UiState) {
                     } else {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             Text("Remote: ${nameOf(tv.remoteMemberHex)}", style = MaterialTheme.typography.bodySmall, color = Color.White.copy(alpha = 0.85f), modifier = Modifier.weight(1f))
-                            Row(
-                                Modifier.clip(CircleShape).background(Color.White.copy(alpha = 0.18f)).clickable { note(); vm.askForRemote() }.padding(horizontal = 12.dp, vertical = 8.dp),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Icon(Icons.Filled.PanTool, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
-                                Text("Ask for the remote", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = Color.White)
-                            }
-                            Box {
-                                IconButton(onClick = { note(); overflowOpen = true }) { Icon(Icons.Filled.MoreVert, contentDescription = "More", tint = Color.White) }
-                                DropdownMenu(expanded = overflowOpen, onDismissRequest = { overflowOpen = false }) {
-                                    val me = s.members.firstOrNull { it.pubkeyHex.equals(meHex, ignoreCase = true) }
-                                    DropdownMenuItem(
-                                        text = { Text("Take the remote") },
-                                        enabled = me != null,
-                                        onClick = { overflowOpen = false; if (me != null) vm.passRemoteTo(me) },
-                                    )
+                            if (Capability.TAKE_REMOTE in tv.can) {
+                                ChromePill(Icons.Filled.SwapHoriz, "Take the remote") { note(); vm.takeRemote() }
+                                Box {
+                                    IconButton(onClick = { note(); overflowOpen = true }) { Icon(Icons.Filled.MoreVert, contentDescription = "More", tint = Color.White) }
+                                    DropdownMenu(expanded = overflowOpen, onDismissRequest = { overflowOpen = false }) {
+                                        DropdownMenuItem(text = { Text("Ask for the remote") }, onClick = { overflowOpen = false; vm.askForRemote() })
+                                    }
                                 }
+                            } else {
+                                ChromePill(Icons.Filled.PanTool, "Ask for the remote") { note(); vm.askForRemote() }
                             }
                         }
                     }
