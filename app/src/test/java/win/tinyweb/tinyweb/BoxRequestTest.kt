@@ -80,7 +80,7 @@ class BoxRequestTest {
         model.eventually("message") { it.error != null && !it.busy }
         model.createEvent("Picnic", 100, 200) { cleared += "event" }
         model.eventually("event") { it.error != null && !it.busy }
-        model.sendGameChat(member, "gg") { cleared += "game chat" }
+        model.games.sendGameChat(member, "gg") { cleared += "game chat" }
         model.eventually("game chat") { it.error != null && !it.busy }
         model.sendFeedComment(member, "nice") { cleared += "comment" }
         model.eventually("comment") { it.feedCommentErrors.isNotEmpty() && it.feedCommentPosting.isEmpty() }
@@ -93,7 +93,7 @@ class BoxRequestTest {
             listOf("src/main", "app/src/main").map { File("$it/java/win/tinyweb/tinyweb/$name") }.first { it.exists() }.readText()
         }
         for (call in listOf("sendMessage", "sendFeedComment", "sendGameChat", "sendCouchChat", "createEvent", "updateEvent", "createChore", "postTelephonePhrase", "postPromptGuess")) {
-            val uses = Regex("""vm\.$call\([^\n]*""").findAll(screens).map { it.value }.filter { "emoji" !in it }.toList()
+            val uses = Regex("""vm\.(?:games\.)?$call\([^\n]*""").findAll(screens).map { it.value }.filter { "emoji" !in it }.toList()
             assertTrue("$call is used", uses.isNotEmpty())
             uses.forEach { assertTrue("$call must clear from its callback: $it", Regex("""\) \{ (if \(|onDismiss\(\))""").containsMatchIn(it)) }
         }
@@ -119,20 +119,22 @@ class BoxRequestTest {
         "loadPeoplePermissions", "loadRemoteInviteState", "loadSyncStatus",
         "loadTelephoneDrawing", "loadTvInternal", "loadWatch",
         "locateMonitoringTarget", "pushFamilyRosterInternal", "reconcileGroupMesh",
-        "reconcileTvAutoOff", "refreshGamesInternal", "refreshGroupCallNotes",
+        "reconcileTvAutoOff", "refreshGroupCallNotes",
         "refreshGroupCallNotesSuspending", "refreshHostPendingVisits", "refreshLobbyPresenceSuspending",
-        "refreshMissedNotes", "refreshPhotoPostsInternal", "refreshRemoteInviteStatus",
+        "refreshMissedNotes", "refreshNow", "refreshPhotoPostsInternal", "refreshRemoteInviteStatus",
         "rereadPermissions", "resolveChatMedia", "saveWatchProgress", "sendSignal",
         "startCallPolling",
     )
 
     @Test
     fun noNewSilentStopWithoutAnIdentity() {
-        val file = listOf("src/main", "app/src/main").map { File("$it/java/win/tinyweb/tinyweb/AppViewModel.kt") }.first { it.exists() }
+        val files = listOf("AppViewModel.kt", "GamesController.kt").map { name ->
+            listOf("src/main", "app/src/main").map { File("$it/java/win/tinyweb/tinyweb/$name") }.first { it.exists() }
+        }
         val name = Regex("""\bfun (?:<\w+> )?(\w+)\(""")
         var function = ""
         val quiet = mutableSetOf<String>()
-        for (line in file.readLines()) {
+        for (line in files.flatMap { it.readLines() }) {
             name.find(line)?.let { function = it.groupValues[1] }
             if ("identity() ?: return" in line) quiet += function
         }

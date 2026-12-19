@@ -78,7 +78,7 @@ class GameRoomRedesignTest {
   @Test
   fun tableCardsShowPlayOrWatchOnOpenMatchAction() {
     val row = section(source("MainActivity.kt"), "GameTableRow")
-    assertTrue(row.contains("vm.openGame(g.gameIdHex)"))
+    assertTrue(row.contains("vm.games.openGame(g.gameIdHex)"))
     assertTrue(row.contains("if (iPlay) \"Play\" else \"Watch\""))
     assertTrue(row.contains("gameStatusText(s, g)"))
   }
@@ -100,15 +100,15 @@ class GameRoomRedesignTest {
     val main = source("MainActivity.kt")
     val compact = section(main, "TrophyShelf")
     assertTrue(compact.contains("\"See all\""))
-    assertTrue(compact.contains("vm.openTrophyShelf()"))
+    assertTrue(compact.contains("vm.games.openTrophyShelf()"))
     assertFalse(compact.contains("recentResults"))
     val data = section(main, "trophyShelfData")
     assertTrue(data.contains("leads the family cup"))
     val detail = section(main, "TrophyShelfDetailScreen")
     assertTrue(detail.contains("data.lines"))
     assertTrue(detail.contains("data.recentResults"))
-    assertTrue(detail.contains("vm.backToGameRoom()"))
-    val vm = source("AppViewModel.kt")
+    assertTrue(detail.contains("vm.games.backToRoom()"))
+    val vm = source("GamesController.kt")
     assertTrue(vm.contains("fun openTrophyShelf()"))
     assertTrue(vm.contains("Screen.TROPHY_SHELF"))
     assertTrue(source("Navigation.kt").contains("Screen.TROPHY_SHELF -> BackAction.OpenGameRoom"))
@@ -186,7 +186,7 @@ class GameRoomRedesignTest {
 
   @Test
   fun everySetOutSiteRoutesThroughNamedGameErrorHelper() {
-    val vm = source("AppViewModel.kt")
+    val vm = source("GamesController.kt")
     assertTrue(vm.contains("private fun surfaceSetOutError"))
     assertTrue(vm.contains("setOutErrorMessage(error, gameName)"))
     assertEquals(7, Regex("runSetOut\\(").findAll(vm).count())
@@ -198,7 +198,7 @@ class GameRoomRedesignTest {
     val generic = vm.substring(vm.indexOf("private fun setOut(gameKind"))
     assertTrue(generic.lineSequence().first().contains("runSetOut(gameKindTitle(gameKind))"))
     listOf("setOutTelephone", "setOutTrivia", "setOutPromptGame", "setOutTournament").forEach { name ->
-      assertFalse(vmFunction(vm, name).contains("= run {"))
+      assertFalse(vmFunction(vm, name).contains("run {"))
     }
   }
 

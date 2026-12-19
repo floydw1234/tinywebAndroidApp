@@ -997,7 +997,7 @@ private fun HouseScreen(vm: AppViewModel, s: UiState) {
                 Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
-        if (ClanSpaces.showsGames(vm.isClan())) GlassRoomCard(onClick = { vm.openGameRoom() }, modifier = Modifier.fillMaxWidth()) {
+        if (ClanSpaces.showsGames(vm.isClan())) GlassRoomCard(onClick = { vm.games.openRoom() }, modifier = Modifier.fillMaxWidth()) {
             // The iPhone's card: game controller icon and
             // its dynamic subtitle, word for word.
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -3898,7 +3898,7 @@ private fun GameTableRow(vm: AppViewModel, s: UiState, g: win.tinyweb.wire.Folde
     }
     val meHex = s.identity?.memberHex()
     val iPlay = meHex != null && g.players.any { it.equals(meHex, ignoreCase = true) }
-    Card(onClick = { vm.openGame(g.gameIdHex) }, modifier = Modifier.fillMaxWidth()) {
+    Card(onClick = { vm.games.openGame(g.gameIdHex) }, modifier = Modifier.fillMaxWidth()) {
         Row(
             Modifier.padding(14.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -3980,7 +3980,7 @@ private fun TrophyShelf(vm: AppViewModel, s: UiState) {
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             data.leaderLine?.let { Text(it, fontWeight = FontWeight.SemiBold) }
-            TextButton(onClick = { vm.openTrophyShelf() }) { Text("See all") }
+            TextButton(onClick = { vm.games.openTrophyShelf() }) { Text("See all") }
         }
     }
 }
@@ -3999,7 +3999,7 @@ private fun TrophyShelfDetailScreen(vm: AppViewModel, s: UiState) {
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = { vm.backToGameRoom() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
+            IconButton(onClick = { vm.games.backToRoom() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
             Text("Trophy shelf", style = MaterialTheme.typography.titleLarge)
         }
         data.leaderLine?.let { Text(it, fontWeight = FontWeight.SemiBold) }
@@ -4225,7 +4225,7 @@ private fun GameRoomScreen(vm: AppViewModel, s: UiState) {
                     val chosen = s.members.filter { tournamentPicks.contains(it.pubkeyHex) }
                     pickingFor = null
                     tournamentPicks = emptySet()
-                    vm.setOutTournament(tournamentBracketKind, chosen)
+                    vm.games.setOutTournament(tournamentBracketKind, chosen)
                 },
                 enabled = tournamentPicks.isNotEmpty(),
                 modifier = Modifier.fillMaxWidth(),
@@ -4256,7 +4256,7 @@ private fun GameRoomScreen(vm: AppViewModel, s: UiState) {
                     val chosen = s.members.filter { triviaPicks.contains(it.pubkeyHex) }
                     pickingFor = null
                     triviaPicks = emptySet()
-                    vm.setOutTrivia(chosen)
+                    vm.games.setOutTrivia(chosen)
                 },
                 enabled = triviaPicks.isNotEmpty(),
                 modifier = Modifier.fillMaxWidth(),
@@ -4292,7 +4292,7 @@ private fun GameRoomScreen(vm: AppViewModel, s: UiState) {
                     val theKind = kind
                     pickingFor = null
                     promptPicks = emptySet()
-                    vm.setOutPromptGame(theKind, chosen)
+                    vm.games.setOutPromptGame(theKind, chosen)
                 },
                 enabled = promptPicks.size >= 2,
                 modifier = Modifier.fillMaxWidth(),
@@ -4323,7 +4323,7 @@ private fun GameRoomScreen(vm: AppViewModel, s: UiState) {
                     val chosen = s.members.filter { telephonePicks.contains(it.pubkeyHex) }
                     pickingFor = null
                     telephonePicks = emptySet()
-                    vm.setOutTelephone(chosen)
+                    vm.games.setOutTelephone(chosen)
                 },
                 enabled = telephonePicks.size >= win.tinyweb.wire.Telephone.MIN_PLAYERS - 1,
                 modifier = Modifier.fillMaxWidth(),
@@ -4354,7 +4354,7 @@ private fun GameRoomScreen(vm: AppViewModel, s: UiState) {
                     val chosen = s.members.filter { yahtzeePicks.contains(it.pubkeyHex) }
                     pickingFor = null
                     yahtzeePicks = emptySet()
-                    vm.setOutYahtzee(chosen)
+                    vm.games.setOutYahtzee(chosen)
                 },
                 enabled = yahtzeePicks.isNotEmpty(),
                 modifier = Modifier.fillMaxWidth(),
@@ -4369,13 +4369,13 @@ private fun GameRoomScreen(vm: AppViewModel, s: UiState) {
                         onClick = {
                             pickingFor = null
                             when (kind) {
-                                "chess" -> vm.setOutChess(m)
-                                "connectfour" -> vm.setOutConnectFour(m)
-                                "dominoes" -> vm.setOutDominoes(m)
-                                "backgammon" -> vm.setOutBackgammon(m)
-                                "battleship" -> vm.setOutBattleship(m)
-                                "crazyeights" -> vm.setOutCrazyEights(m)
-                                else -> vm.setOutCheckers(m)
+                                "chess" -> vm.games.setOutChess(m)
+                                "connectfour" -> vm.games.setOutConnectFour(m)
+                                "dominoes" -> vm.games.setOutDominoes(m)
+                                "backgammon" -> vm.games.setOutBackgammon(m)
+                                "battleship" -> vm.games.setOutBattleship(m)
+                                "crazyeights" -> vm.games.setOutCrazyEights(m)
+                                else -> vm.games.setOutCheckers(m)
                             }
                         },
                         modifier = Modifier.fillMaxWidth(),
@@ -4509,7 +4509,7 @@ private fun YahtzeeBoard(vm: AppViewModel, s: UiState, g: win.tinyweb.wire.Folde
                             holdMask = mask
                         }
                         holds = emptySet()
-                        vm.rollYahtzee(g, rollDice, holdMask)
+                        vm.games.rollYahtzee(g, rollDice, holdMask)
                     },
                     enabled = myTurn && y.rollsUsed < win.tinyweb.wire.Yahtzee.ROLLS_PER_TURN,
                     modifier = Modifier.fillMaxWidth(),
@@ -4521,7 +4521,7 @@ private fun YahtzeeBoard(vm: AppViewModel, s: UiState, g: win.tinyweb.wire.Folde
                         val used = card[category] != null
                         val jokerBlocked = !used && win.tinyweb.wire.Yahtzee.violatesJokerRule(dice, category, card)
                         OutlinedButton(
-                            onClick = { vm.scoreYahtzee(g, category) },
+                            onClick = { vm.games.scoreYahtzee(g, category) },
                             enabled = !used && !jokerBlocked,
                             modifier = Modifier.fillMaxWidth(),
                         ) {
@@ -4638,7 +4638,7 @@ private fun CheckersBoard(vm: AppViewModel, s: UiState, g: win.tinyweb.wire.Fold
         val isComplete = legal.any { it == path } &&
             legal.none { it.size > path.size && it.subList(0, path.size) == path }
         if (isComplete) {
-            vm.makeGameMove(g, path)
+            vm.games.makeGameMove(g, path)
             path = emptyList()
         }
     }
@@ -4768,7 +4768,7 @@ private fun ChessBoard(vm: AppViewModel, s: UiState, g: win.tinyweb.wire.FoldedG
     fun post(move: win.tinyweb.wire.Chess.Move) {
         selected = null
         pendingPromo = null
-        vm.makeChessMove(g, move)
+        vm.games.makeChessMove(g, move)
     }
     fun tap(sq: Int) {
         if (!myTurn) return
@@ -4889,7 +4889,7 @@ private fun ConnectFourBoard(vm: AppViewModel, s: UiState, g: win.tinyweb.wire.F
                         Modifier.weight(1f).aspectRatio(1f)
                             .background(Color.White.copy(alpha = 0.92f), CircleShape)
                             .clickable(enabled = myTurn && legal.contains(col)) {
-                                vm.makeConnectFourMove(g, col)
+                                vm.games.makeConnectFourMove(g, col)
                             },
                         contentAlignment = androidx.compose.ui.Alignment.Center,
                     ) {
@@ -5049,19 +5049,19 @@ private fun DominoesBoard(vm: AppViewModel, s: UiState, g: win.tinyweb.wire.Fold
                         if (d.chain.isEmpty()) {
                             Button(onClick = {
                                 selectedTile = null
-                                vm.makeDominoMove(g, win.tinyweb.wire.Dominoes.Move(sel, 0))
+                                vm.games.makeDominoMove(g, win.tinyweb.wire.Dominoes.Move(sel, 0))
                             }) { IconText(Icons.Filled.PlayArrow, "Lead with it") }
                         } else {
                             if (d.canPlay(mySeat, sel, 0)) {
                                 Button(onClick = {
                                     selectedTile = null
-                                    vm.makeDominoMove(g, win.tinyweb.wire.Dominoes.Move(sel, 0))
+                                    vm.games.makeDominoMove(g, win.tinyweb.wire.Dominoes.Move(sel, 0))
                                 }) { IconText(Icons.Filled.PlayArrow, "Play left") }
                             }
                             if (d.canPlay(mySeat, sel, 1)) {
                                 Button(onClick = {
                                     selectedTile = null
-                                    vm.makeDominoMove(g, win.tinyweb.wire.Dominoes.Move(sel, 1))
+                                    vm.games.makeDominoMove(g, win.tinyweb.wire.Dominoes.Move(sel, 1))
                                 }) { IconText(Icons.Filled.PlayArrow, "Play right") }
                             }
                         }
@@ -5070,14 +5070,14 @@ private fun DominoesBoard(vm: AppViewModel, s: UiState, g: win.tinyweb.wire.Fold
                 } else if (playable.isEmpty()) {
                     if (d.boneyard.isNotEmpty()) {
                         Button(onClick = {
-                            vm.makeDominoMove(
+                            vm.games.makeDominoMove(
                                 g,
                                 win.tinyweb.wire.Dominoes.Move(win.tinyweb.wire.Dominoes.DRAW_ACTION),
                             )
                         }) { IconText(Icons.Filled.Add, "Draw a tile") }
                     } else {
                         Button(onClick = {
-                            vm.makeDominoMove(
+                            vm.games.makeDominoMove(
                                 g,
                                 win.tinyweb.wire.Dominoes.Move(win.tinyweb.wire.Dominoes.PASS_ACTION),
                             )
@@ -5179,7 +5179,7 @@ private fun BackgammonBoard(vm: AppViewModel, s: UiState, g: win.tinyweb.wire.Fo
     val bottomRow = if (mySeat == 1) (23 downTo 12).toList() else (11 downTo 0).toList()
     fun post(move: win.tinyweb.wire.Backgammon.Move) {
         selectedFrom = null
-        vm.makeBackgammonMove(g, move)
+        vm.games.makeBackgammonMove(g, move)
     }
     fun tap(point: Int) {
         if (!myTurn) return
@@ -5266,7 +5266,7 @@ private fun BackgammonBoard(vm: AppViewModel, s: UiState, g: win.tinyweb.wire.Fo
                 if (!win.tinyweb.wire.Backgammon.canMove(state)) {
                     Button(onClick = {
                         selectedFrom = null
-                        vm.endBackgammonTurn(g)
+                        vm.games.endBackgammonTurn(g)
                     }) { IconText(Icons.Filled.SkipNext, "End turn") }
                 } else if (selectedFrom == null) {
                     Text(
@@ -5309,7 +5309,7 @@ private fun BattleshipBoard(vm: AppViewModel, s: UiState, g: win.tinyweb.wire.Fo
                 OutlinedButton(onClick = {
                     draftSalt = ByteArray(32) { kotlin.random.Random.nextInt(0, 256).toByte() }
                 }) { IconText(Icons.Filled.Shuffle, "Shuffle") }
-                Button(onClick = { vm.commitBattleship(g, draftSalt, fleet) }) {
+                Button(onClick = { vm.games.commitBattleship(g, draftSalt, fleet) }) {
                     IconText(Icons.Filled.Lock, "Commit this fleet")
                 }
             }
@@ -5330,7 +5330,7 @@ private fun BattleshipBoard(vm: AppViewModel, s: UiState, g: win.tinyweb.wire.Fo
                 "Waiting for both captains to commit their fleets…",
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            val local = if (mySeat >= 0) vm.battleshipLocalFleet(g.gameIdHex) else null
+            val local = if (mySeat >= 0) vm.games.battleshipLocalFleet(g.gameIdHex) else null
             if (local != null) {
                 BattleshipOceanGrid(local.second, emptyList())
             }
@@ -5347,7 +5347,7 @@ private fun BattleshipBoard(vm: AppViewModel, s: UiState, g: win.tinyweb.wire.Fo
                     fontWeight = FontWeight.SemiBold,
                 )
             }
-            val local = if (mySeat >= 0) vm.battleshipLocalFleet(g.gameIdHex) else null
+            val local = if (mySeat >= 0) vm.games.battleshipLocalFleet(g.gameIdHex) else null
             if (local != null && bs.shotsBy.indices.contains(1 - mySeat)) {
                 Text("Your fleet", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                 BattleshipOceanGrid(local.second, bs.shotsBy[1 - mySeat])
@@ -5409,7 +5409,7 @@ private fun BattleshipTargetGrid(
         }
         BattleshipCellData(bg, if (result == null) null else if (result == 0) "·" else "✕") {
             if (bs.shooterToMove == mySeat && byCell[idx] == null) {
-                vm.shootBattleship(g, idx)
+                vm.games.shootBattleship(g, idx)
             }
         }
     }
@@ -5541,7 +5541,7 @@ private fun CrazyEightsBoard(vm: AppViewModel, s: UiState, g: win.tinyweb.wire.F
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                Button(onClick = { vm.commitCrazyEights(g) }, modifier = Modifier.fillMaxWidth()) {
+                Button(onClick = { vm.games.commitCrazyEights(g) }, modifier = Modifier.fillMaxWidth()) {
                     IconText(Icons.Filled.Lock, "Lock in my salt")
                 }
             } else if (ce.commits.any { it == null }) {
@@ -5549,7 +5549,7 @@ private fun CrazyEightsBoard(vm: AppViewModel, s: UiState, g: win.tinyweb.wire.F
                     "Waiting for them to lock in their salt…",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-            } else if (mySeat >= 0 && ce.salts[mySeat] == null && vm.crazySalt(g.gameIdHex) == null) {
+            } else if (mySeat >= 0 && ce.salts[mySeat] == null && vm.games.crazySalt(g.gameIdHex) == null) {
                 Text(
                     "This phone committed a salt but no longer has it — the deck can never be dealt. Resigning is the clean exit.",
                     style = MaterialTheme.typography.bodySmall,
@@ -5604,7 +5604,7 @@ private fun CrazyEightsBoard(vm: AppViewModel, s: UiState, g: win.tinyweb.wire.F
                         OutlinedButton(
                             onClick = {
                                 pendingEight = null
-                                vm.playCrazyCard(g, eight, suit)
+                                vm.games.playCrazyCard(g, eight, suit)
                             },
                             modifier = Modifier.weight(1f),
                         ) { Text(EIGHTS_SUITS[suit]) }
@@ -5624,7 +5624,7 @@ private fun CrazyEightsBoard(vm: AppViewModel, s: UiState, g: win.tinyweb.wire.F
                                 if (win.tinyweb.wire.CrazyEights.isEight(card)) {
                                     pendingEight = card
                                 } else {
-                                    vm.playCrazyCard(g, card, null)
+                                    vm.games.playCrazyCard(g, card, null)
                                 }
                             }
                             .then(if (playable || ce.turnSeat != seat) Modifier else Modifier.alpha(0.45f)),
@@ -5635,11 +5635,11 @@ private fun CrazyEightsBoard(vm: AppViewModel, s: UiState, g: win.tinyweb.wire.F
             }
             if (ce.turnSeat == seat && ce.playableCards(seat).isEmpty()) {
                 if (ce.stock.isNotEmpty()) {
-                    OutlinedButton(onClick = { vm.drawCrazyCard(g) }, modifier = Modifier.fillMaxWidth()) {
+                    OutlinedButton(onClick = { vm.games.drawCrazyCard(g) }, modifier = Modifier.fillMaxWidth()) {
                         IconText(Icons.Filled.Add, "Draw a card")
                     }
                 } else {
-                    OutlinedButton(onClick = { vm.passCrazy(g) }, modifier = Modifier.fillMaxWidth()) {
+                    OutlinedButton(onClick = { vm.games.passCrazy(g) }, modifier = Modifier.fillMaxWidth()) {
                         IconText(Icons.Filled.SkipNext, "No play — pass")
                     }
                 }
@@ -5655,7 +5655,7 @@ private fun TelephoneDrawingImage(vm: AppViewModel, blobIdHex: String) {
     var requested by remember(blobIdHex) { mutableStateOf(false) }
     if (!requested) {
         requested = true
-        vm.loadTelephoneDrawing(blobIdHex) { bytes ->
+        vm.games.loadTelephoneDrawing(blobIdHex) { bytes ->
             if (bytes != null) {
                 bitmap = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
             }
@@ -5834,7 +5834,7 @@ private fun TelephoneBoard(vm: AppViewModel, s: UiState, g: win.tinyweb.wire.Fol
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                TelephoneDrawPad(onDone = { png -> vm.postTelephoneDrawing(g, png) })
+                TelephoneDrawPad(onDone = { png -> vm.games.postTelephoneDrawing(g, png) })
             } else {
                 var phrase by remember(g.gameIdHex, t.books[book].size) { mutableStateOf("") }
                 Text(
@@ -5862,7 +5862,7 @@ private fun TelephoneBoard(vm: AppViewModel, s: UiState, g: win.tinyweb.wire.Fol
                             phrase.codePointCount(0, phrase.length) <= win.tinyweb.wire.Telephone.MAX_PHRASE_LENGTH,
                         onClick = {
                             val sent = phrase
-                            vm.postTelephonePhrase(g, sent) { if (phrase == sent) phrase = "" }
+                            vm.games.postTelephonePhrase(g, sent) { if (phrase == sent) phrase = "" }
                         },
                     ) { IconText(Icons.AutoMirrored.Filled.Send, "Pass the book") }
                 }
@@ -5988,7 +5988,7 @@ private fun TournamentMatchRow(
             }
             val linkedId = match.matchGameIdHex
             if (linkedId != null && match.winnerSeed == null && !match.drew) {
-                OutlinedButton(onClick = { vm.openGame(linkedId) }, modifier = Modifier.fillMaxWidth()) {
+                OutlinedButton(onClick = { vm.games.openGame(linkedId) }, modifier = Modifier.fillMaxWidth()) {
                     IconText(Icons.Filled.PlayArrow, "Go to the match")
                 }
             }
@@ -6003,13 +6003,13 @@ private fun TournamentMatchRow(
                     Button(
                         onClick = {
                             when (kind) {
-                                "chess" -> vm.setOutChess(other)
-                                "connectfour" -> vm.setOutConnectFour(other)
-                                "dominoes" -> vm.setOutDominoes(other)
-                                "backgammon" -> vm.setOutBackgammon(other)
-                                "battleship" -> vm.setOutBattleship(other)
-                                "crazyeights" -> vm.setOutCrazyEights(other)
-                                else -> vm.setOutCheckers(other)
+                                "chess" -> vm.games.setOutChess(other)
+                                "connectfour" -> vm.games.setOutConnectFour(other)
+                                "dominoes" -> vm.games.setOutDominoes(other)
+                                "backgammon" -> vm.games.setOutBackgammon(other)
+                                "battleship" -> vm.games.setOutBattleship(other)
+                                "crazyeights" -> vm.games.setOutCrazyEights(other)
+                                else -> vm.games.setOutCheckers(other)
                             }
                         },
                         modifier = Modifier.fillMaxWidth(),
@@ -6091,7 +6091,7 @@ private fun TriviaBoard(vm: AppViewModel, s: UiState, g: win.tinyweb.wire.Folded
                 val myAnswer = if (mySeat >= 0) t.answers[t.round][mySeat] else -1
                 question.choices.forEachIndexed { i, choice ->
                     OutlinedButton(
-                        onClick = { vm.postTriviaAnswer(g, i) },
+                        onClick = { vm.games.postTriviaAnswer(g, i) },
                         enabled = myAnswer < 0,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
@@ -6104,7 +6104,7 @@ private fun TriviaBoard(vm: AppViewModel, s: UiState, g: win.tinyweb.wire.Folded
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    IconPillButton(Icons.Filled.Done, "Close the round", onClick = { vm.postTriviaClose(g) }, enabled = closeEnabled)
+                    IconPillButton(Icons.Filled.Done, "Close the round", onClick = { vm.games.postTriviaClose(g) }, enabled = closeEnabled)
                 }
                 if (!closeEnabled) {
                     Text(
@@ -6190,7 +6190,7 @@ private fun PromptGameBoard(vm: AppViewModel, s: UiState, g: win.tinyweb.wire.Fo
                 }
                 if (isPictionary) {
                     TelephoneDrawPad(
-                        onDone = { png -> vm.postPromptDrawing(g, png) },
+                        onDone = { png -> vm.games.postPromptDrawing(g, png) },
                         buttonText = "Show the drawing",
                     )
                     Text(
@@ -6199,7 +6199,7 @@ private fun PromptGameBoard(vm: AppViewModel, s: UiState, g: win.tinyweb.wire.Fo
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                IconPillButton(Icons.Filled.Flag, "Give up this turn", onClick = { vm.postPromptGiveUp(g) })
+                IconPillButton(Icons.Filled.Flag, "Give up this turn", onClick = { vm.games.postPromptGiveUp(g) })
             } else {
                 if (isPictionary) {
                     val blobId = pg.drawingBlobIdHex
@@ -6233,7 +6233,7 @@ private fun PromptGameBoard(vm: AppViewModel, s: UiState, g: win.tinyweb.wire.Fo
                         enabled = !s.busy && guess.isNotBlank(),
                         onClick = {
                             val sent = guess
-                            vm.postPromptGuess(g, sent) { if (guess == sent) guess = "" }
+                            vm.games.postPromptGuess(g, sent) { if (guess == sent) guess = "" }
                         },
                         shape = CircleShape,
                     ) { Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Guess") }
@@ -6259,7 +6259,7 @@ private fun GameMatchScreen(vm: AppViewModel, s: UiState) {
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = { vm.backToGameRoom() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
+            IconButton(onClick = { vm.games.backToRoom() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
             Text(gameKindTitle(g?.gameKind ?: "checkers"), style = MaterialTheme.typography.titleLarge)
         }
         if (g == null) {
@@ -6290,7 +6290,7 @@ private fun GameMatchScreen(vm: AppViewModel, s: UiState) {
             if (iPlay && !g.finished) {
                 if (confirmResign) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = { confirmResign = false; vm.resignGame(g) }) { IconText(Icons.Filled.Flag, "Yes, resign") }
+                        Button(onClick = { confirmResign = false; vm.games.resignGame(g) }) { IconText(Icons.Filled.Flag, "Yes, resign") }
                         IconPillButton(Icons.Filled.PlayArrow, "Keep playing", onClick = { confirmResign = false })
                     }
                 } else {
@@ -6304,7 +6304,7 @@ private fun GameMatchScreen(vm: AppViewModel, s: UiState) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 for (emoji in listOf("👏", "😮", "😂", "🔥")) {
                     OutlinedButton(
-                        onClick = { vm.sendGameChat(g.gameIdHex, emoji) },
+                        onClick = { vm.games.sendGameChat(g.gameIdHex, emoji) },
                         modifier = Modifier.weight(1f),
                     ) { Text(emoji) }
                 }
@@ -6329,7 +6329,7 @@ private fun GameMatchScreen(vm: AppViewModel, s: UiState) {
                     modifier = Modifier.weight(1f), singleLine = true,
                 )
                 FilledIconButton(
-                    onClick = { val sent = chatText; vm.sendGameChat(g.gameIdHex, sent) { if (chatText == sent) chatText = "" } },
+                    onClick = { val sent = chatText; vm.games.sendGameChat(g.gameIdHex, sent) { if (chatText == sent) chatText = "" } },
                     enabled = !s.busy && chatText.isNotBlank(),
                     shape = CircleShape,
                 ) { Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send") }
