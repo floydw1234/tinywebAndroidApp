@@ -136,7 +136,7 @@ class FamilySwitcherClarityTest {
 
     @Test
     fun yourFamiliesCardUsesExplicitSwitchNotRowTap() {
-        val main = source("MainActivity.kt")
+        val main = screenSources()
         assertTrue(main.contains("FamilySwitcherClarity"))
         assertTrue(main.contains("switchButtonTitle"))
         assertTrue(main.contains("confirmationMessage"))

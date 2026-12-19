@@ -51,7 +51,7 @@ class RevokeAlignmentUiTest {
         assertTrue(vm.contains("familyPermissionsError = revokeRefusalMessage(e)"))
         assertTrue(vm.contains("\"Founder cannot be revoked\""))
         assertTrue(vm.contains("\"Not the household founder\""))
-        val main = source("MainActivity.kt")
+        val main = screenSources()
         assertTrue(main.contains("Revoke device"))
         assertTrue(main.contains("vm.revokeDevice(target.memberHex, device)"))
         assertTrue(main.contains("Capability.REVOKE_DEVICES in target.can && device.isActive"))
@@ -60,7 +60,7 @@ class RevokeAlignmentUiTest {
     @Test
     fun noSelfRevokePathExists() {
         // The app sources must not offer a revoke-own-device entry point.
-        val main = source("MainActivity.kt")
+        val main = screenSources()
         assertFalse(main.contains("revokeMyDevice"))
         assertFalse(main.contains("Revoke this phone"))
     }

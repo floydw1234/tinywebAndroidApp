@@ -129,7 +129,7 @@ class FamilyStoreFatalTest {
         assertTrue(phone.contains("catch (e: FamilyStoreOpenException) { storeBecameFatal(e); return }"))
         assertTrue(vm.contains("if (phone.storeIsFatal) throw FamilyStoreOpenException()"))
 
-        val main = source("MainActivity.kt")
+        val main = screenSources()
         assertTrue(main.contains("storeFatalMessage"))
         assertTrue(main.contains("StoreFatalScreen"))
         assertTrue(main.contains("vm.retryStoreOpen()"))

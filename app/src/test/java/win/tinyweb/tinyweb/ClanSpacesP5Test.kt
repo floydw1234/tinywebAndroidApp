@@ -97,7 +97,7 @@ class ClanSpacesP5Test {
         assertTrue(bedroomsForClanViewer(members, "aa".repeat(32), isHelper = false, isClan = true).isEmpty())
         assertEquals(1, bedroomsForClanViewer(members, "aa".repeat(32), isHelper = false, isClan = false).size)
         // Screens and navigation are gated, not just hidden by convention.
-        val main = source("MainActivity.kt")
+        val main = screenSources()
         assertTrue(main.contains("ClanSpaces.showsBedrooms(vm.isClan())"))
         assertTrue(main.contains("ClanSpaces.showsChores(vm.isClan())"))
         assertTrue(main.contains("ClanSpaces.showsUtilityRoom(vm.isClan())"))

@@ -42,7 +42,7 @@ class LockedWakeAudioWiringTest {
     }
 
     @Test fun mainActivityShowsOverLockScreenAndTurnsScreenOn() {
-        val kt = source("java/win/tinyweb/tinyweb/MainActivity.kt")
+        val kt = screenSources()
         assertTrue(kt.contains("setShowWhenLocked"))
         assertTrue(kt.contains("setTurnScreenOn"))
         val manifest = source("AndroidManifest.xml")

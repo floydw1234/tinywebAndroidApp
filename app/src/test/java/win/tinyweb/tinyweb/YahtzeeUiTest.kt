@@ -19,7 +19,7 @@ class YahtzeeUiTest {
 
   @Test
   fun shelfPickerAndMatchMirrorIPhoneWording() {
-    val main = source("MainActivity.kt")
+    val main = screenSources()
     assertTrue(main.contains("GameShelfTile(\"yahtzee\", \"Yahtzee\", \"2–6 players · 20 min\")"))
     assertTrue(main.contains("\"yahtzee\" -> \"Yahtzee\""))
     assertTrue(main.contains("Who's rolling? Pick at least one other player — up to six can sit at the table."))

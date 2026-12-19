@@ -116,10 +116,8 @@ class PhotosUiTest {
 
   @Test
   fun livingRoomShowsPhotoWallTileGatedOnPhotosApp() {
-    val main = source("MainActivity.kt")
-    val livingStart = main.indexOf("private fun LivingRoomScreen")
-    assertTrue(livingStart >= 0)
-    val living = main.substring(livingStart, main.indexOf("private fun PhotoImageView", livingStart))
+    val main = screenSources()
+    val living = screenSection("LivingRoomScreen")
     assertTrue(living.contains("appOn(\"photos\")"))
     assertTrue(living.contains("\"Photo Wall\""))
     assertFalse(living.contains("Slideshow"))
@@ -135,8 +133,9 @@ class PhotosUiTest {
 
   @Test
   fun noSlideshowRemainsInAppSources() {
-    for (fileName in listOf("MainActivity.kt", "AppViewModel.kt", "Navigation.kt", "PhotoWall.kt")) {
-      val text = source(fileName)
+    val sources = mapOf("The screens" to screenSources()) +
+      listOf("AppViewModel.kt", "Navigation.kt", "PhotoWall.kt").associateWith { source(it) }
+    for ((fileName, text) in sources) {
       assertFalse("$fileName must not mention Slideshow", text.contains("Slideshow"))
       assertFalse("$fileName must not mention slideshow", text.contains("slideshow"))
       assertFalse("$fileName must not mention PHOTO_SLIDESHOW", text.contains("PHOTO_SLIDESHOW"))
@@ -147,7 +146,7 @@ class PhotosUiTest {
 
   @Test
   fun photoScreensMirrorFeedAndDetailWording() {
-    val main = source("MainActivity.kt")
+    val main = screenSources()
     assertTrue(main.contains("\"No photos on the wall yet.\""))
     assertTrue(main.contains("Photos couldn't load:"))
     assertTrue(main.contains("\"This photo couldn't load.\""))

@@ -49,7 +49,7 @@ class GroupCallTest {
     }
 
     @Test fun roomShowsJoinBannerFullMessageAndSummary() {
-        val ui = source("java/win/tinyweb/tinyweb/MainActivity.kt")
+        val ui = screenSources()
         assertTrue(ui.contains("Group call going on — Join"))
         // One Join only: creating a call is never offered
         // as its own action (William, Nov 20, 2026).
@@ -60,7 +60,7 @@ class GroupCallTest {
     }
 
     @Test fun groupCallScreenIsAGridWithNamesAndControls() {
-        val ui = source("java/win/tinyweb/tinyweb/MainActivity.kt")
+        val ui = screenSources()
         assertTrue(ui.contains("GroupCallOverlay"))
         assertTrue(ui.contains("groupCallTiles"))
         assertTrue(ui.contains("setGroupCallMuted"))

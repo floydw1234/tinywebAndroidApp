@@ -89,9 +89,7 @@ class BoxRequestTest {
 
     @Test
     fun noComposerClearsItsTextBeforeTheBoxAnswers() {
-        val screens = listOf("MainActivity.kt", "TvPlayerScreen.kt").joinToString("\n") { name ->
-            listOf("src/main", "app/src/main").map { File("$it/java/win/tinyweb/tinyweb/$name") }.first { it.exists() }.readText()
-        }
+        val screens = screenSources()
         for (call in listOf("sendMessage", "sendFeedComment", "sendGameChat", "sendCouchChat", "createEvent", "updateEvent", "createChore", "postTelephonePhrase", "postPromptGuess")) {
             val uses = Regex("""vm\.(?:games\.)?$call\([^\n]*""").findAll(screens).map { it.value }.filter { "emoji" !in it }.toList()
             assertTrue("$call is used", uses.isNotEmpty())

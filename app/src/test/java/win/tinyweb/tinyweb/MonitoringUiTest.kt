@@ -89,7 +89,7 @@ class MonitoringUiTest {
 
   @Test
   fun utilityRoomHostsPeopleAndPermissions() {
-    val main = source("MainActivity.kt")
+    val main = screenSources()
     assertTrue(main.contains("PeoplePermissionsSection"))
     assertTrue(main.contains("\"People & permissions\""))
     assertTrue(main.contains("monitoringBadgeCount"))
@@ -102,7 +102,7 @@ class MonitoringUiTest {
 
   @Test
   fun monitoringScreensAreReadOnlyWithExactWording() {
-    val main = source("MainActivity.kt")
+    val main = screenSources()
     assertTrue(main.contains("Messages of "))
     assertTrue(main.contains("Monitoring isn't on for this member"))
     assertTrue(main.contains("Flags can miss things and flag innocent things — a flag is worth a look, not a verdict."))
@@ -112,8 +112,7 @@ class MonitoringUiTest {
     assertTrue(main.contains("Load older messages"))
     assertTrue(main.contains("Flagged message not in this thread view") || source("AppViewModel.kt").contains("Flagged message not in this thread view"))
     assertTrue(main.contains("[could not decrypt]"))
-    val threadStart = main.indexOf("private fun MonitoringThreadScreen")
-    val thread = main.substring(threadStart, main.indexOf("private fun ChatScreen", threadStart).takeIf { it > threadStart } ?: main.length)
+    val thread = screenSection("MonitoringThreadScreen")
     assertFalse(thread.contains("OutlinedTextField"))
     assertFalse(thread.contains("Send"))
   }

@@ -40,7 +40,7 @@ class HostedTrustTest {
     @Test
     fun wiringUsesPerFamilyPinAndForgetAction() {
         val vm = source("AppViewModel.kt")
-        val main = source("MainActivity.kt")
+        val main = screenSources()
         assertTrue(vm.contains("NodeClient(url, BuildConfig.TW_DEV_KEY, fam?.tlsCertSha256)"))
         assertTrue(vm.contains("NodeUrlGate.resolvedBaseUrl"))
         assertTrue(vm.contains("fun forgetFamily(index: Int)"))

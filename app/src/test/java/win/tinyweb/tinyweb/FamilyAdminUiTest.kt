@@ -57,7 +57,7 @@ class FamilyAdminUiTest {
 
     @Test
     fun utilityRoomShowsAdminSections() {
-        val main = source("MainActivity.kt")
+        val main = screenSources()
         // Monitoring master switch (founder-only Toggle).
         assertTrue(main.contains("Household monitoring:"))
         assertTrue(main.contains("vm.setFamilyMonitoring(it)"))

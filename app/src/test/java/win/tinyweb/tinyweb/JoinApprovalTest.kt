@@ -23,14 +23,6 @@ class JoinApprovalTest {
         return file.readText()
     }
 
-    private fun section(source: String, name: String): String {
-        val start = source.indexOf("private fun $name")
-        assertTrue("missing composable $name", start >= 0)
-        val rest = source.substring(start)
-        val next = Regex("\n(private fun |@Composable\nprivate fun )").find(rest, 1)
-        return if (next == null) rest else rest.substring(0, next.range.first)
-    }
-
     private fun vmFunction(source: String, name: String): String {
         val start = source.indexOf("fun $name")
         assertTrue("missing function $name", start >= 0)
@@ -63,8 +55,8 @@ class JoinApprovalTest {
 
     @Test
     fun approvalOnlyFiresFromTheAllowButton() {
-        val main = source("MainActivity.kt")
-        val invite = section(main, "InviteSomeoneSection")
+        val main = screenSources()
+        val invite = screenSection("InviteSomeoneSection")
         assertTrue(invite.contains("allowButtonLabel(nearby.displayName)"))
         assertFalse(invite.contains(joined("Compare the ", "code on their screen")))
         assertFalse(invite.contains("tap their name"))
@@ -82,7 +74,7 @@ class JoinApprovalTest {
     fun noRemovedCodeSymbolsRemainInAppOrWireSurface() {
         val bannedField = joined("compar", "ison", "Code")
         val bannedDerivation = joined("TW", "JOIN")
-        val main = source("MainActivity.kt")
+        val main = screenSources()
         val vm = source("AppViewModel.kt")
         assertFalse(main.contains(bannedField))
         assertFalse(vm.contains(bannedField))
@@ -96,7 +88,7 @@ class JoinApprovalTest {
 
     @Test
     fun joinerWaitingScreenHasOneStatusLineAndNoCode() {
-        val pending = section(source("MainActivity.kt"), "PendingScreen")
+        val pending = screenSection("PendingScreen")
         assertFalse(pending.contains(joined("Show this ", "code to the person")))
         assertFalse(pending.contains(joined("approve", "Nearby")))
         assertFalse(pending.contains("Allow "))
@@ -114,8 +106,7 @@ class JoinApprovalTest {
 
     @Test
     fun firstRunExposesNoBeginWithoutScanAction() {
-        val main = source("MainActivity.kt")
-        val firstRun = section(main, "FirstRunScreen")
+        val firstRun = screenSection("FirstRunScreen") + screenSection("ScannedNameStepContent")
         // The one first-run action is scanning, with its new label.
         assertTrue(firstRun.contains("IconText(Icons.Filled.QrCodeScanner, \"Scan a code\")"))
         assertFalse(firstRun.contains(joined("Scan the setup ", "code")))

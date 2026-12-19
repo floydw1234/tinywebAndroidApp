@@ -114,13 +114,10 @@ class NameStepSheetTest {
 
     @Test
     fun sheetIsPresentedAtRootWithErrorInsideAndDismissClearingRoute() {
-        val main = source("MainActivity.kt")
+        val main = screenSources()
         assertTrue(main.contains("ModalBottomSheet"))
         assertTrue(main.contains("showsNameStepSheet()"))
-        val sheetStart = main.indexOf("private fun NameStepSheet")
-        assertTrue("missing NameStepSheet", sheetStart >= 0)
-        val sheet = main.substring(sheetStart)
-        val sheetBody = sheet.substring(0, Regex("\n@Composable").find(sheet, 1)?.range?.first ?: sheet.length)
+        val sheetBody = screenSection("NameStepSheet")
         assertTrue(sheetBody.contains("onDismissRequest = { vm.clearEntryRoute() }"))
         assertTrue(sheetBody.contains("scanMessage"))
         assertTrue(sheetBody.contains("s.error"))

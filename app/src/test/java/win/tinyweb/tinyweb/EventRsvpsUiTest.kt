@@ -27,14 +27,6 @@ class EventRsvpsUiTest {
     return file.readText()
   }
 
-  private fun section(source: String, name: String): String {
-    val start = source.indexOf("private fun $name")
-    assertTrue("missing composable $name", start >= 0)
-    val rest = source.substring(start)
-    val next = Regex("\n(private fun |@Composable\nprivate fun )").find(rest, 1)
-    return if (next == null) rest else rest.substring(0, next.range.first)
-  }
-
   private fun vmFunction(source: String, name: String): String {
     val start = source.indexOf("fun $name")
     assertTrue("missing function $name", start >= 0)
@@ -45,9 +37,9 @@ class EventRsvpsUiTest {
 
   @Test
   fun kitchenEventCardShowsAnswerSection() {
-    val kitchen = section(source("MainActivity.kt"), "KitchenScreen")
+    val kitchen = screenSection("KitchenScreen")
     assertTrue(kitchen.contains("EventRsvpSection"))
-    val rsvp = section(source("MainActivity.kt"), "EventRsvpSection")
+    val rsvp = screenSection("EventRsvpSection")
     assertTrue(rsvp.contains("\"Going\""))
     assertTrue(rsvp.contains("\"Not going\""))
     assertTrue(rsvp.contains("No answers yet."))

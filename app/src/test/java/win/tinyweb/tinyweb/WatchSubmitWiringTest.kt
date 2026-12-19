@@ -67,7 +67,7 @@ class WatchSubmitWiringTest {
 
     @Test
     fun shelfUiOffersAddAndDelete() {
-        val main = source("MainActivity.kt")
+        val main = screenSources()
         assertTrue(main.contains("addVideo"))
         assertTrue(main.contains("deleteWatchItem"))
         assertTrue(main.contains("GetContent"))

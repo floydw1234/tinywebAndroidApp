@@ -79,7 +79,7 @@ class CallReliabilityTest {
     }
 
     @Test fun callUiShowsReconnectingAndQuality() {
-        val ui = source("java/win/tinyweb/tinyweb/MainActivity.kt")
+        val ui = screenSources()
         assertTrue(ui.contains("Reconnecting…"))
         assertTrue(ui.contains("callQualityLabel"))
     }

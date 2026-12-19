@@ -228,7 +228,7 @@ class CapabilitiesModelTest {
 
     @Test
     fun noScreenWorksOutWhoMayDoWhat() {
-        val screens = listOf("src/main", "app/src/main").map { File("$it/java/win/tinyweb/tinyweb/MainActivity.kt") }.first { it.exists() }.readText()
+        val screens = screenSources()
         assertEquals(emptyList<String>(), Regex("""vm\.(?:is|iAm|can)\w*(?:Founder|Admin|Parent)\w*\(""").findAll(screens).map { it.value }.toList())
     }
 }

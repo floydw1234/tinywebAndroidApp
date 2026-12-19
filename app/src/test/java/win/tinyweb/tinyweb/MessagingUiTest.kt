@@ -27,8 +27,7 @@ class MessagingUiTest {
         assertTrue(vm.contains("conversations: List<ConversationSummary>"))
         assertTrue(vm.contains("fun openDirectChatByHex"))
 
-        val main = source("MainActivity.kt")
-        val room = main.substring(main.indexOf("private fun LivingRoomScreen"))
+        val room = screenSection("LivingRoomScreen")
         assertTrue(room.contains("s.conversations"))
         assertTrue(room.contains("openDirectChatByHex"))
     }
@@ -44,9 +43,7 @@ class MessagingUiTest {
     }
 
     @Test fun chatScreenShowsGroupMediaAttachmentPath() {
-        val chat = source("MainActivity.kt").substring(
-            source("MainActivity.kt").indexOf("private fun ChatScreen"),
-        )
+        val chat = screenSection("ChatScreen")
         assertTrue(chat.contains("sendGroupMedia"))
         assertTrue(chat.contains("line.mediaRefHex"))
     }
@@ -75,7 +72,7 @@ class MessagingUiTest {
     }
 
     @Test fun livingRoomUsesConversationPreviewGuard() {
-        val room = source("MainActivity.kt").substring(source("MainActivity.kt").indexOf("private fun LivingRoomScreen"))
+        val room = screenSection("LivingRoomScreen")
         assertTrue(room.contains("conversationLastMessagePreviewText"))
     }
 }

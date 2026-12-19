@@ -8,34 +8,14 @@ import org.junit.Test
 import win.tinyweb.wire.EntryCode
 import win.tinyweb.wire.EntryRoute
 import win.tinyweb.wire.Identity
-import java.io.File
 
 class InviteFlowTest {
 
     private val inviteId = "0123456789abcdef0123456789abcdef"
 
-    private fun mainActivitySource(): String {
-        val candidates = listOf(
-            File("src/main/java/win/tinyweb/tinyweb/MainActivity.kt"),
-            File("app/src/main/java/win/tinyweb/tinyweb/MainActivity.kt"),
-        )
-        val file = candidates.firstOrNull { it.isFile }
-            ?: error("MainActivity.kt not found from ${File("").absolutePath}")
-        return file.readText()
-    }
-
-    /** Source slice of one top-level composable, up to the next top-level declaration. */
-    private fun section(source: String, name: String): String {
-        val start = source.indexOf("private fun $name")
-        assertTrue("missing composable $name", start >= 0)
-        val rest = source.substring(start)
-        val next = Regex("\n(private fun |@Composable\nprivate fun )").find(rest, 1)
-        return if (next == null) rest else rest.substring(0, next.range.first)
-    }
-
     @Test
     fun waitingScreenHasNoQrElement() {
-        val pending = section(mainActivitySource(), "PendingScreen")
+        val pending = screenSection("PendingScreen")
         assertFalse(pending.contains("QrCodeImage"))
         assertFalse(pending.contains("joinPayloadString"))
         assertFalse(pending.contains("Show this to a parent"))
@@ -49,7 +29,7 @@ class InviteFlowTest {
 
     @Test
     fun parentInviteScreenShowsQrAndHasNoScanToIdentify() {
-        val invite = section(mainActivitySource(), "InviteSomeoneSection")
+        val invite = screenSection("InviteSomeoneSection")
         assertTrue(invite.contains("QrCodeImage"))
         assertTrue(invite.contains("parentInvitePayload"))
         assertTrue(invite.lowercase().contains("scan this code"))
