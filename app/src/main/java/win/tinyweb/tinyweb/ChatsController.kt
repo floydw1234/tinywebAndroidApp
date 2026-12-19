@@ -1,0 +1,515 @@
+package win.tinyweb.tinyweb
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import win.tinyweb.wire.Chat
+import win.tinyweb.wire.ChatMedia
+import win.tinyweb.wire.ChatMediaError
+import win.tinyweb.wire.ChatMediaState
+import win.tinyweb.wire.ContentTypes
+import win.tinyweb.wire.GroupMessagePayload
+import win.tinyweb.wire.GroupSessions
+import win.tinyweb.wire.Hex
+import win.tinyweb.wire.Identity
+import win.tinyweb.wire.NodeClient
+import win.tinyweb.wire.HumanError
+import win.tinyweb.wire.NodeGroup
+import win.tinyweb.wire.NodeUser
+import win.tinyweb.wire.PayloadV2
+import win.tinyweb.wire.Records
+import win.tinyweb.wire.SenderSession
+import win.tinyweb.wire.ThreadIds
+import win.tinyweb.wire.TinyMessage
+
+/** What chats need from the rest of their family. */
+internal interface BesideTheChats {
+    val groupSessions: GroupSessions
+    /** Writes the saved families to the phone. */
+    fun save()
+    /** A group's conversation was just opened. */
+    fun groupOpened()
+}
+
+/** The open conversation, one to one or a group: its messages, pictures, reactions and members. */
+class ChatsController internal constructor(private val host: FeatureHost, private val beside: BesideTheChats) {
+
+    private val state: UiState get() = host.state.value
+
+    private fun markEntered(key: String) {
+        val fam = host.family() ?: return
+        fam.lastEntered[key.lowercase()] = System.currentTimeMillis() / 1000
+        host.update { it.copy(badges = it.badges - key.lowercase()) }; beside.save()
+    }
+
+    fun openDirectChat(partner: NodeUser) {
+        markEntered(partner.pubkeyHex)
+        host.update { it.copy(chatPartner = partner, chatGroup = null, chatTitle = partner.username, chatContext = ThreadIds.dmContext(partner.pubkeyHex), screen = Screen.CHAT, replyTo = null) }
+        loadChat()
+    }
+
+    /** Opens a direct thread from a conversations() row (partner member hex). */
+    fun openDirectChatByHex(partnerHex: String) {
+        val partner = memberForDirectChat(state.members, partnerHex)
+        if (partner == null) {
+            host.update {
+                it.copy(notice = "Couldn't open that chat — refresh the family list and try again.")
+            }
+            return
+        }
+        openDirectChat(partner)
+    }
+
+    fun openGroupChat(group: NodeGroup) {
+        markEntered(group.groupIdHex)
+        host.update { it.copy(chatGroup = group, chatPartner = null, chatTitle = group.name, chatContext = ThreadIds.groupContext(group.groupIdHex), screen = Screen.CHAT, replyTo = null) }
+        loadChat()
+        beside.groupOpened()
+    }
+
+    /** Live copy of a group from the refreshed list (iOS currentGroup), falling back to the copy held. */
+    fun currentGroup(group: NodeGroup): NodeGroup =
+        state.groups.firstOrNull { it.groupIdHex.equals(group.groupIdHex, ignoreCase = true) } ?: group
+
+    /**
+     * Adds an enrolled member to a group (any member may; the box is the
+     * gate). Refreshes the group list and the open conversation the way
+     * group creation in loadHouse does; failures land in plain words.
+     */
+    fun addGroupMember(group: NodeGroup, memberHex: String) = host.run {
+        val id = host.signedIn()
+        val updated = host.client().addGroupMember(id, group.groupIdHex, memberHex)
+        refreshGroupsAfterMembership(id, updated)
+        host.update { it.copy(notice = "Added to ${updated.name}.") }
+    }
+
+    /**
+     * Removes a member from a group. Removing yourself is leaving: the
+     * conversation closes and the chat list (Living Room) comes back.
+     */
+    fun removeGroupMember(group: NodeGroup, memberHex: String) = host.run {
+        val id = host.signedIn()
+        val leaving = memberHex.equals(id.memberHex(), ignoreCase = true)
+        val updated = host.client().removeGroupMember(id, group.groupIdHex, memberHex)
+        if (leaving) {
+            val fresh = try { host.client().groups(id) } catch (e: Exception) { state.groups.filter { !it.groupIdHex.equals(group.groupIdHex, ignoreCase = true) } }
+            val bulletin = fresh.firstOrNull { it.groupIdHex.equals(state.bulletin?.groupIdHex, ignoreCase = true) } ?: state.bulletin
+            host.update { leftGroupState(it, fresh, bulletin).copy(notice = "You left ${group.name}.") }
+        } else {
+            refreshGroupsAfterMembership(id, updated)
+            host.update { it.copy(notice = "Removed from ${updated.name}.") }
+        }
+    }
+
+    /** Reloads the group list after a membership change and reopens the refreshed conversation. */
+    private suspend fun refreshGroupsAfterMembership(id: Identity, updated: NodeGroup) {
+        val fresh = try { host.client().groups(id) } catch (e: Exception) { listOf(updated) }
+        val groups = if (fresh.any { it.groupIdHex.equals(updated.groupIdHex, ignoreCase = true) }) fresh else fresh + updated
+        val bulletin = groups.firstOrNull { it.groupIdHex.equals(state.bulletin?.groupIdHex, ignoreCase = true) } ?: state.bulletin
+        val open = groups.firstOrNull { it.groupIdHex.equals(updated.groupIdHex, ignoreCase = true) } ?: updated
+        host.update {
+            it.copy(
+                groups = groups, bulletin = bulletin,
+                chatGroup = if (it.chatGroup?.groupIdHex?.equals(open.groupIdHex, ignoreCase = true) == true) open else it.chatGroup,
+                chatTitle = if (it.chatGroup?.groupIdHex?.equals(open.groupIdHex, ignoreCase = true) == true) open.name else it.chatTitle,
+            )
+        }
+        if (state.chatGroup?.groupIdHex?.equals(open.groupIdHex, ignoreCase = true) == true) loadChatInternal()
+    }
+
+    fun setReply(line: ChatLine?) = host.update { it.copy(replyTo = line) }
+
+    fun loadChat() = host.run { loadChatInternal() }
+
+    /**
+     * Chat auto-refresh (William, Nov 20, 2026): reload the
+     * open thread quietly - no busy flag, so typing and the
+     * Send button never flicker while it polls, and a failed
+     * poll stays silent until the next one.
+     */
+    fun pollChat() {
+        host.scope.launch {
+            try { withContext(Dispatchers.IO) { loadChatInternal() } } catch (e: Exception) { }
+        }
+    }
+
+    private suspend fun loadChatInternal() {
+        val id = host.identity() ?: return; val s = state; val c = host.client()
+        val raw: List<TinyMessage>
+        val group = s.chatGroup
+        if (group != null) {
+            // Accept pending shares, then filter recent by group.
+            try {
+                for (f in c.contentRecent(id, id.deviceHex(), win.tinyweb.wire.ContentTypes.GROUP_KEY_SHARE, 200)) beside.groupSessions.acceptShare(f.envelope)
+            } catch (e: Exception) { }
+            raw = c.recentMessages(id, id.memberHex(), 100).filter { it.sessionId.isNotEmpty() && Hex.encode(it.header.groupId).equals(group.groupIdHex, true) }
+        } else {
+            val partner = s.chatPartner ?: return
+            raw = c.conversation(id, id.memberHex(), partner.pubkeyHex).filter { it.sessionId.isEmpty() }
+        }
+        val sorted = raw.sortedWith(compareBy({ it.header.timestamp }, { it.messageIndex }))
+        val tsToItemId = sorted.associate { it.header.timestamp to ThreadIds.itemId(it) }
+        val names = state.members.associate { it.pubkeyHex.lowercase() to it.username }
+        val byId = mutableMapOf<String, ChatLine>()
+        val lines = sorted.map { msg ->
+            val mine = msg.header.senderPubkey.contentEquals(id.memberPubkey)
+            val line = if (group != null) {
+                val groupIdBytes = Hex.decode(group.groupIdHex)
+                val payload: GroupMessagePayload? = beside.groupSessions.decryptPayload(msg)
+                    ?: if (mine) host.family()?.ownTexts?.get(ThreadIds.itemId(msg))?.let {
+                        GroupMessagePayload(it, groupIdBytes)
+                    } else null
+                val legacy = payload?.text?.let { PayloadV2.parse(it) }
+                val displayText = legacy?.text ?: payload?.text
+                val replyToId = when {
+                    (payload?.replyToTimestamp ?: 0L) > 0L -> tsToItemId[payload!!.replyToTimestamp]
+                    else -> legacy?.replyTo
+                }
+                val mediaRefHex = payload?.mediaRef?.takeIf { it.isNotEmpty() }?.let { Hex.encode(it) }
+                ChatLine(
+                    id = ThreadIds.itemId(msg), text = displayText, mine = mine,
+                    senderName = if (mine) "You" else names[Hex.encode(msg.header.senderPubkey).lowercase()] ?: Hex.encode(msg.header.senderPubkey).take(8),
+                    timestamp = msg.header.timestamp, undecryptable = payload == null,
+                    replyToId = replyToId, mediaRefHex = mediaRefHex,
+                )
+            } else {
+                // Media payloads are DirectMessage protobuf (caption
+                // + media_ref); legacy payloads are PayloadV2 text.
+                val decoded = Chat.decodeDirect(msg, id)
+                ChatLine(
+                    id = ThreadIds.itemId(msg), text = decoded.text, mine = mine,
+                    senderName = if (mine) "You" else names[Hex.encode(msg.header.senderPubkey).lowercase()] ?: Hex.encode(msg.header.senderPubkey).take(8),
+                    timestamp = msg.header.timestamp, undecryptable = decoded.text == null && decoded.mediaRef == null,
+                    replyToId = decoded.replyTo,
+                    mediaRefHex = decoded.mediaRef?.let { Hex.encode(it) },
+                )
+            }
+            byId[line.id] = line; line
+        }.map { line -> line.copy(replyPreview = line.replyToId?.let { byId[it]?.let { q -> "${q.senderName}: ${q.text?.take(60) ?: "…"}" } }) }
+        // Reactions for this context.
+        val badgesByTarget = mutableMapOf<String, MutableList<ReactionBadge>>()
+        try {
+            val rows = c.reactions(id, s.chatContext).filter { !it.removed }
+            for ((target, rs) in rows.groupBy { it.targetId }) {
+                badgesByTarget[target] = rs.groupBy { it.emoji }.map { (emoji, rs2) ->
+                    ReactionBadge(emoji, rs2.size, rs2.any { it.actorHex.equals(id.memberHex(), true) }, rs2.map { it.actorHex })
+                }.toMutableList()
+            }
+        } catch (e: Exception) { }
+        host.update { it.copy(chatLines = lines.map { l -> l.copy(reactions = badgesByTarget[l.id] ?: emptyList()) }) }
+    }
+
+    /**
+     * Own sender session for a group send: fetch B4 distribution first (iOS
+     * `ensureSession` order), refuse an empty audience, then create the
+     * session and distribute shares.
+     */
+    private fun ensureOwnGroupSessionForSend(
+        gs: GroupSessions,
+        c: NodeClient,
+        id: Identity,
+        groupIdHex: String,
+    ): SenderSession {
+        gs.ownSession(groupIdHex)?.let { return it }
+        val recipients = Chat.fetchGroupShareRecipientsForNewSession(c, id, groupIdHex)
+        val groupIdBytes = Hex.decode(groupIdHex)
+        val now = System.currentTimeMillis() / 1000
+        val (created, root) = gs.createOwn(groupIdBytes)
+        val shareWarnings = Chat.distributeSessionShares(
+            id, recipients, groupIdBytes, created.sessionId, root, now,
+        ) { env -> c.submitContent(id, env) }
+        for (warning in shareWarnings) android.util.Log.w("TinyWeb", warning)
+        return created
+    }
+
+    /** [onSent] runs once the box has the message, so the composer keeps its text on failure. */
+    fun sendMessage(text: String, onSent: () -> Unit = {}) {
+        val trimmed = text.trim(); if (trimmed.isEmpty()) return
+        val s = state; val replyId = s.replyTo?.id; val payload = PayloadV2.encode(trimmed, replyId)
+        host.run {
+            val id = host.signedIn()
+            val c = host.client(); val now = System.currentTimeMillis() / 1000
+            val group = s.chatGroup
+            if (group != null) {
+                val gs = beside.groupSessions
+                val session = ensureOwnGroupSessionForSend(gs, c, id, group.groupIdHex)
+                val replyTs = s.replyTo?.timestamp ?: 0L
+                val groupIdBytes = Hex.decode(group.groupIdHex)
+                val msg = Chat.buildSessionMessage(
+                    id, session, group.membersHex.map { Hex.decode(it) }, trimmed, now,
+                    replyToTimestamp = replyTs,
+                )
+                gs.rememberPayload(msg, GroupMessagePayload(trimmed, groupIdBytes, replyToTimestamp = replyTs))
+                host.family()?.ownTexts?.put(ThreadIds.itemId(msg), trimmed)
+                c.submitMessage(id, msg)
+                onSent()
+                beside.save()
+            } else {
+                val partner = checkNotNull(s.chatPartner) { "Open a chat first, then send your message." }
+                c.submitMessage(id, Chat.buildDirectMessage(id, Hex.decode(partner.pubkeyHex), payload, now))
+                onSent()
+            }
+            host.update { it.copy(replyTo = null) }
+            loadChatInternal()
+        }
+    }
+
+    /** Decrypted chat-media bytes in memory only, keyed by owning
+     *  family id + blob id hex (FamilyStateManifest.chatMediaCacheKey). */
+    private val chatMediaCache = mutableMapOf<String, ByteArray>()
+
+    fun chatMediaResolution(blobIdHex: String): ChatMediaResolutionUi =
+        state.chatMediaByBlob[blobIdHex.lowercase()] ?: ChatMediaResolutionUi(ChatMediaState.PENDING)
+
+    /** A pick that could not even be loaded: visible, and nothing was sent (iOS wording). */
+    fun noteChatAttachmentLoadFailed() {
+        host.update { it.copy(error = "That photo or video couldn't be loaded. It was not sent.") }
+    }
+
+    /**
+     * Sends one picked photo/video in the open direct thread. A refused
+     * pick (type/size/duration) surfaces a visible reason and sends
+     * nothing — never a silent drop. [onSent] runs only after the
+     * message landed, so the composer keeps its caption on failure.
+     */
+    fun sendDirectMedia(
+        mediaData: ByteArray, mimeType: String, filename: String,
+        caption: String, videoDurationSeconds: Double? = null,
+        onSent: () -> Unit = {},
+    ) {
+        val partner = state.chatPartner ?: return
+        if (state.isSendingChatMedia) return
+        host.update { it.copy(isSendingChatMedia = true, error = null) }
+        host.request(
+            failing = { e ->
+                android.util.Log.e("TinyWebChatMedia", "chat media send failed: ${HumanError.detail(e)}", e)
+                host.update { it.copy(error = if (e is ChatMediaError) e.plainMessage else HumanError.forThrowable(e)) }
+            },
+            always = {
+                host.update { it.copy(isSendingChatMedia = false) }
+            },
+        ) { id ->
+            withContext(Dispatchers.IO) {
+                val kind = ChatMedia.validate(mimeType, mediaData.size)
+                val prepared: ByteArray = if (kind == "photo") {
+                    try {
+                        PhotoWallImagePrep.prepareJPEG(mediaData)
+                    } catch (e: PhotoWallImagePrep.PrepException) {
+                        throw ChatMediaError.UndecodablePhoto()
+                    }
+                } else {
+                    if (videoDurationSeconds != null && videoDurationSeconds.isFinite() &&
+                        videoDurationSeconds > ChatMedia.MAX_VIDEO_SECONDS.toDouble()
+                    ) {
+                        throw ChatMediaError.VideoTooLong(
+                            kotlin.math.round(videoDurationSeconds).toInt(), ChatMedia.MAX_VIDEO_SECONDS,
+                        )
+                    }
+                    mediaData
+                }
+                ChatMedia.assertCiphertextWithinCap(
+                    kind, prepared.size + ChatMedia.BLOB_NONCE_BYTES + ChatMedia.SECRETBOX_MAC_BYTES,
+                )
+                val encrypted = ChatMedia.encryptBlob(prepared)
+                ChatMedia.assertCiphertextWithinCap(kind, encrypted.blobBytes.size)
+                val partnerPubkey = Hex.decode(partner.pubkeyHex)
+                val wrapRecipients = mutableListOf(partnerPubkey)
+                if (!partnerPubkey.contentEquals(id.memberPubkey)) wrapRecipients.add(id.memberPubkey)
+                val wraps = ChatMedia.wrapBlobKey(encrypted.blobKey, wrapRecipients)
+                val now = System.currentTimeMillis() / 1000
+                val envelope = ChatMedia.buildAnnouncementEnvelope(
+                    encrypted.blobId, encrypted.blobBytes.size, kind, filename, wraps, id, now,
+                )
+                val c = host.client()
+                c.submitContent(id, envelope)
+                c.putBlob(id, Hex.encode(encrypted.blobId), encrypted.blobBytes)
+                val message = Chat.buildDirectMessageWithMedia(
+                    id, partnerPubkey, caption.trim(), encrypted.blobId, System.currentTimeMillis() / 1000,
+                )
+                c.submitMessage(id, message)
+            }
+            loadChatInternal()
+            onSent()
+        }
+    }
+
+    /** Sends photo/video in the open group thread (GroupMessage field 3 media_ref). */
+    fun sendGroupMedia(
+        mediaData: ByteArray, mimeType: String, filename: String,
+        caption: String, videoDurationSeconds: Double? = null,
+        onSent: () -> Unit = {},
+    ) {
+        val group = state.chatGroup ?: return
+        if (state.isSendingChatMedia) return
+        host.update { it.copy(isSendingChatMedia = true, error = null) }
+        host.request(
+            failing = { e ->
+                android.util.Log.e("TinyWebChatMedia", "group chat media send failed: ${HumanError.detail(e)}", e)
+                host.update { it.copy(error = if (e is ChatMediaError) e.plainMessage else HumanError.forThrowable(e)) }
+            },
+            always = {
+                host.update { it.copy(isSendingChatMedia = false) }
+            },
+        ) { id ->
+            withContext(Dispatchers.IO) {
+                val kind = ChatMedia.validate(mimeType, mediaData.size)
+                val prepared: ByteArray = if (kind == "photo") {
+                    try {
+                        PhotoWallImagePrep.prepareJPEG(mediaData)
+                    } catch (e: PhotoWallImagePrep.PrepException) {
+                        throw ChatMediaError.UndecodablePhoto()
+                    }
+                } else {
+                    if (videoDurationSeconds != null && videoDurationSeconds.isFinite() &&
+                        videoDurationSeconds > ChatMedia.MAX_VIDEO_SECONDS.toDouble()
+                    ) {
+                        throw ChatMediaError.VideoTooLong(
+                            kotlin.math.round(videoDurationSeconds).toInt(), ChatMedia.MAX_VIDEO_SECONDS,
+                        )
+                    }
+                    mediaData
+                }
+                ChatMedia.assertCiphertextWithinCap(
+                    kind, prepared.size + ChatMedia.BLOB_NONCE_BYTES + ChatMedia.SECRETBOX_MAC_BYTES,
+                )
+                val encrypted = ChatMedia.encryptBlob(prepared)
+                ChatMedia.assertCiphertextWithinCap(kind, encrypted.blobBytes.size)
+                val wrapRecipients = group.membersHex.map { Hex.decode(it) }
+                val wraps = ChatMedia.wrapBlobKey(encrypted.blobKey, wrapRecipients)
+                val now = System.currentTimeMillis() / 1000
+                val envelope = ChatMedia.buildAnnouncementEnvelope(
+                    encrypted.blobId, encrypted.blobBytes.size, kind, filename, wraps, id, now,
+                )
+                val c = host.client()
+                c.submitContent(id, envelope)
+                c.putBlob(id, Hex.encode(encrypted.blobId), encrypted.blobBytes)
+                val gs = beside.groupSessions
+                val session = ensureOwnGroupSessionForSend(gs, c, id, group.groupIdHex)
+                val replyTs = state.replyTo?.timestamp ?: 0L
+                val groupIdBytes = Hex.decode(group.groupIdHex)
+                val trimmed = caption.trim()
+                val msg = Chat.buildSessionMessage(
+                    id, session, wrapRecipients, trimmed, now,
+                    mediaRef = encrypted.blobId, replyToTimestamp = replyTs,
+                )
+                gs.rememberPayload(
+                    msg, GroupMessagePayload(trimmed, groupIdBytes, encrypted.blobId, replyTs),
+                )
+                host.family()?.ownTexts?.put(ThreadIds.itemId(msg), trimmed)
+                c.submitMessage(id, msg)
+                beside.save()
+            }
+            host.update { it.copy(replyTo = null) }
+            loadChatInternal()
+            onSent()
+        }
+    }
+
+    /** Fetches + decrypts one message's blob into one of the four bench states. Cached successes are not refetched. */
+    fun resolveChatMedia(blobIdHex: String) {
+        val blobId = blobIdHex.lowercase()
+        val id = host.identity() ?: return
+        val familyId = id.memberHex()
+        val cacheKey = FamilyStateManifest.chatMediaCacheKey(familyId, blobId)
+        if (chatMediaCache.containsKey(cacheKey)) {
+            host.update {
+                it.copy(chatMediaByBlob = it.chatMediaByBlob + (blobId to ChatMediaResolutionUi(ChatMediaState.READY, it.chatMediaByBlob[blobId]?.kind)))
+            }
+            return
+        }
+        host.scope.launch {
+            // A switch/forget mid-fetch must not repaint the old
+            // family's media into the new family's chat (manifest
+            // cleared the projection); the keyed byte cache keeps the
+            // result under its owning family either way.
+            val stillActiveFamily = { host.family()?.id?.equals(familyId, ignoreCase = true) == true }
+            try {
+                // (announcement, plaintext, pending404): a 404 fetch is the pending state, never thrown.
+                val (announcement, plaintext, pending404) = withContext(Dispatchers.IO) {
+                    val c = host.client()
+                    val announcements = c.blobAnnouncements(id)
+                    val ann = announcements.firstOrNull { Hex.encode(it.blobId) == blobId }
+                    if (ann != null && ann.deleted) {
+                        return@withContext Triple(ann, null, false)
+                    }
+                    val (status, bytes) = c.fetchChatBlob(id, blobId)
+                    if (status == 404) {
+                        return@withContext Triple(ann, null, true)
+                    }
+                    if (ann == null) throw ChatMediaError.NoKeyWrap()
+                    if (bytes == null) throw ChatMediaError.DecryptFailed()
+                    val blobKey = ChatMedia.unwrapBlobKey(ann.keyWraps, id.memberPubkey, id.memberSecret)
+                    Triple(ann, ChatMedia.decryptBlob(bytes, blobKey), false)
+                }
+                val kind = announcement?.kind
+                if (pending404) {
+                    if (stillActiveFamily()) host.update {
+                        it.copy(chatMediaByBlob = it.chatMediaByBlob + (blobId to ChatMediaResolutionUi(
+                            ChatMedia.resolveMediaState(announcement, 404, false), kind,
+                        )))
+                    }
+                    return@launch
+                }
+                if (announcement != null && announcement.deleted) {
+                    if (stillActiveFamily()) host.update {
+                        it.copy(chatMediaByBlob = it.chatMediaByBlob + (blobId to ChatMediaResolutionUi(ChatMediaState.REMOVED, announcement.kind)))
+                    }
+                    return@launch
+                }
+                if (plaintext == null) throw ChatMediaError.DecryptFailed()
+                chatMediaCache[cacheKey] = plaintext
+                if (kind == "video") {
+                    val file = withContext(Dispatchers.IO) {
+                        val ext = if ((announcement?.filename ?: "").lowercase().endsWith(".webm")) "webm" else "mp4"
+                        val f = java.io.File(host.app.cacheDir, FamilyStateManifest.chatMediaFileName(familyId, blobId, ext))
+                        if (!f.exists()) f.writeBytes(plaintext)
+                        f
+                    }
+                    if (!stillActiveFamily()) return@launch
+                    host.update {
+                        it.copy(
+                            chatMediaByBlob = it.chatMediaByBlob + (blobId to ChatMediaResolutionUi(ChatMediaState.READY, kind)),
+                            chatMediaVideoUris = it.chatMediaVideoUris + (blobId to android.net.Uri.fromFile(file).toString()),
+                        )
+                    }
+                } else {
+                    val bmp = android.graphics.BitmapFactory.decodeByteArray(plaintext, 0, plaintext.size)
+                    if (bmp != null) {
+                        if (stillActiveFamily()) host.update {
+                            it.copy(
+                                chatMediaByBlob = it.chatMediaByBlob + (blobId to ChatMediaResolutionUi(ChatMediaState.READY, kind)),
+                                chatMediaImages = it.chatMediaImages + (blobId to bmp),
+                            )
+                        }
+                    } else {
+                        if (stillActiveFamily()) host.update {
+                            it.copy(chatMediaByBlob = it.chatMediaByBlob + (blobId to ChatMediaResolutionUi(ChatMediaState.READY, kind)))
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                android.util.Log.w("TinyWebChatMedia", "chat media resolve failed blob=${blobId.take(8)}: ${HumanError.detail(e)}")
+                val message = (e as? ChatMediaError)?.plainMessage ?: e.message
+                if (stillActiveFamily()) host.update {
+                    it.copy(chatMediaByBlob = it.chatMediaByBlob + (blobId to ChatMediaResolutionUi(
+                        ChatMedia.resolveMediaState(null, 200, true), null, message,
+                    )))
+                }
+            }
+        }
+    }
+
+    fun toggleReaction(line: ChatLine, emoji: String) {
+        val s = state
+        host.run {
+            val id = host.signedIn()
+            val existing = try { host.client().reactions(id, s.chatContext, line.id) } catch (e: Exception) { emptyList() }
+            val mine = existing.firstOrNull { it.actorHex.equals(id.memberHex(), true) && !it.removed }
+            val now = maxOf(System.currentTimeMillis() / 1000, (mine?.updatedAt ?: 0L) + 1)
+            val env = if (mine != null && mine.emoji == emoji) Records.buildReactionEnvelope(id, line.id, s.chatContext, "", true, now)
+                else Records.buildReactionEnvelope(id, line.id, s.chatContext, emoji, false, now)
+            host.client().submitContent(id, env); loadChatInternal()
+        }
+    }
+}

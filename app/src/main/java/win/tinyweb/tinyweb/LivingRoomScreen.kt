@@ -242,7 +242,7 @@ internal fun LivingRoomScreen(vm: AppViewModel, s: UiState) {
                 val partnerHex = Hex.encode(conv.partnerPubkey)
                 val name = s.members.firstOrNull { it.pubkeyHex.equals(partnerHex, ignoreCase = true) }?.username
                     ?: partnerHex.take(8) + "…"
-                Card(onClick = { vm.openDirectChatByHex(partnerHex) }, modifier = Modifier.fillMaxWidth()) {
+                Card(onClick = { vm.chats.openDirectChatByHex(partnerHex) }, modifier = Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(name, fontWeight = FontWeight.SemiBold)
                         val preview = conversationLastMessagePreviewText(conv.lastMessagePreview)
@@ -270,7 +270,7 @@ internal fun LivingRoomScreen(vm: AppViewModel, s: UiState) {
             }
         }
         s.bulletin?.let { b ->
-            Card(onClick = { vm.openGroupChat(b) }, modifier = Modifier.fillMaxWidth()) { Column(Modifier.padding(14.dp)) {
+            Card(onClick = { vm.chats.openGroupChat(b) }, modifier = Modifier.fillMaxWidth()) { Column(Modifier.padding(14.dp)) {
                 Text(ClanSpaces.bulletinLabel(vm.isClan(), b.name), fontWeight = FontWeight.SemiBold); Text(if (vm.isClan()) "Everyone in the neighborhood" else "Everyone in the family")
             } }
             // No voice lobby in the living room (William,
@@ -279,7 +279,7 @@ internal fun LivingRoomScreen(vm: AppViewModel, s: UiState) {
         } ?: Text(if (vm.isClan()) "No bulletin board yet. The neighborhood's box sets it up, and it will appear here once it's ready." else "No family chat yet. Your family box sets it up, and it will appear here once it's ready.")
         Text("Other groups", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
         s.groups.filter { it.groupIdHex != s.bulletin?.groupIdHex }.forEach { g ->
-            Card(onClick = { vm.openGroupChat(g) }, modifier = Modifier.fillMaxWidth()) { Column(Modifier.padding(14.dp)) {
+            Card(onClick = { vm.chats.openGroupChat(g) }, modifier = Modifier.fillMaxWidth()) { Column(Modifier.padding(14.dp)) {
                 Text(g.name, fontWeight = FontWeight.SemiBold); Text("${g.membersHex.size} members")
                 s.groupCallSummaries[g.groupIdHex.lowercase()]?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
             } }
