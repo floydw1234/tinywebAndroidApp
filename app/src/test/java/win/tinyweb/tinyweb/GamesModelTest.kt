@@ -78,7 +78,7 @@ class GamesModelTest {
     @Test
     fun settingOutAGamePostsItAndSitsDown() {
         val model = model()
-        model.setOutChess(bea)
+        model.games.setOutChess(bea)
         eventually("sat down") { model.state.value.screen == Screen.GAME_MATCH && !model.state.value.busy }
         val record = posted().single()
         assertEquals(listOf("setout", "chess", 0L), listOf(record.kind, record.gameKind, record.seq))
@@ -92,11 +92,11 @@ class GamesModelTest {
         val model = model()
         val cy = NodeUser("ee".repeat(32), "Cy")
         val outs = listOf<Pair<String, () -> Unit>>(
-            "telephone" to { model.setOutTelephone(listOf(bea, cy)) },
-            "trivia" to { model.setOutTrivia(listOf(bea, cy)) },
-            "yahtzee" to { model.setOutYahtzee(listOf(bea, cy)) },
-            "pictionary" to { model.setOutPromptGame("pictionary", listOf(bea, cy)) },
-            "tournament" to { model.setOutTournament("chess", listOf(bea, cy)) },
+            "telephone" to { model.games.setOutTelephone(listOf(bea, cy)) },
+            "trivia" to { model.games.setOutTrivia(listOf(bea, cy)) },
+            "yahtzee" to { model.games.setOutYahtzee(listOf(bea, cy)) },
+            "pictionary" to { model.games.setOutPromptGame("pictionary", listOf(bea, cy)) },
+            "tournament" to { model.games.setOutTournament("chess", listOf(bea, cy)) },
         )
         outs.forEachIndexed { i, (kind, setOut) ->
             setOut()
@@ -113,7 +113,7 @@ class GamesModelTest {
     fun aLiveGameWithTheSamePersonIsOpenedInsteadOfASecondOne() {
         answers["/a/games"] = """{"records":[${row(0, "setout", me.id, "chess")}]}"""
         val model = model()
-        model.setOutChess(bea)
+        model.games.setOutChess(bea)
         eventually("opened") { model.state.value.openGameIdHex == table && !model.state.value.busy }
         assertEquals(Screen.GAME_MATCH, model.state.value.screen)
         assertTrue(posted().isEmpty())
@@ -123,7 +123,7 @@ class GamesModelTest {
     fun aFailedSetOutNamesTheGameAndStaysInTheRoom() {
         answers.remove("/a/content/submit")
         val model = model()
-        model.setOutCheckers(bea)
+        model.games.setOutCheckers(bea)
         eventually("said so") { model.state.value.gameError != null && !model.state.value.busy }
         assertTrue(model.state.value.gameError!!.startsWith("Checkers didn't set out — "))
         assertNull(model.state.value.error)
@@ -134,7 +134,7 @@ class GamesModelTest {
     fun theWinnersPhoneClosesTheGame() {
         answers["/a/games"] = wonBy(me.id)
         val model = model()
-        model.openGame(table.uppercase())
+        model.games.openGame(table.uppercase())
         eventually("finish posted") { posted().isNotEmpty() }
         val finish = posted().first()
         assertEquals("finish" to 8L, finish.kind to finish.seq)
@@ -145,7 +145,7 @@ class GamesModelTest {
     fun theLosersPhoneLeavesClosingToTheWinner() {
         answers["/a/games"] = wonBy(other)
         val model = model()
-        model.openGame(table)
+        model.games.openGame(table)
         eventually("shown") { model.state.value.games.singleOrNull()?.decidedWinnerHex == other }
         eventually("chat asked after") { server.targets.any { it == "GET /a/game-chat?game=$table&since=0" } }
         Thread.sleep(200)
@@ -156,9 +156,9 @@ class GamesModelTest {
     fun aMoveFollowsTheLastRecord() {
         answers["/a/games"] = """{"records":[${row(0, "setout", me.id, "connectfour")}]}"""
         val model = model()
-        model.openGame(table)
+        model.games.openGame(table)
         eventually("shown") { model.state.value.games.isNotEmpty() }
-        model.makeConnectFourMove(model.state.value.games.single(), 3)
+        model.games.makeConnectFourMove(model.state.value.games.single(), 3)
         eventually("moved") { posted().isNotEmpty() }
         val move = posted().single()
         assertEquals("move" to 1L, move.kind to move.seq)
@@ -169,10 +169,10 @@ class GamesModelTest {
     fun chatIsTrimmedAndClearedOnlyOnceSent() {
         val model = model()
         var cleared = false
-        model.sendGameChat(table, "  nice move ") { cleared = true }
+        model.games.sendGameChat(table, "  nice move ") { cleared = true }
         eventually("sent") { cleared && !model.state.value.busy }
         assertEquals("nice move", GameChat.parse(payloads().single()).text)
-        model.sendGameChat(table, "   ")
+        model.games.sendGameChat(table, "   ")
         eventually("done") { !model.state.value.busy }
         assertEquals(1, payloads().size)
     }
@@ -182,19 +182,19 @@ class GamesModelTest {
         val setout = row(0, "setout", me.id, "crazyeights")
         answers["/a/games"] = """{"records":[$setout]}"""
         val model = model()
-        model.openGame(table)
+        model.games.openGame(table)
         eventually("shown") { model.state.value.games.isNotEmpty() }
-        assertNull(model.crazySalt(table))
-        model.commitCrazyEights(model.state.value.games.single())
+        assertNull(model.games.crazySalt(table))
+        model.games.commitCrazyEights(model.state.value.games.single())
         eventually("committed") { posted().isNotEmpty() }
-        val salt = checkNotNull(model.crazySalt(table))
+        val salt = checkNotNull(model.games.crazySalt(table))
         val mine = CrazyEights.saltCommitment(Hex.decode(table), Hex.decode(me.id), salt)
         assertArrayEquals(CrazyEights.encodeCommit(mine), posted().single().payload)
 
         val theirs = CrazyEights.saltCommitment(Hex.decode(table), Hex.decode(other), ByteArray(32) { 7 })
         answers["/a/games"] = """{"records":[$setout,${row(1, "move", me.id, payload = CrazyEights.encodeCommit(mine))},""" +
             """${row(2, "move", other, payload = CrazyEights.encodeCommit(theirs))}]}"""
-        model.refreshGames()
+        model.games.refresh()
         eventually("revealed") { posted().size > 1 }
         assertArrayEquals(CrazyEights.encodeReveal(salt), posted()[1].payload)
     }
@@ -204,7 +204,7 @@ class GamesModelTest {
     fun theRoomKeepsAskingOnlyWhileItIsOpen() {
         fun asked() = server.asked.count { it == "GET /a/games" }
         val model = model()
-        model.openGameRoom()
+        model.games.openRoom()
         eventually("first") { asked() > 0 }
         val opened = asked()
         eventually("again") { asked() > opened }

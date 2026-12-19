@@ -85,7 +85,6 @@ import win.tinyweb.wire.EntryCodeException
 import win.tinyweb.wire.EntryRoute
 import win.tinyweb.wire.PendingPresenceEnrollment
 import win.tinyweb.wire.Presence
-import win.tinyweb.wire.PresenceBluetoothState
 import win.tinyweb.wire.PresenceFailure
 import win.tinyweb.wire.ThreadIds
 import win.tinyweb.wire.TinyMessage
@@ -105,10 +104,6 @@ import win.tinyweb.wire.GroupCallNote
 import win.tinyweb.wire.GroupCallRoster
 import win.tinyweb.wire.GroupCalls
 import win.tinyweb.wire.joinCheck
-import win.tinyweb.wire.Checkers
-import win.tinyweb.wire.GameChat
-import win.tinyweb.wire.GameFold
-import win.tinyweb.wire.GameRecord
 import win.tinyweb.wire.Games
 import win.tinyweb.wire.Neighborhood
 import win.tinyweb.wire.NeighborhoodGuestVisit
@@ -406,29 +401,6 @@ data class UiState(
     val isRosterPushing: Boolean = false,
 ) {
     val identity: Identity? get() = families.getOrNull(activeFamily)?.identity
-}
-
-/**
- * The plain-words set-out failure for [gameName], mirroring iOS
- * `surfaceSetOutError` (AppModel.swift): the known friendly lines
- * become a short reason, anything else keeps its first line with
- * the trailing full stop dropped and the first letter lowered.
- */
-internal fun setOutErrorMessage(error: Throwable, gameName: String): String {
-    val friendly = HumanError.forThrowable(error)
-    val reason = when (friendly) {
-        HumanError.BOX_NOT_ANSWERING -> "the box didn't answer"
-        HumanError.NO_CONNECTION -> "the family box can't be reached"
-        HumanError.NOT_A_MEMBER -> "this phone isn't part of the family yet"
-        HumanError.SOMETHING_WRONG -> "something went wrong"
-        else -> {
-            var text = friendly
-            while (text.endsWith(".")) text = text.dropLast(1)
-            if (text.isNotEmpty()) text = text.first().lowercase() + text.drop(1)
-            text
-        }
-    }
-    return "$gameName didn't set out — $reason."
 }
 
 /** Box refusal text verbatim when the box sent one, else plain words (iOS `remoteBoxMessage`). */
@@ -789,6 +761,8 @@ class AppViewModel(
     val state: StateFlow<UiState> = _state
     /** This family's group keys; in memory only, learned again from its box. */
     private val groupSessions: GroupSessions by lazy { GroupSessions(checkNotNull(identity()) { "no family here" }) }
+    /** The games room and every table in it. */
+    val games = GamesController(Host(), LobbyBesideTheGames())
     private var pollJob: kotlinx.coroutines.Job? = null
     private val bleAdvertiser by lazy { PresenceAdvertiser(app) }
     private val bleScanner by lazy { PresenceScanner(app) }
@@ -885,7 +859,7 @@ class AppViewModel(
     }
 
     private fun stopEngines() {
-        stopJoinerPresence(); stopPolling(); stopTvPolling(); cancelTvAutoOff(); stopCallPolling(); stopGamePolling()
+        stopJoinerPresence(); stopPolling(); stopTvPolling(); cancelTvAutoOff(); stopCallPolling(); games.stopPolling()
         invitePollJob?.cancel(); invitePollJob = null
         stopParentPresence(); stopVoiceNotePlayback()
         teardownGroupCallLocal(); groupRosters.clear(); groupCallNotesSeen.clear(); groupPairIds.clear()
@@ -981,6 +955,30 @@ class AppViewModel(
     /** This phone's identity inside [run], or the same worded failure. */
     private fun signedIn(): Identity = identity() ?: throw NotConnectedException()
 
+    /** This family or neighborhood, as its features' controllers see it. */
+    private inner class Host : FeatureHost {
+        override val app get() = this@AppViewModel.app
+        override val scope get() = this@AppViewModel.scope
+        override val state get() = this@AppViewModel.state
+        override val isOnScreen get() = this@AppViewModel.isOnScreen
+        override fun update(change: (UiState) -> UiState) = _state.update(change)
+        override fun client() = this@AppViewModel.client()
+        override fun identity() = this@AppViewModel.identity()
+        override fun signedIn() = this@AppViewModel.signedIn()
+        override fun family() = this@AppViewModel.family()
+        override fun storeBecameFatal(e: FamilyStoreOpenException) = enterStoreFatal(e)
+        override fun run(block: suspend () -> Unit) = this@AppViewModel.run(block)
+        override fun runWithError(block: suspend () -> Unit, onError: (Exception) -> Unit) =
+            this@AppViewModel.runWithError(block, onError)
+    }
+
+    private inner class LobbyBesideTheGames : GameRoomLobby {
+        override fun refresh() { refreshGroupCallNotes(); refreshLobbyPresence() }
+        override suspend fun refreshPresence() = refreshLobbyPresenceSuspending()
+        override suspend fun refreshCallNotes() = refreshGroupCallNotesSuspending()
+        override fun minimizeCall() { if (_state.value.inGroupCall) setGroupCallMinimized(true) }
+    }
+
     /** Where every action's failure is caught. */
     private fun reporting(failing: (Exception) -> Unit, always: () -> Unit, work: suspend () -> Unit) {
         scope.launch {
@@ -1067,19 +1065,6 @@ class AppViewModel(
         android.util.Log.e("TinyWeb", "action failed: ${HumanError.detail(e)}", e)
         _state.update { it.copy(error = HumanError.forThrowable(e)) }
     }
-
-    /**
-     * Game set-out failures name the game and the failure in plain
-     * words (Game Room redesign, Nov 27, 2026), mirroring iOS
-     * `surfaceSetOutError`, e.g. "Chess didn't set out — the box
-     * didn't answer." All other failures keep the existing wording.
-     */
-    private fun surfaceSetOutError(error: Exception, gameName: String) {
-        _state.update { it.copy(gameError = setOutErrorMessage(error, gameName)) }
-    }
-
-    private fun runSetOut(gameName: String, block: suspend () -> Unit) =
-        runWithError(block) { e -> surfaceSetOutError(e, gameName) }
 
     // ---- first run / enrollment (K1 flow, now per-family) ----
 
@@ -1917,7 +1902,7 @@ class AppViewModel(
             HouseStep("Locations", idempotent = true) { if (!isClan()) loadLocationsThrowing() },
             HouseStep("Missed-call notes", idempotent = true) { if (home == null) refreshMissedNotesThrowing(id) },
             // Games can post a finish for an open game, so it keeps the non-idempotent tag.
-            HouseStep("Games", idempotent = false) { if (ClanSpaces.showsGames(isClan())) refreshGamesInternal() },
+            HouseStep("Games", idempotent = false) { if (ClanSpaces.showsGames(isClan())) games.refreshNow() },
         )
         val failures = linkedMapOf<String, Throwable>()
         for (step in steps) {
@@ -4002,29 +3987,6 @@ class AppViewModel(
 
     fun clearGroupCallError() = _state.update { it.copy(groupCallError = null) }
 
-    // ---- K36: games — checkers at the table, the lobby alongside ----
-
-    private var gamePollJob: kotlinx.coroutines.Job? = null
-
-    fun openGameRoom() {
-        if (!ClanSpaces.showsGames(isClan())) return
-        _state.update { it.copy(screen = Screen.GAME_ROOM, gameError = null) }
-        refreshGames()
-        refreshGroupCallNotes()
-        refreshLobbyPresence()
-        startGamePolling()
-    }
-
-    fun backToGameRoom() {
-        _state.update { it.copy(screen = Screen.GAME_ROOM) }
-        refreshGames()
-        startGamePolling()
-    }
-
-    fun openTrophyShelf() {
-        _state.update { it.copy(screen = Screen.TROPHY_SHELF) }
-    }
-
     /**
      * The lobby explanation hides once a join actually lands
      * (iOS `hasJoinedLobbyOnce`, set only after a join succeeds):
@@ -4035,588 +3997,7 @@ class AppViewModel(
         updateFamily { it.copy(hasJoinedLobbyOnce = true) }
     }
 
-    fun openGame(gameIdHex: String) {
-        _state.update { it.copy(screen = Screen.GAME_MATCH, openGameIdHex = gameIdHex.lowercase(), gameError = null) }
-        refreshGames()
-        startGamePolling()
-        // Sitting down at the table while in the lobby keeps the call
-        // but hands the screen back to the board.
-        if (_state.value.inGroupCall) setGroupCallMinimized(true)
-    }
-
     fun setGroupCallMinimized(minimized: Boolean) = _state.update { it.copy(groupCallMinimized = minimized) }
-
-    fun startGamePolling() {
-        if (_state.value.storeFatalMessage != null) return
-        if (!isOnScreen) return
-        if (gamePollJob?.isActive == true) return
-        gamePollJob = scope.launch {
-            while (true) {
-                kotlinx.coroutines.delay(3000)
-                try { withContext(Dispatchers.IO) { refreshGamesInternal() } } catch (e: FamilyStoreOpenException) { enterStoreFatal(e); break } catch (e: Exception) { /* next tick retries */ }
-                // The voice lobby lives on 177 presence: keep it
-                // fresh while in the game room so the occupant
-                // line (and, while joined, the mesh) follows
-                // people stepping in and out.
-                try { refreshLobbyPresenceSuspending() } catch (e: FamilyStoreOpenException) { enterStoreFatal(e); break } catch (e: Exception) { /* next tick retries */ }
-                // Real group calls still ride their notes: keep
-                // their banners fresh while in the game room.
-                try { withContext(Dispatchers.IO) { refreshGroupCallNotesSuspending() } } catch (e: FamilyStoreOpenException) { enterStoreFatal(e); break } catch (e: Exception) { /* next tick retries */ }
-            }
-        }
-    }
-
-    fun stopGamePolling() { gamePollJob?.cancel(); gamePollJob = null }
-
-    fun refreshGames() {
-        scope.launch {
-            try { withContext(Dispatchers.IO) { refreshGamesInternal() } }
-            catch (e: Exception) { _state.update { it.copy(gameError = HumanError.forThrowable(e)) } }
-        }
-    }
-
-    private suspend fun refreshGamesInternal() {
-        val id = identity() ?: return; if (!id.enrolled) return
-        val c = client()
-        val folded = GameFold.foldAll(c.games(id))
-        val openId = _state.value.openGameIdHex
-        val chat = if (openId.isNotEmpty()) {
-            try { c.gameChat(id, openId, 0L) } catch (e: Exception) { _state.value.gameChat }
-        } else emptyList()
-        _state.update { it.copy(games = folded, gameChat = chat) }
-        val openGame = folded.firstOrNull { it.gameIdHex == openId }
-        var acted = false
-        if (openGame != null && openGame.gameKind == "battleship") {
-            acted = maybeBattleshipDuties(openGame)
-        } else if (openGame != null && openGame.gameKind == "crazyeights") {
-            acted = maybeCrazyEightsDuties(openGame)
-        }
-        if (!acted) maybePostFinish()
-    }
-
-    /**
-     * When the open game has been decided by the board but no finish
-     * record exists yet, exactly one phone posts it — the winner for
-     * a win, the player who made the last move for a decided draw —
-     * so the two phones never race to close the game. The room shows
-     * the decided board either way.
-     */
-    private suspend fun maybePostFinish() {
-        val s = _state.value
-        if (s.screen != Screen.GAME_MATCH && s.screen != Screen.GAME_ROOM) return
-        val meHex = identity()?.memberHex() ?: return
-        val g = s.games.firstOrNull { it.gameIdHex == s.openGameIdHex } ?: return
-        if (g.finished || g.gap) return
-        val winner = g.decidedWinnerHex
-        if (winner != null) {
-            if (!winner.equals(meHex, ignoreCase = true)) return
-            try { postGameRecord(g, "finish", Hex.decode(winner)) } catch (e: Exception) { /* retried on the next refresh */ }
-            return
-        }
-        if (g.decidedDraw && g.lastMoveActorHex.equals(meHex, ignoreCase = true)) {
-            try { postGameRecord(g, "finish", ByteArray(0)) } catch (e: Exception) { /* retried on the next refresh */ }
-        }
-    }
-
-    private suspend fun postGameRecord(game: win.tinyweb.wire.FoldedGame, kind: String, payload: ByteArray) {
-        val id = signedIn()
-        val record = GameRecord(
-            gameId = Hex.decode(game.gameIdHex),
-            seq = game.lastSeq + 1,
-            kind = kind,
-            payload = payload,
-            createdAt = System.currentTimeMillis() / 1000,
-        )
-        client().submitContent(id, Games.buildRecordEnvelope(id, record))
-    }
-
-    /** Set out a new checkers game: I sit at seat 0 (bottom, first move). */
-    fun setOutCheckers(opponent: NodeUser) = setOut("checkers", opponent)
-
-    /** Set out a new chess game: I sit at seat 0 (White, bottom, first move). */
-    fun setOutChess(opponent: NodeUser) = setOut("chess", opponent)
-
-    /** Set out a new Connect Four game: I sit at seat 0 (red) and drop first. */
-    fun setOutConnectFour(opponent: NodeUser) = setOut("connectfour", opponent)
-
-    /** Set out a new dominoes game: I sit at seat 0 and lead.
-     *  The deal comes from the game id, the same on both phones. */
-    fun setOutDominoes(opponent: NodeUser) = setOut("dominoes", opponent)
-
-    /** Set out a new backgammon game: I sit at seat 0 and take
-     *  the first turn. The dice come from the game id, the same
-     *  on both phones. */
-    fun setOutBackgammon(opponent: NodeUser) = setOut("backgammon", opponent)
-
-    /** Set out a new battleship game: I sit at seat 0 and
-     *  shoot first, once both fleets are committed. */
-    fun setOutBattleship(opponent: NodeUser) = setOut("battleship", opponent)
-
-    /** Set out a new crazy eights game: I sit at seat 0 and
-     *  play first once the deck is dealt. */
-    fun setOutCrazyEights(opponent: NodeUser) = setOut("crazyeights", opponent)
-
-    fun postCrazyAction(game: win.tinyweb.wire.FoldedGame, payload: ByteArray) = run {
-        postGameRecord(game, "move", payload)
-        refreshGamesInternal()
-    }
-
-    /** Pass out the books: a telephone game seats 3–6 —
-     *  me plus the picked players, in pick order. */
-    fun setOutTelephone(opponents: List<NodeUser>) = runSetOut("Drawing Telephone") {
-        if (opponents.size + 1 < win.tinyweb.wire.Telephone.MIN_PLAYERS) return@runSetOut
-        if (opponents.size + 1 > win.tinyweb.wire.Telephone.MAX_PLAYERS) return@runSetOut
-        val id = signedIn()
-        val gameId = win.tinyweb.wire.Crypto.randomBytes(16)
-        val record = GameRecord(
-            gameId = gameId,
-            seq = 0L,
-            kind = "setout",
-            gameKind = "telephone",
-            players = listOf(id.memberPubkey) + opponents.map { Hex.decode(it.pubkeyHex) },
-            createdAt = System.currentTimeMillis() / 1000,
-        )
-        client().submitContent(id, Games.buildRecordEnvelope(id, record))
-        _state.update { it.copy(openGameIdHex = Hex.encode(gameId), screen = Screen.GAME_MATCH) }
-        startGamePolling()
-        refreshGamesInternal()
-    }
-
-    /** Trivia night seats 2–6 — me plus the picked
-     *  players, in pick order. Played live in the lobby. */
-    fun setOutTrivia(opponents: List<NodeUser>) = runSetOut("Trivia night") {
-        if (opponents.size + 1 < 2) return@runSetOut
-        if (opponents.size + 1 > 6) return@runSetOut
-        val id = signedIn()
-        val gameId = win.tinyweb.wire.Crypto.randomBytes(16)
-        val record = GameRecord(
-            gameId = gameId,
-            seq = 0L,
-            kind = "setout",
-            gameKind = "trivia",
-            players = listOf(id.memberPubkey) + opponents.map { Hex.decode(it.pubkeyHex) },
-            createdAt = System.currentTimeMillis() / 1000,
-        )
-        client().submitContent(id, Games.buildRecordEnvelope(id, record))
-        _state.update { it.copy(openGameIdHex = Hex.encode(gameId), screen = Screen.GAME_MATCH) }
-        startGamePolling()
-        refreshGamesInternal()
-    }
-
-    fun postTriviaAnswer(game: win.tinyweb.wire.FoldedGame, choice: Int) = run {
-        val t = game.trivia ?: return@run
-        if (t.isOver) return@run
-        postGameRecord(game, "move", win.tinyweb.wire.Trivia.encodeAnswer(t.round, choice))
-        refreshGamesInternal()
-    }
-
-    fun postTriviaClose(game: win.tinyweb.wire.FoldedGame) = run {
-        val t = game.trivia ?: return@run
-        if (t.isOver) return@run
-        postGameRecord(game, "move", win.tinyweb.wire.Trivia.encodeClose(t.round))
-        refreshGamesInternal()
-    }
-
-    // MARK: - Yahtzee
-
-    /** Yahtzee seats 2–6 — me plus the picked players,
-     *  in pick order. Dice arrive in the records; this
-     *  phone only claims rolls and categories. */
-    fun setOutYahtzee(opponents: List<NodeUser>) = runSetOut("Yahtzee") {
-        if (opponents.size + 1 < 2) return@runSetOut
-        if (opponents.size + 1 > 6) return@runSetOut
-        val id = signedIn()
-        val gameId = win.tinyweb.wire.Crypto.randomBytes(16)
-        val record = GameRecord(
-            gameId = gameId,
-            seq = 0L,
-            kind = "setout",
-            gameKind = win.tinyweb.wire.Yahtzee.GAME_KIND,
-            players = listOf(id.memberPubkey) + opponents.map { Hex.decode(it.pubkeyHex) },
-            createdAt = System.currentTimeMillis() / 1000,
-        )
-        client().submitContent(id, Games.buildRecordEnvelope(id, record))
-        _state.update { it.copy(openGameIdHex = Hex.encode(gameId), screen = Screen.GAME_MATCH) }
-        startGamePolling()
-        refreshGamesInternal()
-    }
-
-    fun rollYahtzee(game: win.tinyweb.wire.FoldedGame, dice: List<Int>, holdMask: Int) = run {
-        val y = game.yahtzee ?: return@run
-        if (y.status != win.tinyweb.wire.YahtzeeStatus.PLAYING) return@run
-        val payload = win.tinyweb.wire.Yahtzee.encodeRoll(dice, holdMask) ?: return@run
-        postGameRecord(game, "move", payload)
-        refreshGamesInternal()
-    }
-
-    fun scoreYahtzee(game: win.tinyweb.wire.FoldedGame, category: Int) = run {
-        val y = game.yahtzee ?: return@run
-        if (y.status != win.tinyweb.wire.YahtzeeStatus.PLAYING) return@run
-        val payload = win.tinyweb.wire.Yahtzee.encodeScore(category) ?: return@run
-        postGameRecord(game, "move", payload)
-        refreshGamesInternal()
-    }
-
-    /** The prompt games seat 3–6 — me plus the picked
-     *  players, in pick order. Played live in the lobby. */
-    fun setOutPromptGame(kind: String, opponents: List<NodeUser>) = runSetOut(gameKindTitle(kind)) {
-        if (opponents.size + 1 < win.tinyweb.wire.PromptGame.MIN_PLAYERS) return@runSetOut
-        if (opponents.size + 1 > win.tinyweb.wire.PromptGame.MAX_PLAYERS) return@runSetOut
-        val id = signedIn()
-        val gameId = win.tinyweb.wire.Crypto.randomBytes(16)
-        val record = GameRecord(
-            gameId = gameId,
-            seq = 0L,
-            kind = "setout",
-            gameKind = kind,
-            players = listOf(id.memberPubkey) + opponents.map { Hex.decode(it.pubkeyHex) },
-            createdAt = System.currentTimeMillis() / 1000,
-        )
-        client().submitContent(id, Games.buildRecordEnvelope(id, record))
-        _state.update { it.copy(openGameIdHex = Hex.encode(gameId), screen = Screen.GAME_MATCH) }
-        startGamePolling()
-        refreshGamesInternal()
-    }
-
-    /** Upload the canvas to the blob store, then post the
-     *  drawing record naming it. */
-    fun postPromptDrawing(game: win.tinyweb.wire.FoldedGame, png: ByteArray) = run {
-        val pg = game.promptGame ?: return@run
-        if (pg.isOver) return@run
-        val id = signedIn()
-        val blobId = Hex.encode(win.tinyweb.wire.Crypto.sha256(png))
-        client().putBlob(id, blobId, png)
-        postGameRecord(game, "move", win.tinyweb.wire.PromptGame.encodeDrawing(pg.turn, Hex.decode(blobId)))
-        refreshGamesInternal()
-    }
-
-    fun postPromptGuess(game: win.tinyweb.wire.FoldedGame, text: String, onSent: () -> Unit = {}) = run {
-        val pg = game.promptGame ?: return@run
-        if (pg.isOver) return@run
-        postGameRecord(game, "move", win.tinyweb.wire.PromptGame.encodeGuess(pg.turn, text))
-        onSent()
-        refreshGamesInternal()
-    }
-
-    fun postPromptGiveUp(game: win.tinyweb.wire.FoldedGame) = run {
-        val pg = game.promptGame ?: return@run
-        if (pg.isOver) return@run
-        postGameRecord(game, "move", win.tinyweb.wire.PromptGame.encodeGiveUp(pg.turn))
-        refreshGamesInternal()
-    }
-
-    /** Start a family cup: the setout names the bracket
-     *  kind in its payload and the seeds in its players
-     *  (me first, then the picks in pick order). */
-    fun setOutTournament(bracketKind: String, opponents: List<NodeUser>) = runSetOut("Tournament") {
-        if (opponents.size + 1 < 2) return@runSetOut
-        if (opponents.size + 1 > 6) return@runSetOut
-        val id = signedIn()
-        val gameId = win.tinyweb.wire.Crypto.randomBytes(16)
-        val record = GameRecord(
-            gameId = gameId,
-            seq = 0L,
-            kind = "setout",
-            gameKind = "tournament",
-            players = listOf(id.memberPubkey) + opponents.map { Hex.decode(it.pubkeyHex) },
-            payload = bracketKind.toByteArray(Charsets.UTF_8),
-            createdAt = System.currentTimeMillis() / 1000,
-        )
-        client().submitContent(id, Games.buildRecordEnvelope(id, record))
-        _state.update { it.copy(openGameIdHex = Hex.encode(gameId), screen = Screen.GAME_MATCH) }
-        startGamePolling()
-        refreshGamesInternal()
-    }
-
-    fun postTelephonePhrase(game: win.tinyweb.wire.FoldedGame, text: String, onSent: () -> Unit = {}) = run {
-        postGameRecord(game, "move", win.tinyweb.wire.Telephone.encodePhrase(text))
-        onSent()
-        refreshGamesInternal()
-    }
-
-    /** Upload the drawing to the blob store, then post the
-     *  entry naming it — pages are PNGs on the box. */
-    fun postTelephoneDrawing(game: win.tinyweb.wire.FoldedGame, png: ByteArray) = run {
-        val id = signedIn()
-        val blobId = Hex.encode(win.tinyweb.wire.Crypto.sha256(png))
-        client().putBlob(id, blobId, png)
-        postGameRecord(game, "move", win.tinyweb.wire.Telephone.encodeDrawing(Hex.decode(blobId)))
-        refreshGamesInternal()
-    }
-
-    suspend fun fetchTelephoneDrawing(blobIdHex: String): ByteArray? {
-        val id = identity() ?: return null
-        return try {
-            client().getBlob(id, blobIdHex)
-        } catch (e: Exception) {
-            null
-        }
-    }
-
-    /** Callback form of the drawing fetch, for composables. */
-    fun loadTelephoneDrawing(blobIdHex: String, onLoaded: (ByteArray?) -> Unit) = run {
-        val id = identity() ?: return@run
-        val bytes = try {
-            client().getBlob(id, blobIdHex)
-        } catch (e: Exception) {
-            null
-        }
-        onLoaded(bytes)
-    }
-
-    // ---- Crazy Eights salts and automatic reveals ----
-
-    private fun eightsPrefs() =
-        app.getSharedPreferences(FamilyStateManifest.EIGHTS_PREFS, android.content.Context.MODE_PRIVATE)
-
-    /** The salt lives only on this phone, under the owning family
-     *  and game id (manifest key), until it is revealed. A
-     *  pre-manifest global key is adopted into the owner-keyed name
-     *  on this read and deleted. */
-    fun crazySalt(gameIdHex: String): ByteArray? {
-        val familyId = family()?.id ?: return null
-        val hex = FamilyStateManifest.namespacedOrAdoptLegacy(
-            eightsPrefs(),
-            FamilyStateManifest.crazySaltKey(familyId, gameIdHex),
-            FamilyStateManifest.legacyCrazySaltKey(gameIdHex),
-        ) ?: return null
-        return Hex.decode(hex)
-    }
-
-    /** Lock in a fresh salt: store it locally, then post
-     *  its commitment hash. The salt itself stays secret
-     *  until both sides are locked in. */
-    fun commitCrazyEights(game: win.tinyweb.wire.FoldedGame) = run {
-        val id = signedIn()
-        val salt = ByteArray(32) { kotlin.random.Random.nextInt(0, 256).toByte() }
-        eightsPrefs().edit().putString(FamilyStateManifest.crazySaltKey(id.memberHex(), game.gameIdHex), Hex.encode(salt)).apply()
-        val hash = win.tinyweb.wire.CrazyEights.saltCommitment(
-            Hex.decode(game.gameIdHex), id.memberPubkey, salt,
-        )
-        postGameRecord(game, "move", win.tinyweb.wire.CrazyEights.encodeCommit(hash))
-        refreshGamesInternal()
-    }
-
-    fun playCrazyCard(game: win.tinyweb.wire.FoldedGame, card: Int, declaredSuit: Int?) = run {
-        postGameRecord(game, "move", win.tinyweb.wire.CrazyEights.encodePlay(card, declaredSuit))
-        refreshGamesInternal()
-    }
-
-    fun drawCrazyCard(game: win.tinyweb.wire.FoldedGame) = run {
-        postGameRecord(game, "move", win.tinyweb.wire.CrazyEights.encodeDraw())
-        refreshGamesInternal()
-    }
-
-    fun passCrazy(game: win.tinyweb.wire.FoldedGame) = run {
-        postGameRecord(game, "move", win.tinyweb.wire.CrazyEights.encodePass())
-        refreshGamesInternal()
-    }
-
-    /**
-     * Once both salts are locked in, revealing mine is
-     * safe — neither side can change theirs anymore — so
-     * the phone posts the reveal on its own during the
-     * game refresh. Returns true when it posted, so the
-     * caller leaves the finish record for the next refresh.
-     */
-    private suspend fun maybeCrazyEightsDuties(game: win.tinyweb.wire.FoldedGame): Boolean {
-        val ce = game.crazyEights ?: return false
-        val meHex = identity()?.memberHex() ?: return false
-        val mySeat = game.players.indexOfFirst { it.equals(meHex, ignoreCase = true) }
-        if (mySeat < 0) return false
-        if (ce.commits[0] == null || ce.commits[1] == null) return false
-        if (ce.salts[mySeat] != null) return false
-        val salt = crazySalt(game.gameIdHex) ?: return false
-        postGameRecord(game, "move", win.tinyweb.wire.CrazyEights.encodeReveal(salt))
-        return true
-    }
-
-
-    private fun setOut(gameKind: String, opponent: NodeUser) = runSetOut(gameKindTitle(gameKind)) {
-        val id = signedIn()
-        // One live match per kind against the same player:
-        // if one is already on the table, go back to it
-        // instead of setting out a second one.
-        refreshGamesInternal()
-        val meHex = Hex.encode(id.memberPubkey)
-        val existing = _state.value.games.firstOrNull {
-            !it.finished && it.gameKind == gameKind && it.players.size == 2 &&
-                it.players.map { p -> p.lowercase() }.toSet() ==
-                    setOf(meHex.lowercase(), opponent.pubkeyHex.lowercase())
-        }
-        if (existing != null) {
-            _state.update { it.copy(openGameIdHex = existing.gameIdHex, screen = Screen.GAME_MATCH) }
-            startGamePolling()
-            return@runSetOut
-        }
-        val gameId = Crypto.randomBytes(16)
-        val record = GameRecord(
-            gameId = gameId,
-            seq = 0L,
-            kind = "setout",
-            gameKind = gameKind,
-            players = listOf(id.memberPubkey, Hex.decode(opponent.pubkeyHex)),
-            createdAt = System.currentTimeMillis() / 1000,
-        )
-        client().submitContent(id, Games.buildRecordEnvelope(id, record))
-        _state.update { it.copy(openGameIdHex = Hex.encode(gameId), screen = Screen.GAME_MATCH) }
-        startGamePolling()
-        refreshGamesInternal()
-    }
-
-    fun makeGameMove(game: win.tinyweb.wire.FoldedGame, path: List<Int>) = run {
-        postGameRecord(game, "move", Checkers.encodeMove(path))
-        refreshGamesInternal()
-    }
-
-    fun makeChessMove(game: win.tinyweb.wire.FoldedGame, move: win.tinyweb.wire.Chess.Move) = run {
-        postGameRecord(game, "move", win.tinyweb.wire.Chess.encodeMove(move))
-        refreshGamesInternal()
-    }
-
-    fun makeConnectFourMove(game: win.tinyweb.wire.FoldedGame, column: Int) = run {
-        postGameRecord(game, "move", win.tinyweb.wire.ConnectFour.encodeMove(column))
-        refreshGamesInternal()
-    }
-
-    fun makeDominoMove(game: win.tinyweb.wire.FoldedGame, move: win.tinyweb.wire.Dominoes.Move) = run {
-        postGameRecord(game, "move", win.tinyweb.wire.Dominoes.encodeMove(move))
-        refreshGamesInternal()
-    }
-
-    fun makeBackgammonMove(game: win.tinyweb.wire.FoldedGame, move: win.tinyweb.wire.Backgammon.Move) = run {
-        postGameRecord(game, "move", win.tinyweb.wire.Backgammon.encodeMove(move))
-        refreshGamesInternal()
-    }
-
-    fun endBackgammonTurn(game: win.tinyweb.wire.FoldedGame) = run {
-        postGameRecord(game, "move", win.tinyweb.wire.Backgammon.encodeEndTurn())
-        refreshGamesInternal()
-    }
-
-    fun postBattleshipAction(game: win.tinyweb.wire.FoldedGame, payload: ByteArray) = run {
-        postGameRecord(game, "move", payload)
-        refreshGamesInternal()
-    }
-
-    // ---- Battleship local fleets and automatic answers ----
-
-    private fun battleshipPrefs() =
-        app.getSharedPreferences(FamilyStateManifest.BATTLESHIP_PREFS, android.content.Context.MODE_PRIVATE)
-
-    /** The fleet and salt live only on this phone, under the owning
-     *  family and game id (manifest keys), until the end-of-game
-     *  reveal. Pre-manifest global keys are adopted on this read. */
-    fun battleshipLocalFleet(gameIdHex: String): Pair<ByteArray, List<win.tinyweb.wire.Battleship.Ship>>? {
-        val familyId = family()?.id ?: return null
-        val prefs = battleshipPrefs()
-        val saltHex = FamilyStateManifest.namespacedOrAdoptLegacy(
-            prefs,
-            FamilyStateManifest.battleshipSaltKey(familyId, gameIdHex),
-            FamilyStateManifest.legacyBattleshipSaltKey(gameIdHex),
-        ) ?: return null
-        val fleetHex = FamilyStateManifest.namespacedOrAdoptLegacy(
-            prefs,
-            FamilyStateManifest.battleshipFleetKey(familyId, gameIdHex),
-            FamilyStateManifest.legacyBattleshipFleetKey(gameIdHex),
-        ) ?: return null
-        val fleet = win.tinyweb.wire.Battleship.decodeFleet(Hex.decode(fleetHex)) ?: return null
-        return Hex.decode(saltHex) to fleet
-    }
-
-    fun saveBattleshipLocal(
-        gameIdHex: String,
-        salt: ByteArray,
-        fleet: List<win.tinyweb.wire.Battleship.Ship>,
-    ) {
-        val familyId = family()?.id ?: return
-        battleshipPrefs().edit()
-            .putString(FamilyStateManifest.battleshipSaltKey(familyId, gameIdHex), Hex.encode(salt))
-            .putString(FamilyStateManifest.battleshipFleetKey(familyId, gameIdHex), Hex.encode(win.tinyweb.wire.Battleship.fleetBytes(fleet)))
-            .apply()
-    }
-
-    /** Commit the drafted fleet: store it locally, then post
-     *  the commitment hash as a game action. */
-    fun commitBattleship(
-        game: win.tinyweb.wire.FoldedGame,
-        salt: ByteArray,
-        fleet: List<win.tinyweb.wire.Battleship.Ship>,
-    ) = run {
-        val id = signedIn()
-        saveBattleshipLocal(game.gameIdHex, salt, fleet)
-        val hash = win.tinyweb.wire.Battleship.commitment(
-            Hex.decode(game.gameIdHex), id.memberPubkey, salt, fleet,
-        )
-        postGameRecord(game, "move", win.tinyweb.wire.Battleship.encodeCommit(hash))
-        refreshGamesInternal()
-    }
-
-    fun shootBattleship(game: win.tinyweb.wire.FoldedGame, cell: Int) = run {
-        postGameRecord(game, "move", win.tinyweb.wire.Battleship.encodeShot(cell))
-        refreshGamesInternal()
-    }
-
-    /**
-     * When a shot is waiting on me, my phone answers it
-     * truthfully from the local fleet — by construction it
-     * cannot lie, and the reveal would catch it if it did.
-     * When the game is decided, my phone reveals its fleet
-     * so the answers can be checked. Returns true when it
-     * posted a record — the caller then leaves the finish
-     * record for the next refresh, so two posts never spend
-     * the same seq.
-     */
-    private suspend fun maybeBattleshipDuties(game: win.tinyweb.wire.FoldedGame): Boolean {
-        val bs = game.battleship ?: return false
-        val meHex = identity()?.memberHex() ?: return false
-        val mySeat = game.players.indexOfFirst { it.equals(meHex, ignoreCase = true) }
-        if (mySeat < 0) return false
-        val local = battleshipLocalFleet(game.gameIdHex) ?: return false
-        val pending = bs.pendingShot
-        if (pending != null && pending.first != mySeat) {
-            val priorHits = bs.shotsBy[pending.first]
-                .filter { (it.result ?: 0) > 0 }
-                .map { it.cell }
-                .toSet()
-            val truth = win.tinyweb.wire.Battleship.trueResult(local.second, pending.second.cell, priorHits)
-            postGameRecord(
-                game, "move",
-                win.tinyweb.wire.Battleship.encodeAnswer(pending.second.cell, truth.first, truth.second),
-            )
-            return true
-        }
-        val decided = game.finished || game.decidedWinnerHex != null
-        if (decided && bs.commits[mySeat] != null && bs.reveals[mySeat] == null) {
-            postGameRecord(
-                game, "move",
-                win.tinyweb.wire.Battleship.encodeReveal(local.first, local.second),
-            )
-            return true
-        }
-        return false
-    }
-
-
-    fun resignGame(game: win.tinyweb.wire.FoldedGame) = run {
-        postGameRecord(game, "resign", ByteArray(0))
-        refreshGamesInternal()
-    }
-
-    fun sendGameChat(gameIdHex: String, text: String, onSent: () -> Unit = {}) = run {
-        val id = signedIn()
-        val trimmed = text.trim()
-        if (trimmed.isEmpty()) return@run
-        val chat = GameChat(
-            gameId = Hex.decode(gameIdHex),
-            chatId = Crypto.randomBytes(16),
-            createdAt = System.currentTimeMillis() / 1000,
-            text = trimmed,
-        )
-        client().submitContent(id, Games.buildChatEnvelope(id, chat))
-        onSent()
-        refreshGamesInternal()
-    }
 
     fun openKitchen() {
         _state.update { it.copy(screen = Screen.KITCHEN) }; loadEvents()
@@ -4647,7 +4028,7 @@ class AppViewModel(
         // Each neighborhood says whether this person may invite families to it.
         neighborhoods().forEach { neighborhoodModel(it.hoodBaseUrl)?.loadNeighborhoodMembers() }
     }
-    fun goHouse() { stopTvPolling(); stopGamePolling(); _state.update { it.copy(screen = Screen.HOUSE, replyTo = null) }; loadHouse() }
+    fun goHouse() { stopTvPolling(); games.stopPolling(); _state.update { it.copy(screen = Screen.HOUSE, replyTo = null) }; loadHouse() }
 
     /**
      * One system-back press, routed by [backActionFor] through the same
@@ -4661,7 +4042,7 @@ class AppViewModel(
             BackAction.GoHouse -> goHouse()
             BackAction.OpenLivingRoom -> openLivingRoom()
             BackAction.OpenKitchen -> openKitchen()
-            BackAction.OpenGameRoom -> backToGameRoom()
+            BackAction.OpenGameRoom -> games.backToRoom()
             BackAction.CloseTvPlayer -> closeTvPlayer()
             BackAction.CloseScanner -> closeScanner()
             BackAction.AbandonJoin -> abandonJoin()

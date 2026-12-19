@@ -334,7 +334,7 @@ class FamilyStoreFatalTest {
         assertTrue("gate must stop the pending-enrollment poller", gate.contains("stopPolling()"))
         assertTrue("gate must stop the call poller", gate.contains("stopCallPolling()"))
         assertTrue("gate must stop the TV poll job", gate.contains("stopTvPolling()"))
-        assertTrue("gate must stop the game poll job", gate.contains("stopGamePolling()"))
+        assertTrue("gate must stop the game poll job", gate.contains("games.stopPolling()"))
         assertTrue("gate must stop the parent-invite poll job", gate.contains("invitePollJob?.cancel()"))
         assertTrue("gate must cancel the TV auto-off timer", gate.contains("cancelTvAutoOff()"))
         assertTrue("gate must stop joiner BLE advertising", gate.contains("stopJoinerPresence()"))
@@ -343,7 +343,7 @@ class FamilyStoreFatalTest {
         assertTrue("gate must stop the Always location service", gate.contains("stopService"))
         // The helpers the gate delegates to are the job/timer owners.
         assertTrue(slice(vm, "fun stopTvPolling()", "fun loadTv()").contains("tvPollJob?.cancel()"))
-        assertTrue(slice(vm, "fun stopGamePolling()", "fun refreshGames()").contains("gamePollJob?.cancel()"))
+        assertTrue(slice(source("GamesController.kt"), "fun stopPolling()", "fun refresh()").contains("pollJob?.cancel()"))
         assertTrue(slice(vm, "private fun cancelTvAutoOff()", "private fun reconcileTvAutoOff").contains("tvAutoOffJob?.cancel()"))
     }
 
@@ -357,10 +357,10 @@ class FamilyStoreFatalTest {
         assertTrue("TV fatal catch must precede the generic retry catch", tvFatal < tv.indexOf("catch (e: Exception)"))
         assertTrue("TV poll must route the fatal to the gate and stop", tv.contains("enterStoreFatal(e); break"))
 
-        val game = slice(vm, "fun startGamePolling()", "fun stopGamePolling()")
+        val game = slice(source("GamesController.kt"), "fun startPolling()", "fun stopPolling()")
         assertTrue(
             "every game-refresh step must route the fatal to the gate and stop the loop",
-            game.split("catch (e: FamilyStoreOpenException) { enterStoreFatal(e); break }").size - 1 >= 3,
+            game.split("catch (e: FamilyStoreOpenException) { host.storeBecameFatal(e); break }").size - 1 >= 3,
         )
 
         val invite = slice(vm, "private fun startInvitePolling()", "private suspend fun refreshParentInvitePending()")
@@ -375,7 +375,7 @@ class FamilyStoreFatalTest {
         val vm = source("AppViewModel.kt")
         val guard = "if (_state.value.storeFatalMessage != null) return"
         assertTrue("TV poll must refuse to start while fatal", slice(vm, "fun startTvPolling()", "fun stopTvPolling()").contains(guard))
-        assertTrue("game poll must refuse to start while fatal", slice(vm, "fun startGamePolling()", "fun stopGamePolling()").contains(guard))
+        assertTrue("game poll must refuse to start while fatal", slice(source("GamesController.kt"), "fun startPolling()", "fun stopPolling()").contains("if (state.storeFatalMessage != null) return"))
         assertTrue("invite poll must refuse to start while fatal", slice(vm, "private fun startInvitePolling()", "private suspend fun refreshParentInvitePending()").contains(guard))
         assertTrue("pending poll must refuse to start while fatal", slice(vm, "private fun startPolling()", "private fun stopPolling()").contains(guard))
         assertTrue("call poll must refuse to start while fatal", slice(vm, "fun startCallPolling()", "fun stopCallPolling()").contains(guard))
@@ -402,10 +402,10 @@ class FamilyStoreFatalTest {
                 refresh.substring(generic).contains("lobbyError = HumanError.forThrowable(e)"),
         )
 
-        val game = slice(vm, "fun startGamePolling()", "fun stopGamePolling()")
+        val game = slice(source("GamesController.kt"), "fun startPolling()", "fun stopPolling()")
         assertTrue(
             "game loop lobby step must route the propagated fatal to the gate and stop",
-            game.contains("try { refreshLobbyPresenceSuspending() } catch (e: FamilyStoreOpenException) { enterStoreFatal(e); break }"),
+            game.contains("try { lobby.refreshPresence() } catch (e: FamilyStoreOpenException) { host.storeBecameFatal(e); break }"),
         )
 
         val wrapper = slice(vm, "fun refreshLobbyPresence() {", "private suspend fun refreshLobbyPresenceSuspending()")
@@ -446,10 +446,10 @@ class FamilyStoreFatalTest {
         assertTrue("refresh must drive the lobby poll while joined", refresh.contains("lobbySession.poll(occupants)"))
         assertTrue("refresh rethrows the fatal to its callers", refresh.contains("catch (e: FamilyStoreOpenException) { throw e }"))
 
-        val game = slice(vm, "fun startGamePolling()", "fun stopGamePolling()")
+        val game = slice(source("GamesController.kt"), "fun startPolling()", "fun stopPolling()")
         assertTrue(
             "game loop lobby step must route the propagated fatal to the gate and stop",
-            game.contains("try { refreshLobbyPresenceSuspending() } catch (e: FamilyStoreOpenException) { enterStoreFatal(e); break }"),
+            game.contains("try { lobby.refreshPresence() } catch (e: FamilyStoreOpenException) { host.storeBecameFatal(e); break }"),
         )
 
         val wrapper = slice(vm, "fun refreshLobbyPresence() {", "private suspend fun refreshLobbyPresenceSuspending()")

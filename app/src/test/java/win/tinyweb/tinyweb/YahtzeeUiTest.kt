@@ -24,7 +24,7 @@ class YahtzeeUiTest {
     assertTrue(main.contains("\"yahtzee\" -> \"Yahtzee\""))
     assertTrue(main.contains("Who's rolling? Pick at least one other player — up to six can sit at the table."))
     assertTrue(main.contains("\"Start Yahtzee\""))
-    assertTrue(main.contains("vm.setOutYahtzee(chosen)"))
+    assertTrue(main.contains("vm.games.setOutYahtzee(chosen)"))
     assertTrue(main.contains("\"yahtzee\" -> YahtzeeBoard(vm, s, g)"))
     // Board wording from YahtzeeBoardView.
     assertTrue(main.contains("This game did not fold — the scorecards are lost, but the company is still good."))
@@ -36,18 +36,18 @@ class YahtzeeUiTest {
     assertTrue(main.contains("Score this roll"))
     assertTrue(main.contains("Joker: score the matching upper box"))
     assertTrue(main.contains("Yahtzee bonus chips"))
-    assertTrue(main.contains("vm.rollYahtzee(g, rollDice, holdMask)"))
-    assertTrue(main.contains("vm.scoreYahtzee(g, category)"))
+    assertTrue(main.contains("vm.games.rollYahtzee(g, rollDice, holdMask)"))
+    assertTrue(main.contains("vm.games.scoreYahtzee(g, category)"))
   }
 
   @Test
   fun viewModelMirrorsAppModelYahtzee() {
-    val vm = source("AppViewModel.kt")
+    val vm = source("GamesController.kt")
     assertTrue(vm.contains("fun setOutYahtzee(opponents: List<NodeUser>) = runSetOut(\"Yahtzee\")"))
-    assertTrue(vm.contains("gameKind = win.tinyweb.wire.Yahtzee.GAME_KIND"))
-    assertTrue(vm.contains("fun rollYahtzee(game: win.tinyweb.wire.FoldedGame, dice: List<Int>, holdMask: Int)"))
-    assertTrue(vm.contains("win.tinyweb.wire.Yahtzee.encodeRoll(dice, holdMask)"))
-    assertTrue(vm.contains("fun scoreYahtzee(game: win.tinyweb.wire.FoldedGame, category: Int)"))
-    assertTrue(vm.contains("win.tinyweb.wire.Yahtzee.encodeScore(category)"))
+    assertTrue(vm.contains("gameKind = Yahtzee.GAME_KIND"))
+    assertTrue(vm.contains("fun rollYahtzee(game: FoldedGame, dice: List<Int>, holdMask: Int)"))
+    assertTrue(vm.contains("Yahtzee.encodeRoll(dice, holdMask)"))
+    assertTrue(vm.contains("fun scoreYahtzee(game: FoldedGame, category: Int)"))
+    assertTrue(vm.contains("Yahtzee.encodeScore(category)"))
   }
 }
