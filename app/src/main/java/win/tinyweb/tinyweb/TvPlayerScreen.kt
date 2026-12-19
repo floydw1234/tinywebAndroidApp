@@ -836,7 +836,8 @@ fun TvPlayerScreen(vm: AppViewModel, s: UiState) {
                         modifier = Modifier.weight(1f), singleLine = true,
                     )
                     FilledIconButton(
-                        onClick = { vm.sendCouchChat(chatText); chatText = "" }, enabled = chatText.isNotBlank(), shape = CircleShape,
+                        onClick = { val sent = chatText; vm.sendCouchChat(sent) { if (chatText == sent) chatText = "" } },
+                        enabled = !s.couchChatSending && chatText.isNotBlank(), shape = CircleShape,
                     ) { Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send") }
                 }
             }

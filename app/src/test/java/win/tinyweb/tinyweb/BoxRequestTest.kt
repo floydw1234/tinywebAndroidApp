@@ -65,6 +65,34 @@ class BoxRequestTest {
         assertNull("not in the app-wide banner too", model.state.value.error)
     }
 
+    /** Typed text is cleared by the sent callback, so it must not run on failure. */
+    @Test
+    fun typedTextIsKeptWhenSendingFails() {
+        val model = model()
+        val cleared = mutableListOf<String>()
+        model.sendMessage("hello") { cleared += "message" }
+        model.eventually("message") { it.error != null && !it.busy }
+        model.createEvent("Picnic", 100, 200) { cleared += "event" }
+        model.eventually("event") { it.error != null && !it.busy }
+        model.sendGameChat(member, "gg") { cleared += "game chat" }
+        model.eventually("game chat") { it.error != null && !it.busy }
+        model.sendFeedComment(member, "nice") { cleared += "comment" }
+        model.eventually("comment") { it.feedCommentErrors.isNotEmpty() && it.feedCommentPosting.isEmpty() }
+        assertEquals(emptyList<String>(), cleared)
+    }
+
+    @Test
+    fun noComposerClearsItsTextBeforeTheBoxAnswers() {
+        val screens = listOf("MainActivity.kt", "TvPlayerScreen.kt").joinToString("\n") { name ->
+            listOf("src/main", "app/src/main").map { File("$it/java/win/tinyweb/tinyweb/$name") }.first { it.exists() }.readText()
+        }
+        for (call in listOf("sendMessage", "sendFeedComment", "sendGameChat", "sendCouchChat", "createEvent", "updateEvent", "createChore", "postTelephonePhrase", "postPromptGuess")) {
+            val uses = Regex("""vm\.$call\([^\n]*""").findAll(screens).map { it.value }.filter { "emoji" !in it }.toList()
+            assertTrue("$call is used", uses.isNotEmpty())
+            uses.forEach { assertTrue("$call must clear from its callback: $it", Regex("""\) \{ (if \(|onDismiss\(\))""").containsMatchIn(it)) }
+        }
+    }
+
     @Test
     fun aMissingIdentityReadsTheSameEverywhere() {
         val missing = win.tinyweb.wire.NotConnectedException()

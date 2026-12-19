@@ -338,6 +338,9 @@ data class UiState(
     val isPostingWallPhoto: Boolean = false,
     val feedComments: Map<String, List<NodePhotoComment>> = emptyMap(),
     val feedCommentErrors: Map<String, String> = emptyMap(),
+    /** Photos a comment is on its way to; their composer waits. */
+    val feedCommentPosting: Set<String> = emptySet(),
+    val couchChatSending: Boolean = false,
     val photoImages: Map<String, android.graphics.Bitmap> = emptyMap(),
     val wallPhotoFailedIds: Set<String> = emptySet(),
     val photoDetailBlobId: String = "",
@@ -2041,21 +2044,24 @@ class AppViewModel(
         }
     }
 
-    fun sendFeedComment(blobIdHex: String, text: String) {
+    fun sendFeedComment(blobIdHex: String, text: String, onSent: () -> Unit = {}) {
         val trimmed = text.trim()
         val idHex = blobIdHex.trim().lowercase()
         if (trimmed.isEmpty() || idHex.isEmpty()) return
-        _state.update { it.copy(feedCommentErrors = it.feedCommentErrors - idHex) }
+        if (idHex in _state.value.feedCommentPosting) return
+        _state.update { it.copy(feedCommentErrors = it.feedCommentErrors - idHex, feedCommentPosting = it.feedCommentPosting + idHex) }
         request(
             failing = { e ->
                 android.util.Log.e("TinyWebPhotos", "photo comment post failed: ${HumanError.detail(e)}", e)
                 _state.update { it.copy(feedCommentErrors = it.feedCommentErrors + (idHex to HumanError.forThrowable(e))) }
             },
+            always = { _state.update { it.copy(feedCommentPosting = it.feedCommentPosting - idHex) } },
         ) { id ->
             withContext(Dispatchers.IO) {
                 val env = Photos.buildPhotoCommentEnvelope(id, idHex, trimmed, System.currentTimeMillis() / 1000)
                 client().submitPhotoComment(id, env)
             }
+            onSent()
             loadFeedComments(idHex)
         }
     }
@@ -2447,11 +2453,12 @@ class AppViewModel(
      * is logged and shown in plain words on the TV card, never left
      * to escape the coroutine and kill the app, and never swallowed.
      */
-    private fun launchTvAction(block: suspend (Identity) -> Unit) = request(
+    private fun launchTvAction(always: () -> Unit = {}, block: suspend (Identity) -> Unit) = request(
         failing = { e ->
             android.util.Log.e("TinyWebTV", "tv: action failed: ${HumanError.detail(e)}", e)
             _state.update { it.copy(tvRefusal = HumanError.forThrowable(e)) }
         },
+        always = always,
         work = block,
     )
 
@@ -2633,18 +2640,21 @@ class AppViewModel(
         }
     }
 
-    fun sendCouchChat(text: String) {
+    fun sendCouchChat(text: String, onSent: () -> Unit = {}) {
         val trimmed = text.trim(); if (trimmed.isEmpty()) return
         if (trimmed.length > win.tinyweb.wire.Tv.MAX_CHAT_CHARS) {
             _state.update { it.copy(tvRefusal = "Couch chat lines are at most ${win.tinyweb.wire.Tv.MAX_CHAT_CHARS} characters — that one is ${trimmed.length}.") }
             return
         }
         val tv = _state.value.tvState ?: return; if (!tv.isOn) return
-        launchTvAction { id ->
+        if (_state.value.couchChatSending) return
+        _state.update { it.copy(couchChatSending = true) }
+        launchTvAction(always = { _state.update { it.copy(couchChatSending = false) } }) { id ->
             val stamp = nextWatchStamp()
-            withContext(Dispatchers.IO) {
+            val sent = withContext(Dispatchers.IO) {
                 publishTvEnvelope(id, win.tinyweb.wire.Tv.buildCouchChatEnvelope(id, Hex.decode(tv.sessionIdHex), win.tinyweb.wire.Crypto.randomBytes(16), win.tinyweb.wire.Tv.KIND_TEXT, trimmed, stamp))
             }
+            if (sent) onSent()
             try { withContext(Dispatchers.IO) { loadTvInternal() } } catch (e: Exception) { }
         }
     }
@@ -4218,10 +4228,11 @@ class AppViewModel(
         refreshGamesInternal()
     }
 
-    fun postPromptGuess(game: win.tinyweb.wire.FoldedGame, text: String) = run {
+    fun postPromptGuess(game: win.tinyweb.wire.FoldedGame, text: String, onSent: () -> Unit = {}) = run {
         val pg = game.promptGame ?: return@run
         if (pg.isOver) return@run
         postGameRecord(game, "move", win.tinyweb.wire.PromptGame.encodeGuess(pg.turn, text))
+        onSent()
         refreshGamesInternal()
     }
 
@@ -4255,8 +4266,9 @@ class AppViewModel(
         refreshGamesInternal()
     }
 
-    fun postTelephonePhrase(game: win.tinyweb.wire.FoldedGame, text: String) = run {
+    fun postTelephonePhrase(game: win.tinyweb.wire.FoldedGame, text: String, onSent: () -> Unit = {}) = run {
         postGameRecord(game, "move", win.tinyweb.wire.Telephone.encodePhrase(text))
+        onSent()
         refreshGamesInternal()
     }
 
@@ -4529,7 +4541,7 @@ class AppViewModel(
         refreshGamesInternal()
     }
 
-    fun sendGameChat(gameIdHex: String, text: String) = run {
+    fun sendGameChat(gameIdHex: String, text: String, onSent: () -> Unit = {}) = run {
         val id = signedIn()
         val trimmed = text.trim()
         if (trimmed.isEmpty()) return@run
@@ -4540,6 +4552,7 @@ class AppViewModel(
             text = trimmed,
         )
         client().submitContent(id, Games.buildChatEnvelope(id, chat))
+        onSent()
         refreshGamesInternal()
     }
 
@@ -4785,7 +4798,8 @@ class AppViewModel(
         return created
     }
 
-    fun sendMessage(text: String) {
+    /** [onSent] runs once the box has the message, so the composer keeps its text on failure. */
+    fun sendMessage(text: String, onSent: () -> Unit = {}) {
         val trimmed = text.trim(); if (trimmed.isEmpty()) return
         val s = _state.value; val replyId = s.replyTo?.id; val payload = PayloadV2.encode(trimmed, replyId)
         run {
@@ -4793,34 +4807,26 @@ class AppViewModel(
             val c = client(); val now = System.currentTimeMillis() / 1000
             val group = s.chatGroup
             if (group != null) {
-                try {
-                    val gs = groupSessions
-                    val session = ensureOwnGroupSessionForSend(gs, c, id, group.groupIdHex)
-                    val replyTs = s.replyTo?.timestamp ?: 0L
-                    val groupIdBytes = Hex.decode(group.groupIdHex)
-                    val msg = Chat.buildSessionMessage(
-                        id, session, group.membersHex.map { Hex.decode(it) }, trimmed, now,
-                        replyToTimestamp = replyTs,
-                    )
-                    gs.rememberPayload(msg, GroupMessagePayload(trimmed, groupIdBytes, replyToTimestamp = replyTs))
-                    family()?.ownTexts?.put(ThreadIds.itemId(msg), trimmed)
-                    c.submitMessage(id, msg); persist()
-                    _state.update { it.copy(replyTo = null) }
-                    loadChatInternal()
-                } catch (e: FamilyStoreOpenException) {
-                    // Store-open failures block the app; they are never a
-                    // per-message error over an assumed empty store.
-                    enterStoreFatal(e)
-                } catch (e: Exception) {
-                    android.util.Log.e("TinyWeb", "group message send failed: ${HumanError.detail(e)}", e)
-                    _state.update { it.copy(error = HumanError.forThrowable(e)) }
-                }
+                val gs = groupSessions
+                val session = ensureOwnGroupSessionForSend(gs, c, id, group.groupIdHex)
+                val replyTs = s.replyTo?.timestamp ?: 0L
+                val groupIdBytes = Hex.decode(group.groupIdHex)
+                val msg = Chat.buildSessionMessage(
+                    id, session, group.membersHex.map { Hex.decode(it) }, trimmed, now,
+                    replyToTimestamp = replyTs,
+                )
+                gs.rememberPayload(msg, GroupMessagePayload(trimmed, groupIdBytes, replyToTimestamp = replyTs))
+                family()?.ownTexts?.put(ThreadIds.itemId(msg), trimmed)
+                c.submitMessage(id, msg)
+                onSent()
+                persist()
             } else {
-                val partner = s.chatPartner ?: return@run
+                val partner = checkNotNull(s.chatPartner) { "Open a chat first, then send your message." }
                 c.submitMessage(id, Chat.buildDirectMessage(id, Hex.decode(partner.pubkeyHex), payload, now))
-                _state.update { it.copy(replyTo = null) }
-                loadChatInternal()
+                onSent()
             }
+            _state.update { it.copy(replyTo = null) }
+            loadChatInternal()
         }
     }
 
@@ -5325,7 +5331,7 @@ class AppViewModel(
     }
 
     /** Adds a chore for one kid (parents only — the box enforces it too, and a refusal lands in `choreNotice`). */
-    fun createChore(title: String, kidPubkeyHex: String, repeat: ChoreRepeat) {
+    fun createChore(title: String, kidPubkeyHex: String, repeat: ChoreRepeat, onSaved: () -> Unit = {}) {
         val trimmed = title.trim()
         if (trimmed.isEmpty()) { _state.update { it.copy(choreNotice = "Give the chore a name first.") }; return }
         if (trimmed.toByteArray(Charsets.UTF_8).size > 512) { _state.update { it.copy(choreNotice = "That chore name is too long.") }; return }
@@ -5342,6 +5348,7 @@ class AppViewModel(
                     Chores.buildDefinitionEnvelope(id, trimmed, kidPubkeyHex, repeat, now)
                 }
                 withContext(Dispatchers.IO) { client().submitChoreDefinition(id, envelope) }
+                onSaved()
                 loadChoresInternal(id)
             } catch (e: Exception) {
                 android.util.Log.w("TinyWeb", "chore add failed: ${HumanError.detail(e)}")
@@ -5402,7 +5409,7 @@ class AppViewModel(
         }
     }
 
-    fun createEvent(title: String, startUnix: Long, endUnix: Long) {
+    fun createEvent(title: String, startUnix: Long, endUnix: Long, onSaved: () -> Unit = {}) {
         run {
             val id = signedIn()
             require(title.trim().isNotEmpty()) { "Event needs a title." }
@@ -5410,6 +5417,7 @@ class AppViewModel(
             val now = System.currentTimeMillis() / 1000
             val env = Records.buildEventEnvelope(id, Records.newEvent(id, title.trim(), startUnix, endUnix, now))
             client().submitEvent(id, env)
+            onSaved()
             _state.update { it.copy(notice = "Event created.") }
             val evs = client().events(id); _state.update { it.copy(events = evs) }
             loadRsvpsForEvents(id, evs)
@@ -5424,7 +5432,7 @@ class AppViewModel(
      * time, updatedAt strictly later, stored notes/location/timezone/
      * all_day/rrule carried unchanged. A box refusal surfaces in plain words.
      */
-    fun updateEvent(event: NodeClient.EventRow, title: String, startUnix: Long, endUnix: Long) {
+    fun updateEvent(event: NodeClient.EventRow, title: String, startUnix: Long, endUnix: Long, onSaved: () -> Unit = {}) {
         run {
             val id = signedIn()
             require(title.trim().isNotEmpty()) { "Event needs a title." }
@@ -5432,6 +5440,7 @@ class AppViewModel(
             val now = System.currentTimeMillis() / 1000
             val env = Records.buildEventVersionEnvelope(id, Records.existingRecord(event), title.trim(), startUnix, endUnix, now)
             client().updateEvent(id, event.eventIdHex, env)
+            onSaved()
             _state.update { it.copy(notice = "Event updated.") }
             val evs = client().events(id); _state.update { it.copy(events = evs) }
             loadRsvpsForEvents(id, evs)
