@@ -73,14 +73,14 @@ class OwnRoomTest {
   @Test
   fun houseScreenRendersFilteredBedroomsWithoutOwnLabels() {
     val main = screenSources()
-    assertTrue(main.contains("bedroomsForViewer(s.members, s.identity?.memberHex(), vm.iAmHelper())"))
+    assertTrue(main.contains("bedroomsForViewer(s.members, s.identity?.memberHex(), vm.choreChart.iAmHelper())"))
     assertFalse(main.contains("(You)"))
     assertFalse(main.contains("Your door"))
   }
 
   @Test
   fun enterBedroomGuardsSelfBeforeAnyStateChange() {
-    val enter = vmFunction(source("AppViewModel.kt"), "enterBedroom")
+    val enter = vmFunction(modelSources(), "enterBedroom")
     val guard = enter.indexOf("isOwnBedroomMember(member.pubkeyHex, identity()?.memberHex())")
     assertTrue("enterBedroom must guard self", guard >= 0)
     assertTrue(enter.contains("if (isOwnBedroomMember(member.pubkeyHex, identity()?.memberHex())) return"))

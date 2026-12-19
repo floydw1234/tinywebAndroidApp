@@ -25,7 +25,7 @@ class WebRtcFailureSurfaceTest {
     }
 
     private fun engine() = source("java/win/tinyweb/tinyweb/CallEngine.kt")
-    private fun viewModel() = source("java/win/tinyweb/tinyweb/AppViewModel.kt")
+    private fun viewModel() = modelSources()
     private fun lobby() = source("java/win/tinyweb/tinyweb/LobbySession.kt")
 
     private fun section(src: String, from: String, to: String): String {

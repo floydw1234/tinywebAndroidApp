@@ -95,7 +95,7 @@ class LockedWakeAudioWiringTest {
     }
 
     @Test fun viewModelMarksAnsweredCallsAsAnswering() {
-        val vm = source("java/win/tinyweb/tinyweb/AppViewModel.kt")
+        val vm = modelSources()
         val accept = section(vm, "fun acceptCall()")
         assertTrue("acceptCall must start the engine as the answering side", accept.contains("answering = true"))
         val outgoing = section(vm, "fun startCall(")

@@ -39,7 +39,7 @@ internal fun BackupKeyCard(vm: AppViewModel, s: UiState) {
             try { context.contentResolver.openOutputStream(uri)?.use { it.write(text.toByteArray(Charsets.UTF_8)) } } catch (e: Exception) { }
         }
     }
-    LaunchedEffect(s.activeFamily) { vm.loadBackupKeyStatus() }
+    LaunchedEffect(s.activeFamily) { vm.backupKeys.loadBackupKeyStatus() }
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Backup key", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
@@ -49,8 +49,8 @@ internal fun BackupKeyCard(vm: AppViewModel, s: UiState) {
                 Text("Almost there — save your backup file", fontWeight = FontWeight.SemiBold)
                 Text("Your backup key is not safe until its file is saved. Anyone with this file and its passphrase can become you — keep it somewhere safe and offline.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Button(onClick = { saveText = s.pendingBackupFileData; saveLauncher.launch("tinyweb-backup.json") }, modifier = Modifier.fillMaxWidth()) { Text("Save backup file") }
-                OutlinedButton(onClick = { vm.confirmBackupFileSaved() }, modifier = Modifier.fillMaxWidth()) { Text("I've saved it") }
-                OutlinedButton(onClick = { vm.dismissPendingBackupFile() }, modifier = Modifier.fillMaxWidth()) { Text("Save later") }
+                OutlinedButton(onClick = { vm.backupKeys.confirmBackupFileSaved() }, modifier = Modifier.fillMaxWidth()) { Text("I've saved it") }
+                OutlinedButton(onClick = { vm.backupKeys.dismissPendingBackupFile() }, modifier = Modifier.fillMaxWidth()) { Text("Save later") }
             } else if (s.backupKeyStatus?.isRegistered == true) {
                 Text("Backup key saved")
                 s.backupKeyStatus?.backupPubkey?.let { Text(backupShortPubkey(it), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
@@ -68,7 +68,7 @@ internal fun BackupKeyCard(vm: AppViewModel, s: UiState) {
             }
             s.backupKeyError?.let { error ->
                 Text(error, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-                TextButton(onClick = { vm.loadBackupKeyStatus() }) { Text("Try again") }
+                TextButton(onClick = { vm.backupKeys.loadBackupKeyStatus() }) { Text("Try again") }
             }
         }
     }
@@ -79,7 +79,7 @@ internal fun BackupKeyCard(vm: AppViewModel, s: UiState) {
             title = { Text("Remove your backup key?") },
             text = { Text("Backup files you already saved will stop working. You can make a new backup key any time.") },
             confirmButton = {
-                TextButton(onClick = { showRemoveConfirm = false; vm.removeBackupKey() }) { Text("Remove backup key", color = MaterialTheme.colorScheme.error) }
+                TextButton(onClick = { showRemoveConfirm = false; vm.backupKeys.removeBackupKey() }) { Text("Remove backup key", color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = { TextButton(onClick = { showRemoveConfirm = false }) { Text("Cancel") } },
         )
@@ -110,7 +110,7 @@ private fun CreateBackupSheet(vm: AppViewModel, s: UiState, onDismiss: () -> Uni
                 if (backupFileSavePending(s.pendingBackupFileData)) {
                     Text("Now save your backup file. Anyone with this file and its passphrase can become you — keep it somewhere safe and offline.")
                     Button(onClick = { saveText = s.pendingBackupFileData; saveLauncher.launch("tinyweb-backup.json") }, modifier = Modifier.fillMaxWidth()) { Text("Save backup file") }
-                    OutlinedButton(onClick = { vm.confirmBackupFileSaved(); onDismiss() }, modifier = Modifier.fillMaxWidth()) { Text("I've saved it") }
+                    OutlinedButton(onClick = { vm.backupKeys.confirmBackupFileSaved(); onDismiss() }, modifier = Modifier.fillMaxWidth()) { Text("I've saved it") }
                 } else {
                     Text("Lock your backup file", fontWeight = FontWeight.SemiBold)
                     OutlinedTextField(passphrase, { passphrase = it }, label = { Text("Passphrase") }, modifier = Modifier.fillMaxWidth(), singleLine = true, visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation())
@@ -129,7 +129,7 @@ private fun CreateBackupSheet(vm: AppViewModel, s: UiState, onDismiss: () -> Uni
                         if (passphrase != confirmPassphrase) {
                             localError = "Those passphrases don't match. Type the same one twice."
                         } else {
-                            vm.createBackupKey(passphrase)
+                            vm.backupKeys.createBackupKey(passphrase)
                         }
                     },
                     enabled = !s.isBackupKeyBusy && passphrase.isNotEmpty(),

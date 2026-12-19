@@ -127,13 +127,13 @@ class CapabilitiesModelTest {
         boxSays(false)
         answers["/a/content/submit"] = LocalBox.refusal("parent_only", "Only a parent may post a house announcement")
         var cleared = false
-        model.postAnnouncement("Dinner!") { cleared = true }
+        model.intercom.postAnnouncement("Dinner!") { cleared = true }
         eventually("control gone") { model.state.value.everyFlag() == none }
         assertEquals("Only a parent may post a house announcement.", model.state.value.intercomNotice)
         assertFalse("typed text is kept", cleared)
 
         answers["/a/content/submit"] = LocalBox.refusal("parent_only", "Only a parent may manage chores")
-        model.createChore("Dishes", kid, win.tinyweb.wire.ChoreRepeat.NONE) { cleared = true }
+        model.choreChart.createChore("Dishes", kid, win.tinyweb.wire.ChoreRepeat.NONE) { cleared = true }
         eventually("refused") { model.state.value.choreNotice == "Only a parent may manage chores." }
         eventually("can try again") { model.state.value.chorePostingIds.isEmpty() }
         assertFalse(cleared)
@@ -176,7 +176,7 @@ class CapabilitiesModelTest {
         eventually("house read") { server.asked.contains("GET /a/announcements") && server.asked.contains("GET /a/household/config") }
         boxSays(true)
         answers["/a/family/roles"] = roles("super_user")
-        model.loadChores()
+        model.choreChart.loadChores()
         eventually("everything follows") { model.state.value.everyFlag() == all }
     }
 

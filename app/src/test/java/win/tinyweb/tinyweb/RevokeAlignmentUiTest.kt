@@ -43,7 +43,7 @@ class RevokeAlignmentUiTest {
 
     @Test
     fun revokeIsOfferedAsTheBoxSaysAndRefusalsSurface() {
-        val vm = source("AppViewModel.kt")
+        val vm = modelSources()
         assertTrue(vm.contains("fun revokeDevice("))
         assertTrue(vm.contains("Only the founder can revoke a device."))
         assertTrue(vm.contains("The founder's devices cannot be revoked."))

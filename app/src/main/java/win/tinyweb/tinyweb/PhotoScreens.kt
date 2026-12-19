@@ -33,13 +33,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 @Composable
 private fun PhotoImageView(vm: AppViewModel, s: UiState, blobIdHex: String) {
     val id = blobIdHex.lowercase()
-    LaunchedEffect(id) { vm.fetchWallPhotoImage(id) }
+    LaunchedEffect(id) { vm.photos.fetchWallPhotoImage(id) }
     val bmp = s.photoImages[id]
     when {
         bmp != null -> Image(bmp.asImageBitmap(), contentDescription = null, modifier = Modifier.fillMaxWidth().clip(androidx.compose.foundation.shape.RoundedCornerShape(20.dp)))
         s.wallPhotoFailedIds.contains(id) -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("This photo couldn't load.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Button(onClick = { vm.fetchWallPhotoImage(id) }) { Text("Try again") }
+            Button(onClick = { vm.photos.fetchWallPhotoImage(id) }) { Text("Try again") }
         }
         else -> Text("Loading photo…", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(24.dp))
     }
@@ -71,7 +71,7 @@ private fun PhotoCommentComposer(vm: AppViewModel, s: UiState, blobIdHex: String
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             OutlinedTextField(commentText, { commentText = it }, label = { Text("Write a comment") }, modifier = Modifier.weight(1f))
             Button(
-                onClick = { val sent = commentText; vm.sendFeedComment(blobIdHex, sent) { if (commentText == sent) commentText = "" } },
+                onClick = { val sent = commentText; vm.photos.sendFeedComment(blobIdHex, sent) { if (commentText == sent) commentText = "" } },
                 enabled = commentText.isNotBlank() && blobIdHex.trim().lowercase() !in s.feedCommentPosting,
             ) { Text("Post") }
         }
@@ -80,8 +80,8 @@ private fun PhotoCommentComposer(vm: AppViewModel, s: UiState, blobIdHex: String
 
 @Composable
 private fun PhotoPostCard(vm: AppViewModel, s: UiState, post: win.tinyweb.wire.NodePhotoPost) {
-    LaunchedEffect(post.blobId) { vm.loadFeedComments(post.blobId) }
-    Card(onClick = { vm.openPhotoDetail(post) }, modifier = Modifier.fillMaxWidth()) {
+    LaunchedEffect(post.blobId) { vm.photos.loadFeedComments(post.blobId) }
+    Card(onClick = { vm.photos.openPhotoDetail(post) }, modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(photoAuthorLabel(post.posterMemberPubkey, s.identity?.memberHex(), s.members), fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
@@ -143,7 +143,7 @@ internal fun PhotoWallScreen(vm: AppViewModel, s: UiState) {
             },
             confirmButton = {
                 Button(
-                    onClick = { val pending = pendingImageData; val caption = captionDraft; if (pending != null) vm.postWallPhoto(pending, caption); showCaption = false },
+                    onClick = { val pending = pendingImageData; val caption = captionDraft; if (pending != null) vm.photos.postWallPhoto(pending, caption); showCaption = false },
                     enabled = !s.isPostingWallPhoto && pendingImageData != null,
                 ) { Text(if (s.isPostingWallPhoto) "Posting…" else "Post") }
             },
@@ -156,11 +156,11 @@ internal fun PhotoWallScreen(vm: AppViewModel, s: UiState) {
 internal fun PhotoDetailScreen(vm: AppViewModel, s: UiState) {
     val post = s.wallPosts.firstOrNull { it.blobId.equals(s.photoDetailBlobId, ignoreCase = true) }
     Column(Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        BackTitleRow("Photo") { vm.backToPhotoWall() }
+        BackTitleRow("Photo") { vm.photos.backToPhotoWall() }
         if (post == null) {
             Text("This photo isn't on the wall anymore.", color = MaterialTheme.colorScheme.onSurfaceVariant)
         } else {
-            LaunchedEffect(post.blobId) { vm.loadFeedComments(post.blobId) }
+            LaunchedEffect(post.blobId) { vm.photos.loadFeedComments(post.blobId) }
             PhotoImageView(vm, s, post.blobId)
             if (post.caption.isNotEmpty()) Text("${photoAuthorLabel(post.posterMemberPubkey, s.identity?.memberHex(), s.members)} ${post.caption}", style = MaterialTheme.typography.bodyMedium)
             Text("Comments", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)

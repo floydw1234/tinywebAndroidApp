@@ -111,7 +111,7 @@ internal fun YourFamiliesCard(vm: AppViewModel, s: UiState) {
                         }
                         Text(f.identity.nodeBaseUrl, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         f.kindCaption?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                        if (i == s.activeFamily && vm.iAmHelper()) {
+                        if (i == s.activeFamily && vm.choreChart.iAmHelper()) {
                             Text(HELPER_HOUSE_CAPTION, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         Text(if (f.identity.enrolled) "Enrolled" else "Pending approval", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

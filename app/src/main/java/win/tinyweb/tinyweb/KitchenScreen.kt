@@ -43,7 +43,7 @@ internal fun KitchenScreen(vm: AppViewModel, s: UiState) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             IconButton(onClick = { vm.goHouse() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
             Text(ClanSpaces.kitchenTitle(vm.isClan()), style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
-            IconButton(onClick = { vm.loadEvents(); if (!vm.isClan()) vm.loadChores() }, enabled = !s.busy) { Icon(Icons.Filled.Refresh, contentDescription = "Refresh") }
+            IconButton(onClick = { vm.calendar.loadEvents(); if (!vm.isClan()) vm.choreChart.loadChores() }, enabled = !s.busy) { Icon(Icons.Filled.Refresh, contentDescription = "Refresh") }
         }
         if (ClanSpaces.showsFamilyMap(vm.isClan())) Card(onClick = { vm.openFamilyMap(null) }, modifier = Modifier.fillMaxWidth()) { Column(Modifier.padding(14.dp)) {
             Text("🗺 Family map", fontWeight = FontWeight.SemiBold)
@@ -74,7 +74,7 @@ internal fun KitchenScreen(vm: AppViewModel, s: UiState) {
             } else {
                 dateProblem = null
                 val sent = title
-                vm.createEvent(sent, from, to) { if (title == sent) title = "" }
+                vm.calendar.createEvent(sent, from, to) { if (title == sent) title = "" }
             }
         }, enabled = !s.busy && title.isNotBlank(), modifier = Modifier.fillMaxWidth()) { IconText(Icons.Filled.Add, "Create event") }
     }

@@ -14,7 +14,7 @@ class BoxShareWiringTest {
     }
 
     @Test fun shareBuildingSiteDistributesBoxReaderShares() {
-        val vm = source("java/win/tinyweb/tinyweb/AppViewModel.kt")
+        val vm = modelSources()
         // Share-building goes through the shared new-session gate (fetch, non-empty
         // audience) then device + box-reader distribution with warnings logged.
         assertTrue(vm.contains("ensureOwnGroupSessionForSend"))

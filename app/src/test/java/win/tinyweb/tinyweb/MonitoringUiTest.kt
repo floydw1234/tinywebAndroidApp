@@ -110,7 +110,7 @@ class MonitoringUiTest {
     assertTrue(main.contains("No matches."))
     assertTrue(main.contains("Message contents are off at this level."))
     assertTrue(main.contains("Load older messages"))
-    assertTrue(main.contains("Flagged message not in this thread view") || source("AppViewModel.kt").contains("Flagged message not in this thread view"))
+    assertTrue(main.contains("Flagged message not in this thread view") || modelSources().contains("Flagged message not in this thread view"))
     assertTrue(main.contains("[could not decrypt]"))
     val thread = screenSection("MonitoringThreadScreen")
     assertFalse(thread.contains("OutlinedTextField"))
@@ -119,7 +119,7 @@ class MonitoringUiTest {
 
   @Test
   fun viewModelReusesChatDecryptionAndVisibilityWrites() {
-    val vm = source("AppViewModel.kt")
+    val vm = modelSources()
     assertTrue(vm.contains("Chat.decryptDirectMessage"))
     assertTrue(vm.contains("groupSessions.decrypt"))
     assertTrue(vm.contains("PayloadV2.parse"))

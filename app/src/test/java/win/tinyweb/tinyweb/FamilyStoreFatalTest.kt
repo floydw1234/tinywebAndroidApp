@@ -120,7 +120,7 @@ class FamilyStoreFatalTest {
 
     @Test
     fun appBlocksOnFatalAndNeverPersistsOverUnreadableStore() {
-        val vm = source("AppViewModel.kt")
+        val vm = modelSources()
         assertTrue(vm.contains("storeFatalMessage"))
         assertTrue(vm.contains("enterStoreFatal"))
         assertTrue(vm.contains("retryStoreOpen"))
@@ -158,7 +158,7 @@ class FamilyStoreFatalTest {
     fun enterStoreFatalGatesBothPollersAndUnregistersWhileListener() {
         // Blocker B: the one foreground gate owns both pollers. Stopping
         // only pollJob leaves callPollJob ticking on the gated client().
-        val vm = source("AppViewModel.kt")
+        val vm = modelSources()
         val phone = source("PhoneModel.kt")
         val gate = slice(vm, "private fun stopEngines()", "private var retiredRecord") +
             slice(phone, "fun storeBecameFatal", "fun updateFamily")
@@ -177,7 +177,7 @@ class FamilyStoreFatalTest {
         // Neither poll loop may catch FamilyStoreOpenException in its
         // generic retry catch: the fatal goes to enterStoreFatal (the one
         // gate) and the loop stops instead of ticking forever.
-        val vm = source("AppViewModel.kt")
+        val vm = modelSources()
 
         val pending = slice(vm, "private fun startPolling()", "private fun stopPolling()")
         val pendingFatal = pending.indexOf("catch (e: FamilyStoreOpenException)")
@@ -326,7 +326,7 @@ class FamilyStoreFatalTest {
 
     @Test
     fun enterStoreFatalStopsEveryBackgroundLoopThroughItsOwner() {
-        val vm = source("AppViewModel.kt")
+        val vm = modelSources()
         val phone = source("PhoneModel.kt")
         val gate = slice(vm, "private fun stopEngines()", "private var retiredRecord") +
             slice(phone, "fun storeBecameFatal", "fun updateFamily")
@@ -349,7 +349,7 @@ class FamilyStoreFatalTest {
 
     @Test
     fun tvGameAndInvitePollLoopsRouteFatalToGateInsteadOfSwallowingIt() {
-        val vm = source("AppViewModel.kt")
+        val vm = modelSources()
 
         val tv = slice(vm, "fun startTvPolling()", "fun stopTvPolling()")
         val tvFatal = tv.indexOf("catch (e: FamilyStoreOpenException)")
@@ -372,7 +372,7 @@ class FamilyStoreFatalTest {
 
     @Test
     fun pollLoopsDoNotStartWhileFatal() {
-        val vm = source("AppViewModel.kt")
+        val vm = modelSources()
         val guard = "if (_state.value.storeFatalMessage != null) return"
         assertTrue("TV poll must refuse to start while fatal", slice(vm, "fun startTvPolling()", "fun stopTvPolling()").contains(guard))
         assertTrue("game poll must refuse to start while fatal", slice(source("GamesController.kt"), "fun startPolling()", "fun stopPolling()").contains("if (state.storeFatalMessage != null) return"))
@@ -388,7 +388,7 @@ class FamilyStoreFatalTest {
         // nested-rethrow rule), so a fatal thrown by client() inside the
         // refresh reaches the game loop's fatal catch and the one gate.
         // Ordinary failures keep their existing handling unchanged.
-        val vm = source("AppViewModel.kt")
+        val vm = modelSources()
 
         val refresh = slice(vm, "private suspend fun refreshLobbyPresenceSuspending()", "fun setLobbyAudioRoute")
         val fatalRethrow = refresh.indexOf("catch (e: FamilyStoreOpenException) { throw e }")
@@ -441,7 +441,7 @@ class FamilyStoreFatalTest {
         assertFalse("LobbySession propagates; it owns no gate", session.contains("enterStoreFatal"))
         assertFalse("LobbySession owns no fatal state", session.contains("storeFatalMessage"))
 
-        val vm = source("AppViewModel.kt")
+        val vm = modelSources()
         val refresh = slice(vm, "private suspend fun refreshLobbyPresenceSuspending()", "fun setLobbyAudioRoute")
         assertTrue("refresh must drive the lobby poll while joined", refresh.contains("lobbySession.poll(occupants)"))
         assertTrue("refresh rethrows the fatal to its callers", refresh.contains("catch (e: FamilyStoreOpenException) { throw e }"))

@@ -44,12 +44,12 @@ class EventRsvpsUiTest {
     assertTrue(rsvp.contains("\"Not going\""))
     assertTrue(rsvp.contains("No answers yet."))
     assertTrue(rsvp.contains("Answers aren't available right now."))
-    assertTrue(rsvp.contains("vm.postRsvp"))
+    assertTrue(rsvp.contains("vm.calendar.postRsvp"))
   }
 
   @Test
   fun viewModelRefreshesAnswersWithEventsAndAfterPosting() {
-    val vm = source("AppViewModel.kt")
+    val vm = modelSources()
     assertTrue(vmFunction(vm, "loadEvents").contains("loadRsvpsForEvents"))
     assertTrue(vmFunction(vm, "postRsvp").contains("submitEventRsvp"))
     assertTrue(vmFunction(vm, "postRsvp").contains("loadRsvpsForEvent"))

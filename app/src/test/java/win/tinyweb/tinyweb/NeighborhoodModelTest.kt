@@ -125,7 +125,7 @@ class NeighborhoodModelTest {
         assertEquals(hood, open.state.value.identity?.nodeBaseUrl)
         eventually("its own rooms") { server.asked.contains("GET /a/d/hood/groups") }
 
-        open.dismissHouseAnnouncement(win.tinyweb.wire.NodeAnnouncement("", "", announcementId = "note"))
+        open.intercom.dismissHouseAnnouncement(win.tinyweb.wire.NodeAnnouncement("", "", announcementId = "note"))
         open.setLocationPrecise(false)
         val record = saved.families.single()
         assertEquals(listOf("note", null), record.neighborhoods.map { it.dismissedAnnouncementId })
@@ -236,7 +236,7 @@ class NeighborhoodModelTest {
         assertNull(home.openNeighborhood.value)
         eventually("the box was told") { server.asked.contains("POST /a/d/hood/neighborhood/withdraw") }
         // A late change from the neighborhood that left cannot reach the family or bring it back.
-        open.dismissHouseAnnouncement(win.tinyweb.wire.NodeAnnouncement("", "", announcementId = "late"))
+        open.intercom.dismissHouseAnnouncement(win.tinyweb.wire.NodeAnnouncement("", "", announcementId = "late"))
         assertTrue(saved.families.single().neighborhoods.isEmpty())
         assertNull(saved.families.single().dismissedAnnouncementId)
     }

@@ -41,7 +41,7 @@ class CallLobbyAutoLeaveTest {
     }
 
     @Test fun outgoingCallLeavesLobbyBeforeCallEngineStarts() {
-        val startCall = vmFunction(source("AppViewModel.kt"), "startCall")
+        val startCall = vmFunction(modelSources(), "startCall")
         val leaveAt = startCall.indexOf("phone.leaveLobbies(\"outgoing\")")
         assertTrue("outgoing call must auto-leave the lobby", leaveAt >= 0)
         // The leave completes before any call engine (and thus any
@@ -52,7 +52,7 @@ class CallLobbyAutoLeaveTest {
     }
 
     @Test fun acceptingCallLeavesLobbyBeforeAnswerEngineStarts() {
-        val acceptCall = vmFunction(source("AppViewModel.kt"), "acceptCall")
+        val acceptCall = vmFunction(modelSources(), "acceptCall")
         val leaveAt = acceptCall.indexOf("phone.leaveLobbies(\"incoming\")")
         assertTrue("accepting a call must auto-leave the lobby", leaveAt >= 0)
         // The leave completes before the answer engine (and thus any
@@ -63,7 +63,7 @@ class CallLobbyAutoLeaveTest {
     }
 
     @Test fun autoLeaveIsNoPromptAndNeverBlocksTheCall() {
-        val helper = vmPrivateFunction(source("AppViewModel.kt"), "leaveLobbyForCall")
+        val helper = vmPrivateFunction(modelSources(), "leaveLobbyForCall")
         // No-op when not in the lobby, and no user prompt anywhere.
         assertTrue(helper.contains("if (!_state.value.inLobby) return"))
         assertFalse(helper.contains("callError"))
@@ -92,7 +92,7 @@ class CallLobbyAutoLeaveTest {
     }
 
     @Test fun decliningOrMissingACallDoesNotLeaveTheLobby() {
-        val vm = source("AppViewModel.kt")
+        val vm = modelSources()
         val decline = vmFunction(vm, "declineCall")
         assertFalse(decline.contains("leaveLobb"))
         // An outgoing attempt that never resolves a peer phone returns

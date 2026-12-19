@@ -45,7 +45,7 @@ class FamilyAdminUiTest {
 
     @Test
     fun viewModelSendsEveryAdminWrite() {
-        val vm = source("AppViewModel.kt")
+        val vm = modelSources()
         assertTrue(vm.contains("fun setFamilyRole("))
         assertTrue(vm.contains("EnrollApproval.pickError(role, null, sponsorHex"))
         assertTrue(vm.contains("fun removeFamilyMember("))

@@ -52,24 +52,24 @@ internal fun HouseScreen(vm: AppViewModel, s: UiState) {
                 style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f),
             )
             if (Capability.POST in s.announcementsCan) {
-                TextButton(onClick = { vm.clearIntercomNotice(); showIntercom = true }) { IconText(Icons.Filled.Campaign, "Intercom") }
+                TextButton(onClick = { vm.intercom.clearIntercomNotice(); showIntercom = true }) { IconText(Icons.Filled.Campaign, "Intercom") }
             }
             IconButton(onClick = { vm.loadHouse() }, enabled = !s.busy) { Icon(Icons.Filled.Refresh, contentDescription = "Refresh") }
         }
         s.houseLoadBanner?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         s.identity?.let { Text("Welcome, ${it.displayName}") }
-        if (vm.iAmHelper()) {
+        if (vm.choreChart.iAmHelper()) {
             Text(HELPER_HOUSE_CAPTION, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         s.announcementsError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-        vm.houseAnnouncementBanner()?.let { banner ->
+        vm.intercom.houseAnnouncementBanner()?.let { banner ->
             AnnouncementBanner(vm, banner)
         }
-        if (!vm.iAmHelper()) {
+        if (!vm.choreChart.iAmHelper()) {
         if (ClanSpaces.showsBedrooms(vm.isClan())) {
         Text("Bedrooms", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(bedroomsForViewer(s.members, s.identity?.memberHex(), vm.iAmHelper()), key = { it.pubkeyHex }) { m ->
+            items(bedroomsForViewer(s.members, s.identity?.memberHex(), vm.choreChart.iAmHelper()), key = { it.pubkeyHex }) { m ->
                 val badge = s.badges[m.pubkeyHex.lowercase()] ?: 0
                 GlassRoomCard(onClick = { vm.enterBedroom(m) }) {
                     // The iPhone's bedroom tiles: a door

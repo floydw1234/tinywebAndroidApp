@@ -134,10 +134,10 @@ class BackupKeysUiTest {
     assertTrue(card.contains("I've saved it"))
     assertTrue(card.contains("Save later"))
     assertTrue(card.contains("Try again"))
-    assertTrue(card.contains("vm.loadBackupKeyStatus()"))
-    assertTrue(card.contains("vm.confirmBackupFileSaved()"))
-    assertTrue(card.contains("vm.dismissPendingBackupFile()"))
-    assertTrue(card.contains("vm.removeBackupKey()"))
+    assertTrue(card.contains("vm.backupKeys.loadBackupKeyStatus()"))
+    assertTrue(card.contains("vm.backupKeys.confirmBackupFileSaved()"))
+    assertTrue(card.contains("vm.backupKeys.dismissPendingBackupFile()"))
+    assertTrue(card.contains("vm.backupKeys.removeBackupKey()"))
   }
 
   @Test
@@ -153,7 +153,7 @@ class BackupKeysUiTest {
     assertTrue(sheet.contains("passphrase.isNotEmpty()"))
     assertTrue(sheet.contains("\"Cancel\""))
     assertTrue(sheet.contains("Now save your backup file."))
-    assertTrue(sheet.contains("vm.createBackupKey"))
+    assertTrue(sheet.contains("vm.backupKeys.createBackupKey"))
   }
 
   @Test
@@ -181,7 +181,7 @@ class BackupKeysUiTest {
 
   @Test
   fun viewModelMirrorsIosBackupFlows() {
-    val vm = source("AppViewModel.kt")
+    val vm = modelSources()
     assertTrue(vm.contains("val backupKeyStatus: BackupKeyStatus?"))
     assertTrue(vm.contains("val backupKeyError: String?"))
     assertTrue(vm.contains("val isBackupKeyBusy: Boolean"))

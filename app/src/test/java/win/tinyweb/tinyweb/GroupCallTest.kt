@@ -32,7 +32,7 @@ class GroupCallTest {
     }
 
     @Test fun viewModelPostsNotesAndRunsPairwiseMesh() {
-        val vm = source("java/win/tinyweb/tinyweb/AppViewModel.kt")
+        val vm = modelSources()
         assertTrue(vm.contains("KIND_STARTED"))
         assertTrue(vm.contains("KIND_JOINED"))
         assertTrue(vm.contains("KIND_LEFT"))
@@ -74,7 +74,7 @@ class GroupCallTest {
     }
 
     @Test fun groupPairEnginesStartVoiceOnly() {
-        val vm = source("java/win/tinyweb/tinyweb/AppViewModel.kt")
+        val vm = modelSources()
         assertTrue(vm.contains("groupPairIsVideo"))
         assertTrue(vm.contains("engine.start(groupPairIsVideo, answering = false, iceServers = groupCallRelayServers)"))
         assertTrue(vm.contains("engine.start(groupPairIsVideo, answering = true, iceServers = groupCallRelayServers)"))

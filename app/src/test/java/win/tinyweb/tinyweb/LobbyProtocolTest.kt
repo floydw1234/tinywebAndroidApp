@@ -36,7 +36,7 @@ class LobbyProtocolTest {
         assertTrue(main.contains("vm.setLobbyMuted(!s.lobbyMuted)"))
         assertTrue(main.contains("s.lobbyOccupants"))
         assertFalse(main.contains("The lobby rides on the family bulletin"))
-        val vm = source("AppViewModel.kt")
+        val vm = modelSources()
         assertTrue(vm.contains("fun joinLobby()"))
         assertTrue(vm.contains("fun leaveLobby()"))
         assertTrue(vm.contains("getLobbyPresence"))
@@ -44,7 +44,7 @@ class LobbyProtocolTest {
     }
 
     @Test fun realGroupCallsStillUseTheirNotes() {
-        val vm = source("AppViewModel.kt")
+        val vm = modelSources()
         assertTrue(vm.contains("GroupCalls.buildNoteEnvelope"))
         assertTrue(vm.contains("fun startGroupCall"))
         assertTrue(vm.contains("fun joinGroupCall"))

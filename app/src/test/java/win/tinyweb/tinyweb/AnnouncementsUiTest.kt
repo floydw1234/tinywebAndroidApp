@@ -80,17 +80,17 @@ class AnnouncementsUiTest {
     // Banner sits at the top of the House, above Bedrooms.
     assertTrue(house.contains("AnnouncementBanner"))
     assertTrue(house.indexOf("AnnouncementBanner") < house.indexOf("\"Bedrooms\""))
-    assertTrue(house.contains("vm.houseAnnouncementBanner()"))
+    assertTrue(house.contains("vm.intercom.houseAnnouncementBanner()"))
     // The Intercom button shows to whoever the box says may post.
     assertTrue(house.contains("Capability.POST in s.announcementsCan"))
     assertTrue(house.contains("\"Intercom\""))
     assertTrue(house.contains("IntercomDialog"))
     val banner = screenSection("AnnouncementBanner")
     assertTrue(banner.contains("Icons.Filled.Campaign"))
-    assertTrue(banner.contains("vm.announcementAuthorName"))
+    assertTrue(banner.contains("vm.intercom.announcementAuthorName"))
     assertTrue(banner.contains("announcement.text"))
     assertTrue(banner.contains("\"Dismiss announcement\""))
-    assertTrue(banner.contains("vm.dismissHouseAnnouncement"))
+    assertTrue(banner.contains("vm.intercom.dismissHouseAnnouncement"))
   }
 
   @Test
@@ -105,12 +105,12 @@ class AnnouncementsUiTest {
     assertTrue(dialog.contains("\"Cancel\""))
     assertTrue(dialog.contains("\"Announce\""))
     assertTrue(dialog.contains("draft.trim().isNotEmpty()"))
-    assertTrue(dialog.contains("vm.postAnnouncement"))
+    assertTrue(dialog.contains("vm.intercom.postAnnouncement"))
   }
 
   @Test
   fun viewModelLoadsMergesAndKeepsLastGoodOnFailure() {
-    val vm = source("AppViewModel.kt")
+    val vm = modelSources()
     assertTrue(vm.contains("val announcements: List<NodeAnnouncement>"))
     assertTrue(vm.contains("val intercomNotice: String?"))
     assertTrue(vm.contains("val announcementsError: String?"))
@@ -126,7 +126,7 @@ class AnnouncementsUiTest {
 
   @Test
   fun viewModelPostsDismissesAndClearsDismissOnPost() {
-    val vm = source("AppViewModel.kt")
+    val vm = modelSources()
     val post = vmFunction(vm, "postAnnouncement")
     assertTrue(post.contains("announcementPostNotice"))
     assertTrue(post.contains("Announcements.buildEnvelope"))
@@ -135,7 +135,7 @@ class AnnouncementsUiTest {
     assertTrue(post.contains("loadAnnouncementsInternal"))
     assertTrue(post.contains("HumanError.forThrowable(e)"))
     assertTrue(vmFunction(vm, "dismissHouseAnnouncement").contains("dismissedAnnouncementId = announcement.id"))
-    assertTrue(vm.contains("houseAnnouncementBanner(_state.value.announcements, family()?.dismissedAnnouncementId)"))
+    assertTrue(vm.contains("houseAnnouncementBanner(state.announcements, host.family()?.dismissedAnnouncementId)"))
     // Dismissed id lives on the Family record, appended at the end of its format.
     val store = source("FamilyStore.kt")
     assertTrue(store.contains("dismissedAnnouncementId"))

@@ -65,7 +65,7 @@ class ChatMediaUiTest {
 
     @Test
     fun viewModelSendsAnnounceThenPutThenMessage() {
-        val vm = source("AppViewModel.kt")
+        val vm = modelSources()
         val send = vm.substring(vm.indexOf("fun sendDirectMedia"))
             .substring(0, vm.indexOf("fun resolveChatMedia") - vm.indexOf("fun sendDirectMedia"))
         val announce = send.indexOf("submitContent")

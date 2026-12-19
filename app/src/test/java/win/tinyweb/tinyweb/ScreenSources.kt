@@ -25,3 +25,12 @@ internal fun screenSection(name: String): String {
     val end = checkNotNull(Regex("""\n(?:\}|\)$)""", RegexOption.MULTILINE).find(rest)) { "$name never closes" }
     return rest.substring(0, end.range.last + 1)
 }
+
+/** The family model and the controllers its features live in, joined, for the same reason as [screenSources]. */
+internal fun modelSources(): String {
+    val dir = listOf("src/main/java/win/tinyweb/tinyweb", "app/src/main/java/win/tinyweb/tinyweb")
+        .map(::File).first { it.isDirectory }
+    val controllers = dir.listFiles { f -> f.name.endsWith("Controller.kt") }!!.sorted()
+    check(controllers.isNotEmpty()) { "no controllers found in ${dir.absolutePath}" }
+    return (listOf(File(dir, "AppViewModel.kt")) + controllers).joinToString("\n") { it.readText() }
+}

@@ -49,7 +49,7 @@ internal fun ChoreChartSection(vm: AppViewModel, s: UiState) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Chore chart", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                 if (Capability.MANAGE in s.choresCan) {
-                    TextButton(onClick = { vm.clearChoreNotice(); showAddChore = true }) { IconText(Icons.Filled.Add, "Add a chore") }
+                    TextButton(onClick = { vm.choreChart.clearChoreNotice(); showAddChore = true }) { IconText(Icons.Filled.Add, "Add a chore") }
                 }
             }
             s.choreNotice?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
@@ -79,25 +79,25 @@ private fun ChoreRow(vm: AppViewModel, s: UiState, chore: NodeChore) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(chore.title, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
             if (Capability.MANAGE in s.choresCan) {
-                IconButton(onClick = { vm.deleteChore(chore) }, enabled = !posting) {
+                IconButton(onClick = { vm.choreChart.deleteChore(chore) }, enabled = !posting) {
                     Icon(Icons.Filled.Delete, contentDescription = "Delete ${chore.title}")
                 }
             }
         }
         // "Sam · to do · every day" — the repeat shows only when the chore actually repeats.
         val detail = buildList {
-            add(vm.choreKidName(chore))
+            add(vm.choreChart.choreKidName(chore))
             add(chore.stateLabel)
             chore.repeatKind.chartLabel?.let { add(it) }
         }.joinToString(" · ")
         Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (Capability.MARK_DONE in chore.can && chore.state == "open") {
-                Button(onClick = { vm.markChoreDone(chore) }, enabled = !posting) { Text("Mark done") }
+                Button(onClick = { vm.choreChart.markChoreDone(chore) }, enabled = !posting) { Text("Mark done") }
             }
             if (Capability.MANAGE in s.choresCan && chore.state == "awaiting_confirmation") {
-                Button(onClick = { vm.confirmChore(chore) }, enabled = !posting) { Text("Confirm") }
-                OutlinedButton(onClick = { vm.reopenChore(chore) }, enabled = !posting) { Text("Send back") }
+                Button(onClick = { vm.choreChart.confirmChore(chore) }, enabled = !posting) { Text("Confirm") }
+                OutlinedButton(onClick = { vm.choreChart.reopenChore(chore) }, enabled = !posting) { Text("Send back") }
             }
         }
     }
@@ -145,7 +145,7 @@ private fun AddChoreDialog(vm: AppViewModel, s: UiState, onDismiss: () -> Unit) 
         },
         confirmButton = {
             Button(
-                onClick = { vm.createChore(title, kidHex, repeat) { onDismiss() } },
+                onClick = { vm.choreChart.createChore(title, kidHex, repeat) { onDismiss() } },
                 enabled = title.trim().isNotEmpty() && kidHex.isNotEmpty() && !s.chorePostingIds.contains("new"),
             ) { Text("Add") }
         },
