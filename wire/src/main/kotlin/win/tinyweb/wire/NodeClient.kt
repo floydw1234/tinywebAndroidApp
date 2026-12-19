@@ -414,6 +414,7 @@ class NodeClient(
                     state = extractJsonString(obj, "state") ?: "open",
                     createdAt = extractJsonLong(obj, "created_at") ?: 0L,
                     creatorPubkey = extractJsonString(obj, "creator_pubkey") ?: "",
+                    can = Capabilities.parse(obj),
                 )
             }
 
@@ -793,10 +794,10 @@ class NodeClient(
     }
 
     /** GET /enroll/pending with no code: every pending enrollment, invite_id included when present. */
-    fun enrollPendingList(approver: Identity): List<PendingInfo> {
+    fun enrollPendingList(approver: Identity): Listed<PendingInfo> {
         val (http, bytes) = openConnection("GET", "/enroll/pending", "", approver, null, null)
         if (!(http == 200)) throw httpFailure("enroll pending list", bytes, http)
-        return parsePendingList(String(bytes, Charsets.UTF_8))
+        return String(bytes, Charsets.UTF_8).let { Listed(parsePendingList(it), Capabilities.parse(it)) }
     }
 
     fun presenceChallenge(approver: Identity, code: String): Pair<String, Long> =
@@ -1099,6 +1100,7 @@ class NodeClient(
                 createdAt = extractJsonLong(obj, "created_at") ?: 0,
                 updatedAt = extractJsonLong(obj, "updated_at") ?: 0,
                 addedByDeviceHex = extractJsonString(obj, "added_by_device_pubkey") ?: "",
+                can = Capabilities.parse(obj),
             )
         }
     }
@@ -1521,10 +1523,10 @@ class NodeClient(
         submitContent(identity, envelope)
 
     /** GET /chores (signed). The box's folded view of the chart: every chore with its current state. */
-    fun chores(identity: Identity): List<NodeChore> {
+    fun chores(identity: Identity): Listed<NodeChore> {
         val (code, bytes) = openConnection("GET", "/chores", "", identity, null, null)
         if (!(code == 200)) throw httpFailure("chores", bytes, code)
-        return parseChores(String(bytes, Charsets.UTF_8))
+        return String(bytes, Charsets.UTF_8).let { Listed(parseChores(it), Capabilities.parse(it)) }
     }
 
     /** POST /content/submit — the chore-definition envelope path (content type 181). */
@@ -1561,10 +1563,10 @@ class NodeClient(
         submitContent(identity, envelope)
 
     /** GET /announcements (signed). House intercom lines, newest first, capped by the node. */
-    fun announcements(identity: Identity): List<NodeAnnouncement> {
+    fun announcements(identity: Identity): Listed<NodeAnnouncement> {
         val (code, bytes) = openConnection("GET", "/announcements", "", identity, null, null)
         if (!(code == 200)) throw httpFailure("announcements", bytes, code)
-        return parseAnnouncements(String(bytes, Charsets.UTF_8))
+        return String(bytes, Charsets.UTF_8).let { Listed(parseAnnouncements(it), Capabilities.parse(it)) }
     }
 
     /** POST /content/submit — the house-announcement envelope path (content type 179). */
@@ -1903,14 +1905,6 @@ class NodeClient(
         val (code, bytes) = openConnection("GET", "/household/config", "", identity, null, null)
         if (code != 200) return null
         return FamilyAdmin.parseHouseholdConfig(String(bytes, Charsets.UTF_8)).enabledApps
-    }
-
-    /** Returns (httpCode, bodyOrError). Non-2xx is a refusal to surface, not an exception. */
-    fun setHouseholdConfig(identity: Identity, apps: List<String>): Pair<Int, String> {
-        val inner = apps.joinToString(",") { "\"${jsonEscape(it)}\"" }
-        val body = "{\"enabled_apps\":[$inner]}"
-        val (code, bytes) = openConnection("POST", "/household/config", "", identity, body.toByteArray(Charsets.UTF_8), "application/json")
-        return code to String(bytes, Charsets.UTF_8)
     }
 
     // ---- Backup keys (BK2): register / status / remove / bless ----

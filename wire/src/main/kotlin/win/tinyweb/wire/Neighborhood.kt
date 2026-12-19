@@ -26,6 +26,7 @@ data class NeighborhoodMemberRow(
     val acceptSignature: String? = null,
     val removedAt: Long? = null,
     val removedSignature: String? = null,
+    val can: Capabilities = Capabilities.NONE,
 ) {
     /** In the neighborhood, or on the way in. */
     val isCurrent: Boolean get() = status == "active" || status == "pending"
@@ -34,10 +35,12 @@ data class NeighborhoodMemberRow(
 data class NeighborhoodClanResponse(
     val clanConfig: ClanConfig?,
     val members: List<NeighborhoodMemberRow> = emptyList(),
+    val can: Capabilities = Capabilities.NONE,
 )
 
 data class NeighborhoodMembersResponse(
     val members: List<NeighborhoodMemberRow>,
+    val can: Capabilities = Capabilities.NONE,
 )
 
 /** One guest visit row from `neighborhood_guest_visit_json` (effective status from box when `now` given). */
@@ -55,6 +58,7 @@ data class NeighborhoodGuestVisit(
     val admitSignature: String? = null,
     val closedBy: String? = null,
     val closeReason: String? = null,
+    val can: Capabilities = Capabilities.NONE,
 )
 
 object Neighborhood {
@@ -94,6 +98,7 @@ object Neighborhood {
             acceptSignature = NodeClient.extractJsonString(obj, "accept_signature"),
             removedAt = NodeClient.extractJsonLong(obj, "removed_at"),
             removedSignature = NodeClient.extractJsonString(obj, "removed_signature"),
+            can = Capabilities.parse(obj),
         )
     }
 
@@ -131,12 +136,13 @@ object Neighborhood {
         val configObj = extractNestedObject(json, "clan_config")
         val config = configObj?.let { parseClanConfig(it) }
         val members = NodeClient.extractJsonObjects(json, "members").mapNotNull { parseMemberRow(it) }
-        return NeighborhoodClanResponse(clanConfig = config, members = members)
+        return NeighborhoodClanResponse(clanConfig = config, members = members, can = Capabilities.parse(json))
     }
 
     fun parseMembersResponse(json: String): NeighborhoodMembersResponse =
         NeighborhoodMembersResponse(
             NodeClient.extractJsonObjects(json, "members").mapNotNull { parseMemberRow(it) },
+            Capabilities.parse(json),
         )
 
     fun parseGuestVisit(obj: String): NeighborhoodGuestVisit? {
@@ -161,6 +167,7 @@ object Neighborhood {
             admitSignature = NodeClient.extractJsonString(obj, "admit_signature"),
             closedBy = NodeClient.extractJsonString(obj, "closed_by"),
             closeReason = NodeClient.extractJsonString(obj, "close_reason"),
+            can = Capabilities.parse(obj),
         )
     }
 

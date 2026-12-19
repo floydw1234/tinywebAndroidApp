@@ -8,7 +8,7 @@ import kotlin.concurrent.thread
 
 /**
  * A local HTTP server for tests: [answer] gives the JSON for a path, or
- * null for a 404. Each request is served on its own thread, so one answer
+ * null for a 404; a [refusal] answers 403. Each request is served on its own thread, so one answer
  * may be held back while others go through.
  */
 class LocalBox(private val answer: (path: String) -> String?) {
@@ -53,13 +53,22 @@ class LocalBox(private val answer: (path: String) -> String?) {
         if (length > 0) sent.add(path to String(sentBytes, Charsets.UTF_8))
         asked.add("${request[0]} $path")
         targets.add("${request[0]} ${request[1]}")
-        val body = answer(path)
+        val answer = answer(path)
+        val refused = answer?.startsWith(REFUSED) == true
+        val body = answer?.removePrefix(REFUSED)
         val bytes = (body ?: """{"error":"not here"}""").toByteArray()
         client.getOutputStream().apply {
-            write("HTTP/1.1 ${if (body == null) "404 Not Found" else "200 OK"}\r\nContent-Type: application/json\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n".toByteArray())
+            write("HTTP/1.1 ${if (body == null) "404 Not Found" else if (refused) "403 Forbidden" else "200 OK"}\r\nContent-Type: application/json\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n".toByteArray())
             write(bytes); flush()
         }
     }
 
     fun stop() = socket.close()
+
+    companion object {
+        private const val REFUSED = "403 "
+
+        /** The box's own answer to something this person may not do. */
+        fun refusal(code: String, message: String) = """$REFUSED{"code":"$code","error":"$message"}"""
+    }
 }

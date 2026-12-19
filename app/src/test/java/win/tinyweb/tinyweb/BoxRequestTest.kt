@@ -62,6 +62,12 @@ class BoxRequestTest {
         model.postRsvp("e1", win.tinyweb.wire.EventRsvps.GOING_STATUS)
         model.eventually("rsvp") { it.rsvpErrorsByEvent.containsValue(HumanError.NOT_CONNECTED) }
         assertTrue("the answer buttons come back", model.state.value.rsvpPostingEventIds.isEmpty())
+        model.postAnnouncement("Dinner!")
+        model.eventually("announcement") { it.intercomNotice == HumanError.NOT_CONNECTED }
+        model.createChore("Dishes", member, win.tinyweb.wire.ChoreRepeat.NONE)
+        model.eventually("chore") { it.choreNotice == HumanError.NOT_CONNECTED && it.chorePostingIds.isEmpty() }
+        model.removeBackupKey()
+        model.eventually("backup key") { it.backupKeyError == HumanError.NOT_CONNECTED && !it.isBackupKeyBusy }
         assertNull("not in the app-wide banner too", model.state.value.error)
     }
 
@@ -116,7 +122,7 @@ class BoxRequestTest {
         "reconcileTvAutoOff", "refreshGamesInternal", "refreshGroupCallNotes",
         "refreshGroupCallNotesSuspending", "refreshHostPendingVisits", "refreshLobbyPresenceSuspending",
         "refreshMissedNotes", "refreshPhotoPostsInternal", "refreshRemoteInviteStatus",
-        "resolveChatMedia", "saveWatchProgress", "sendSignal",
+        "rereadPermissions", "resolveChatMedia", "saveWatchProgress", "sendSignal",
         "startCallPolling",
     )
 

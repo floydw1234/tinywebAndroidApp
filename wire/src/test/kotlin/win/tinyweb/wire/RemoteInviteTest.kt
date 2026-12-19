@@ -248,11 +248,7 @@ class RemoteInviteTest {
     }
 
     @Test
-    fun gatingAndExpiryText() {
-        assertTrue(RemoteInvite.canUseRemoteInvite("founder"))
-        assertFalse(RemoteInvite.canUseRemoteInvite("super_user"))
-        assertFalse(RemoteInvite.canUseRemoteInvite("user"))
-        assertFalse(RemoteInvite.canUseRemoteInvite(null))
+    fun expiryTextIsPlain() {
         assertEquals("This invite has expired.", RemoteInvite.expiryText(100L, 100L))
         assertTrue(RemoteInvite.expiryText(100L + 2 * 3600 + 5 * 60, 100L).contains("2 hours 5 minutes"))
     }

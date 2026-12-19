@@ -51,27 +51,12 @@ class AnnouncementsUiTest {
   private val bobHex = "bb".repeat(32)
 
   @Test
-  fun postGuardNoticesInIosOrder() {
-    assertEquals("Write something to announce.", announcementPostNotice("", isParent = true, hasClient = true))
-    assertEquals("Write something to announce.", announcementPostNotice("   ", isParent = false, hasClient = false))
-    assertEquals("That announcement is too long.", announcementPostNotice("x".repeat(501), isParent = true, hasClient = true))
-    // The length guard fires before the parent and connection guards.
-    assertEquals("That announcement is too long.", announcementPostNotice("x".repeat(501), isParent = false, hasClient = false))
-    assertEquals("Only parents can use the intercom.", announcementPostNotice("hi", isParent = false, hasClient = true))
-    assertEquals("Only parents can use the intercom.", announcementPostNotice("hi", isParent = false, hasClient = false))
-    assertEquals("Not connected to the family box.", announcementPostNotice("hi", isParent = true, hasClient = false))
-    assertNull(announcementPostNotice("hi", isParent = true, hasClient = true))
-  }
-
-  @Test
-  fun postGuardCounts500CharactersOfTrimmedText() {
-    assertNull(announcementPostNotice("x".repeat(500), isParent = true, hasClient = true))
-    assertEquals(
-      "That announcement is too long.",
-      announcementPostNotice("x".repeat(501), isParent = true, hasClient = true),
-    )
+  fun onlyTheTextIsCheckedBeforeTheBoxIsAsked() {
+    assertEquals("Write something to announce.", announcementPostNotice("   "))
+    assertEquals("That announcement is too long.", announcementPostNotice("x".repeat(501)))
     // Surrounding whitespace is trimmed before counting.
-    assertNull(announcementPostNotice("  " + "x".repeat(500) + "  ", isParent = true, hasClient = true))
+    assertNull(announcementPostNotice("  " + "x".repeat(500) + "  "))
+    assertNull(announcementPostNotice("hi"))
   }
 
   @Test
@@ -105,10 +90,8 @@ class AnnouncementsUiTest {
     assertTrue(house.contains("AnnouncementBanner"))
     assertTrue(house.indexOf("AnnouncementBanner") < house.indexOf("\"Bedrooms\""))
     assertTrue(house.contains("vm.houseAnnouncementBanner()"))
-    // The Intercom button follows the posting rule: parents at home,
-    // a family's founder in a neighborhood.
-    assertTrue(house.contains("vm.canPostAnnouncement()"))
-    assertTrue(source("AppViewModel.kt").contains("if (isClan()) myFamilyRole() == \"founder\" else iAmHouseholdParent()"))
+    // The Intercom button shows to whoever the box says may post.
+    assertTrue(house.contains("Capability.POST in s.announcementsCan"))
     assertTrue(house.contains("\"Intercom\""))
     assertTrue(house.contains("IntercomDialog"))
     val banner = section(main, "AnnouncementBanner")

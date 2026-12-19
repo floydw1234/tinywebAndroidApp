@@ -11,6 +11,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import win.tinyweb.wire.Capability
 import win.tinyweb.wire.Identity
 import win.tinyweb.wire.NodeClient
 import java.io.File
@@ -51,8 +52,8 @@ class NeighborhoodModelTest {
 
     private fun roles(vararg rows: Pair<String, String>) =
         """{"members":[${rows.joinToString(",") { """{"member_pubkey":"${it.first}","role":"${it.second}","membership_kind":"resident"}""" }}]}"""
-    private fun clan(founder: String) =
-        """{"clan_config":{"neighborhood_name":"Maple","neighborhood_founder_pubkey":"$founder","household_id":"$founder","founding_household_name":"F","founded_at":1,"signature":"aa"},"members":[]}"""
+    private fun clan(founder: String, mayInvite: Boolean = false) =
+        """{"capabilities":{"can_approve_families":$mayInvite},"clan_config":{"neighborhood_name":"Maple","neighborhood_founder_pubkey":"$founder","household_id":"$founder","founding_household_name":"F","founded_at":1,"signature":"aa"},"members":[]}"""
     private fun members(vararg hexes: String) =
         """{"members":[${hexes.joinToString(",") { """{"household_founder_pubkey":"$it","household_name":"N","neighborhood_founder_pubkey":"$it","status":"active","admitted_at":1,"admit_signature":"aa"}""" }}],"count":${hexes.size}}"""
 
@@ -148,7 +149,7 @@ class NeighborhoodModelTest {
     fun inviteIsSentAsTheNeighborhoodItWasWrittenIn() {
         val a = family("Ay", "a", hood, elm)
         answers["/a/family/roles"] = roles(a.id to "user")
-        answers["/a/d/elm/neighborhood/clan"] = clan(a.id)
+        answers["/a/d/elm/neighborhood/clan"] = clan(a.id, mayInvite = true)
         answers["/a/d/elm/neighborhood/members"] = members(a.id)
         answers["/a/neighborhood/invite"] = """{"transport":"words","delivered":false}"""
         val elmModel = phone(Saved(listOf(a))).current.value.neighborhoodModel(elm)!!
@@ -175,8 +176,10 @@ class NeighborhoodModelTest {
         answers["/a/family/roles"] = roles(a.id to "founder")
         answers["/a/frontdoor/inbox"] = """{"incoming":[{"invite_id":"${"11".repeat(16)}","neighborhood_name":"Maple","neighborhood_dataset":"elm","neighborhood_founder_pubkey":"${"ee".repeat(32)}","invited_household_name":"The Ays","status":"pending"}],"outgoing":[]}"""
         answers["/a/frontdoor/inbox/accept"] = """{"ok":true}"""
+        answers["/a/household/config"] = """{"capabilities":{"can_edit":true,"can_represent_family":true},"enabled_apps":[]}"""
         val phone = phone(saved)
         val model = home(phone, a.id)
+        eventually("may answer") { Capability.REPRESENT_FAMILY in model.state.value.houseCan }
         model.loadFrontDoorInbox()
         eventually("inbox") { model.state.value.frontDoorInbox != null }
         held["/a/frontdoor/inbox/accept"] = CountDownLatch(1)
@@ -322,34 +325,20 @@ class NeighborhoodModelTest {
         return check()
     }
 
-    @Test
-    fun familyFounderAnnouncesAndSeesKnocksAtTheDoor() {
-        val (open, a) = openHoodAs("founder")
-        assertEquals("founder", open.myFamilyRole())
-        assertTrue(open.iAmClanAdmin())
-        assertTrue(open.canPostAnnouncement())
-        assertTrue(open.canWithdrawFromNeighborhood())
-        assertTrue("the founder's door list loads", doorAskedFor(a.id))
-    }
+    private fun visit(id: String, status: String, mayDecide: Boolean) =
+        """{"capabilities":{"can_decide":$mayDecide,"can_end":true},"visit_id":"$id","visitor_member_pubkey":"aa","visitor_household_founder_pubkey":"bb","host_household_founder_pubkey":"cc","status":"$status","knocked_at":1,"knock_signature":"ss"}"""
 
     @Test
-    fun familySuperUserSeesKnocksButDoesNotAnnounce() {
+    fun knocksShowToWhoeverTheBoxSaysMayAnswerThem() {
         val founder = "dd".repeat(32)
-        val (open, _) = openHoodAs("super_user", founder)
-        assertEquals("super_user", open.myFamilyRole())
-        assertTrue(open.iAmClanAdmin())
+        val (open, _) = openHoodAs("user", founder)
         assertTrue("the door list is the family's, by its founder", doorAskedFor(founder))
-        assertFalse(open.canPostAnnouncement())
-        assertFalse(open.canWithdrawFromNeighborhood())
-    }
-
-    @Test
-    fun familyMemberIsNoNeighborhoodAdmin() {
-        val (open, _) = openHoodAs("user", "dd".repeat(32))
-        assertFalse(open.iAmClanAdmin())
-        assertFalse(open.canPostAnnouncement())
-        assertFalse(open.canWithdrawFromNeighborhood())
-        assertFalse(server.targets.any { it.startsWith("GET /a/d/hood/neighborhood/visits") })
+        assertTrue(open.state.value.hostPendingVisits.isEmpty())
+        answers["/a/d/hood/neighborhood/visits"] =
+            """{"visits":[${visit("v1", "pending", true)},${visit("v2", "pending", false)},${visit("v3", "admitted", true)}]}"""
+        open.loadNeighborhoodMembers()
+        eventually("knock") { open.state.value.hostPendingVisits.isNotEmpty() }
+        assertEquals(listOf("v1"), open.state.value.hostPendingVisits.map { it.visitId })
     }
 
     @Test

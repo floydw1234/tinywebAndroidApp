@@ -3,12 +3,9 @@ package win.tinyweb.tinyweb
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import win.tinyweb.wire.FamilyPermissions
-import win.tinyweb.wire.NodeDevice
-import win.tinyweb.wire.NodeFamilyRole
 import java.io.File
 
-/** Revoke alignment (settled rule): founder only, founder never a target, no self-revoke. */
+/** Revoke alignment the box says whose devices may be revoked. */
 class RevokeAlignmentUiTest {
 
     private fun source(fileName: String): String {
@@ -45,10 +42,9 @@ class RevokeAlignmentUiTest {
     }
 
     @Test
-    fun viewModelAndUiGateRevokeToFounderAndSurfaceRefusals() {
+    fun revokeIsOfferedAsTheBoxSaysAndRefusalsSurface() {
         val vm = source("AppViewModel.kt")
         assertTrue(vm.contains("fun revokeDevice("))
-        assertTrue(vm.contains("canRevokeDeviceFor"))
         assertTrue(vm.contains("Only the founder can revoke a device."))
         assertTrue(vm.contains("The founder's devices cannot be revoked."))
         // A server refusal is surfaced, never swallowed.
@@ -58,18 +54,11 @@ class RevokeAlignmentUiTest {
         val main = source("MainActivity.kt")
         assertTrue(main.contains("Revoke device"))
         assertTrue(main.contains("vm.revokeDevice(target.memberHex, device)"))
-        assertTrue(main.contains("vm.canRevokeDeviceFor(target, device)"))
+        assertTrue(main.contains("Capability.REVOKE_DEVICES in target.can && device.isActive"))
     }
 
     @Test
-    fun noSelfRevokeOrSuperUserRevokePathExists() {
-        val founder = "aa".repeat(32)
-        val kid = "cc".repeat(32)
-        val active = NodeDevice("22".repeat(32), "android", "active")
-        val kidRow = NodeFamilyRole(kid, "user")
-        assertFalse(FamilyPermissions.canRevokeDevice("user", kid, kidRow, active))
-        assertFalse(FamilyPermissions.canRevokeDevice("super_user", kid, kidRow, active))
-        assertFalse(FamilyPermissions.canRevokeDevice("founder", founder, NodeFamilyRole(founder, "founder"), active))
+    fun noSelfRevokePathExists() {
         // The app sources must not offer a revoke-own-device entry point.
         val main = source("MainActivity.kt")
         assertFalse(main.contains("revokeMyDevice"))

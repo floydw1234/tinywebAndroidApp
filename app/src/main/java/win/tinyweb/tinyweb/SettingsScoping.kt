@@ -80,28 +80,3 @@ object FamilyBoxScope {
         return families.firstOrNull { it.kind == FamilyKind.CLAN && isSameBox(it, active) }
     }
 }
-
-/** Front Door card visibility, scoped to the active family (pure gates for tests and UI). */
-object FrontDoorScoping {
-    /** "Start a neighborhood": home founders only, active family has no own neighborhood. */
-    fun showsFoundNeighborhood(
-        isFamilyFounder: Boolean,
-        isClanFamily: Boolean,
-        activeFamilyHasOwnNeighborhood: Boolean,
-    ): Boolean = isFamilyFounder && !isClanFamily && !activeFamilyHasOwnNeighborhood
-
-    fun showsNeighborhoodInviteTools(
-        isClanFamily: Boolean,
-        isNeighborhoodFounder: Boolean,
-        activeFamilyHasOwnNeighborhood: Boolean,
-    ): Boolean {
-        if (isClanFamily) return isNeighborhoodFounder
-        return activeFamilyHasOwnNeighborhood
-    }
-
-    fun showsNeighborhoodMembers(isClanFamily: Boolean): Boolean = isClanFamily
-
-    /** Founder inbox: active home founder only; never inside a neighborhood. */
-    fun showsFounderInbox(isFamilyFounder: Boolean, isClanFamily: Boolean): Boolean =
-        isFamilyFounder && !isClanFamily
-}

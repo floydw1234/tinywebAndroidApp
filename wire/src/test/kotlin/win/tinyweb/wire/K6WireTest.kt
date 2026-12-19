@@ -196,11 +196,6 @@ class K6WireTest {
         assertTrue(TvMath.isRemoteHolder(on, "aaaa", "bbbb"))
         assertFalse(TvMath.isRemoteHolder(on, "aaaa", "cccc")) // device must match exactly
         assertFalse(TvMath.isRemoteHolder(on, "cccc", "bbbb"))
-        assertTrue(TvMath.canControl(on, "AAAA", "BBBB"))
-        assertFalse(TvMath.canControl(on, "CCCC", "DDDD"))
-        assertTrue(TvMath.canControl(on, "CCCC", "DDDD", isParent = true))
-        val off = TvStateRow("", "off", 0, 0, "", "", "", 0, "", "")
-        assertTrue(TvMath.canControl(off, "CCCC", "DDDD")) // anyone enrolled may turn on
         assertEquals(2L, TvMath.DRIFT_THRESHOLD_SECONDS)
         assertFalse(TvMath.shouldResync(100, 102))
         assertTrue(TvMath.shouldResync(100, 103))

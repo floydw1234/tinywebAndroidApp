@@ -72,9 +72,9 @@ class RemoteInviteUiTest {
     }
 
     @Test
-    fun frontDoorShowsFounderCardOnlyForFounders() {
+    fun frontDoorShowsTheInviteCardWhenTheBoxAllowsIt() {
         val main = source("MainActivity.kt")
-        assertTrue(main.contains("vm.isFamilyFounder()) RemoteInviteFounderCard(vm, s)"))
+        assertTrue(main.contains("if (Capability.INVITE in s.remoteAddCan) RemoteInviteFounderCard(vm, s)"))
         assertTrue(main.contains("Invite someone remotely"))
         assertTrue(main.contains("Allow remote invites"))
         assertTrue(main.contains("Remote invites are on. Someone with the link and the 3 words can join."))
@@ -140,10 +140,7 @@ class RemoteInviteUiTest {
     }
 
     @Test
-    fun founderGateIsFounderOnly() {
-        assertTrue(RemoteInvite.canUseRemoteInvite("founder"))
-        assertFalse(RemoteInvite.canUseRemoteInvite("super_user"))
-        assertFalse(RemoteInvite.canUseRemoteInvite("user"))
+    fun wordsNeverTravelInTheLink() {
         val founder = Identity.generate("Founder")
         val prepared = RemoteInvite.prepareInvite(
             founder, "user", "resident", null, founder.memberHex(),

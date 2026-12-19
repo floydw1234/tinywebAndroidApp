@@ -47,25 +47,10 @@ class EnrollApproveUiTest {
     }
 
     @Test
-    fun pickErrorsMirrorTheBoxAndIos() {
-        // CL-4: the refusal cases live in the wire validator now; the UI
-        // passes its pick in and owns no copy (JoinFlow.approvalPickError
-        // is deleted, proven by source here and behaviorally in wire tests).
-        assertEquals(
-            "Only the founder can add a super user.",
-            win.tinyweb.wire.EnrollApproval.pickError("super_user", "resident", null, approverIsFounder = false),
-        )
-        assertNull(win.tinyweb.wire.EnrollApproval.pickError("super_user", "resident", null, approverIsFounder = true))
-        assertEquals(
-            "Helper members cannot be fledglings.",
-            win.tinyweb.wire.EnrollApproval.pickError("fledgling", "helper", "cd".repeat(32), approverIsFounder = true),
-        )
-        assertEquals(
-            "A fledgling needs a sponsor: pick a sponsor first.",
-            win.tinyweb.wire.EnrollApproval.pickError("fledgling", "resident", null, approverIsFounder = true),
-        )
-        assertNull(win.tinyweb.wire.EnrollApproval.pickError("fledgling", "resident", "cd".repeat(32), approverIsFounder = false))
-        assertNull(win.tinyweb.wire.EnrollApproval.pickError("user", "helper", null, approverIsFounder = false))
+    fun pickErrorsCheckTheFormOnly() {
+        assertEquals("Helper members cannot be fledglings.", win.tinyweb.wire.EnrollApproval.pickError("fledgling", "helper", "cd".repeat(32)))
+        assertEquals("A fledgling needs a sponsor: pick a sponsor first.", win.tinyweb.wire.EnrollApproval.pickError("fledgling", "resident", null))
+        assertNull(win.tinyweb.wire.EnrollApproval.pickError("user", "helper", null))
         val joinFlow = source("JoinFlow.kt")
         assertFalse(joinFlow.contains("fun approvalPickError"))
         assertFalse(joinFlow.contains("Only the founder can add a super user."))
@@ -75,13 +60,15 @@ class EnrollApproveUiTest {
     fun inviteScreenOffersRoleKindAndSponsorPickersPerRow() {
         val main = source("MainActivity.kt")
         val invite = main.substring(main.indexOf("private fun InviteSomeoneSection"))
-        assertTrue(invite.contains("EnrollApproval.offeredRoles"))
+        // Only the roles the box says this person may give.
+        assertTrue(invite.contains("EnrollApproval.offeredRoles.filter { it in s.approvalsCan.assignableRoles }"))
+        assertTrue(invite.contains("Capability.APPROVE in s.approvalsCan && win.tinyweb.wire.EnrollApproval.pickError("))
         assertTrue(invite.contains("vm.selectApprovalRole(nearby.address, role)"))
         assertTrue(invite.contains("vm.selectApprovalKind(nearby.address, kind)"))
         assertTrue(invite.contains("EnrollApproval.offeredKinds"))
         assertTrue(invite.contains("vm.selectApprovalSponsor(nearby.address, sponsor.memberHex)"))
         assertTrue(invite.contains("EnrollApproval.pickError("))
-        assertTrue(invite.contains("nearby.selectedRole, nearby.selectedMembershipKind, nearby.selectedSponsorHex, vm.isFamilyFounder()"))
+        assertTrue(invite.contains("nearby.selectedRole, nearby.selectedMembershipKind, nearby.selectedSponsorHex,"))
         assertFalse(invite.contains("fun approvalPickError"))
     }
 
@@ -94,7 +81,7 @@ class EnrollApproveUiTest {
         assertTrue(vm.contains("membershipKind = nearby.selectedMembershipKind"))
         assertTrue(vm.contains("fledglingSponsorMemberPubkey = nearby.selectedSponsorHex ?: info.fledglingSponsorMemberPubkey"))
         assertTrue(vm.contains("EnrollApproval.pickError("))
-        assertTrue(vm.contains("nearby.selectedRole, nearby.selectedMembershipKind, nearby.selectedSponsorHex, isFamilyFounder()"))
+        assertTrue(vm.contains("nearby.selectedRole, nearby.selectedMembershipKind, nearby.selectedSponsorHex,"))
         assertFalse(vm.contains("fun approvalPickError"))
         // Begin no longer forwards a scanned join code as the box-ignored invite_code.
         assertTrue(vm.contains("c.enrollBegin(id, inviteId = inviteId)"))

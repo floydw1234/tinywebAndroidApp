@@ -24,10 +24,6 @@ object EnrollApproval {
     /** Kinds shown when letting someone join. Helper forces approval v3. */
     val offeredKinds: List<String> = listOf(KIND_RESIDENT, KIND_HELPER)
 
-    /** Only the founder may enroll a super user (iOS `joinApprovalSelectableRoles`). */
-    fun selectableRoles(approverIsFounder: Boolean): List<String> =
-        if (approverIsFounder) offeredRoles else listOf(ROLE_USER, ROLE_FLEDGLING)
-
     fun normalizeRole(role: String?): String = role?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: ROLE_USER
 
     fun normalizeKind(kind: String?): String = kind?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: KIND_RESIDENT
@@ -86,25 +82,16 @@ object EnrollApproval {
         validate(role, membershipKind, sponsorPresent = !sponsorHex.isNullOrBlank())
 
     /**
-     * Plain-words refusal for one approval pick, or null when the pick
-     * may be signed. The single UI-facing entry: the founder-only
-     * super-user rule (box `handle_enroll_approve`: only the founder
-     * may enroll a super_user) plus every [validate] rule. UI paths
-     * pass their pick in and show the result; they own no copy.
+     * What is wrong with this pick as filled in, in plain words, or null.
+     * Asked before signing, because a refused approval burns the
+     * single-use presence challenge. Who may give which role is the box's
+     * to say: the picker offers only the roles it listed.
      */
-    fun pickError(
-        role: String?, membershipKind: String?, sponsorHex: String?,
-        approverIsFounder: Boolean,
-    ): String? {
-        if (normalizeRole(role) == ROLE_SUPER_USER && !approverIsFounder) {
-            return "Only the founder can add a super user."
-        }
-        return try {
-            validate(role, membershipKind, sponsorHex)
-            null
-        } catch (e: IllegalArgumentException) {
-            e.message
-        }
+    fun pickError(role: String?, membershipKind: String?, sponsorHex: String?): String? = try {
+        validate(role, membershipKind, sponsorHex)
+        null
+    } catch (e: IllegalArgumentException) {
+        e.message
     }
 
     /** Default approve role for a pending: its fledgling marker wins, else plain user. */

@@ -159,31 +159,11 @@ class ChoresTest {
         assertEquals(ChoreRepeat.NONE, ChoreRepeat.fromWire("monthly"))
     }
 
-    @Test fun parentAndKidGatingUsesFlatRoles() {
-        val roles = listOf(
-            NodeFamilyRole(aliceHex, "founder"),
-            NodeFamilyRole(bobHex, "user"),
-            NodeFamilyRole("cc".repeat(32), "super_user"),
-            NodeFamilyRole("dd".repeat(32), "fledgling"),
-        )
-        assertTrue(Chores.isParent(aliceHex, roles))
-        assertTrue(Chores.isParent("cc".repeat(32), roles))
-        assertFalse(Chores.isParent(bobHex, roles))
-        assertFalse(Chores.isParent("dd".repeat(32), roles))
-        assertFalse(Chores.isParent(null, roles))
-        assertFalse(Chores.isParent("ee".repeat(32), roles))
-        val chore = NodeChore("1", "T", aliceHex, "none", "open")
-        assertTrue(Chores.isMyChore(chore, aliceHex.uppercase()))
-        assertFalse(Chores.isMyChore(chore, bobHex))
-        assertFalse(Chores.isMyChore(chore, null))
-    }
-
     @Test fun familyRolesDecodeSampleResponse() {
         val json = """{"members":[{"member_pubkey":"$aliceHex","role":"founder"},{"member_pubkey":"$bobHex","role":"super_user"}]}"""
         val roles = NodeClient.parseFamilyRoles(json)
         assertEquals(2, roles.size)
         assertEquals(aliceHex, roles[0].memberHex)
-        assertTrue(roles[0].isParent)
-        assertTrue(roles[1].isParent)
+        assertEquals(listOf("founder", "super_user"), roles.map { it.role })
     }
 }

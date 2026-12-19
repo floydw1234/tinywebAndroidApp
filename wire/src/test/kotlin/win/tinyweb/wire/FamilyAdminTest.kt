@@ -217,44 +217,7 @@ class FamilyAdminTest {
         )
     }
 
-    // -- Gating (iOS FamilyPermissions) --
-
-    @Test
-    fun assignableRolesMatchIos() {
-        assertEquals(listOf("super_user", "user", "fledgling"), FamilyPermissions.assignableRoles("founder"))
-        assertEquals(listOf("user", "fledgling"), FamilyPermissions.assignableRoles("super_user"))
-        assertTrue(FamilyPermissions.assignableRoles("user").isEmpty())
-        assertTrue(FamilyPermissions.assignableRoles(null).isEmpty())
-    }
-
-    @Test
-    fun canManageMatrix() {
-        val kidRow = NodeFamilyRole(kid, "user")
-        val superRow = NodeFamilyRole(superUser, "super_user")
-        val founderRow = NodeFamilyRole(founder, "founder")
-        assertTrue(FamilyPermissions.canManage("founder", founder, kidRow))
-        assertTrue(FamilyPermissions.canManage("founder", founder, superRow))
-        assertFalse(FamilyPermissions.canManage("founder", founder, founderRow))
-        assertTrue(FamilyPermissions.canManage("super_user", superUser, kidRow))
-        assertFalse(FamilyPermissions.canManage("super_user", superUser, superRow))
-        assertFalse(FamilyPermissions.canManage("user", kid, kidRow))
-        assertFalse(FamilyPermissions.canManage(null, null, kidRow))
-    }
-
-    @Test
-    fun canRemoveMatrix() {
-        val kidRow = NodeFamilyRole(kid, "user")
-        val fledglingRow = NodeFamilyRole(fledgling, "fledgling")
-        val founderRow = NodeFamilyRole(founder, "founder")
-        assertTrue(FamilyPermissions.canRemove("founder", founder, kidRow))
-        assertFalse(FamilyPermissions.canRemove("founder", founder, founderRow))
-        assertFalse(FamilyPermissions.canRemove("founder", kid, kidRow))
-        assertTrue(FamilyPermissions.canRemove("super_user", superUser, fledglingRow))
-        assertFalse(FamilyPermissions.canRemove("super_user", superUser, kidRow))
-        assertFalse(FamilyPermissions.canRemove("user", kid, fledglingRow))
-    }
-
-    // -- POST /devices/revoke (settled rule: founder only, founder never a target) --
+    // -- POST /devices/revoke --
 
     @Test
     fun revokeDigestMatchesRustFormula() {
@@ -305,38 +268,5 @@ class FamilyAdminTest {
             """{"status":"already_revoked","member_pubkey":"$kid","device_pubkey":"${"22".repeat(32)}"}""",
         )
         assertTrue(again.isAlreadyRevoked)
-    }
-
-    @Test
-    fun canRevokeDeviceIsFounderOnlyAndNeverFounderTarget() {
-        val active = NodeDevice("22".repeat(32), "android", "active")
-        val revoked = NodeDevice("22".repeat(32), "android", "revoked")
-        val kidRow = NodeFamilyRole(kid, "user")
-        val superRow = NodeFamilyRole(superUser, "super_user")
-        val founderRow = NodeFamilyRole(founder, "founder")
-        // Founder may revoke a kid's or a super user's active device.
-        assertTrue(FamilyPermissions.canRevokeDevice("founder", founder, kidRow, active))
-        assertTrue(FamilyPermissions.canRevokeDevice("founder", founder, superRow, active))
-        // Nobody else may revoke, including a super user and the device's own member (no self-revoke).
-        assertFalse(FamilyPermissions.canRevokeDevice("super_user", superUser, kidRow, active))
-        assertFalse(FamilyPermissions.canRevokeDevice("user", kid, kidRow, active))
-        assertFalse(FamilyPermissions.canRevokeDevice(null, null, kidRow, active))
-        // The founder is never a target, including by themself.
-        assertFalse(FamilyPermissions.canRevokeDevice("founder", founder, founderRow, active))
-        // Already-revoked devices are not offered again.
-        assertFalse(FamilyPermissions.canRevokeDevice("founder", founder, kidRow, revoked))
-        // Member-hex form (household list, where the target row's role may be the founder hex).
-        assertTrue(FamilyPermissions.canRevokeDeviceMember("founder", founder, kid, founder, active))
-        assertFalse(FamilyPermissions.canRevokeDeviceMember("founder", founder, founder, founder, active))
-        assertFalse(FamilyPermissions.canRevokeDeviceMember("super_user", superUser, kid, founder, active))
-        assertFalse(FamilyPermissions.canRevokeDeviceMember("founder", founder, kid, founder, revoked))
-    }
-
-    @Test
-    fun monitoringSwitchIsFounderOnly() {
-        assertTrue(FamilyPermissions.canChangeMonitoring("founder"))
-        assertFalse(FamilyPermissions.canChangeMonitoring("super_user"))
-        assertFalse(FamilyPermissions.canChangeMonitoring("user"))
-        assertFalse(FamilyPermissions.canChangeMonitoring(null))
     }
 }

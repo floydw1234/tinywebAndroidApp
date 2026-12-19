@@ -2,11 +2,9 @@ package win.tinyweb.tinyweb
 
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import win.tinyweb.wire.FamilyPermissions
-import win.tinyweb.wire.NodeFamilyRole
 import java.io.File
 
-/** Family admin (Utility Room): write paths wired, admin gating mirrored from iOS. */
+/** Family admin (Utility Room): write paths wired; who may is the box's to say. */
 class FamilyAdminUiTest {
 
     private fun source(fileName: String): String {
@@ -46,15 +44,12 @@ class FamilyAdminUiTest {
     }
 
     @Test
-    fun viewModelGatesWritesLikeIos() {
+    fun viewModelSendsEveryAdminWrite() {
         val vm = source("AppViewModel.kt")
         assertTrue(vm.contains("fun setFamilyRole("))
-        assertTrue(vm.contains("canManagePerson(target)"))
         assertTrue(vm.contains("EnrollApproval.pickError(role, null, sponsorHex"))
         assertTrue(vm.contains("fun removeFamilyMember("))
-        assertTrue(vm.contains("canRemovePerson(target)"))
         assertTrue(vm.contains("fun setFamilyMonitoring("))
-        assertTrue(vm.contains("Only the founder can change this."))
         assertTrue(vm.contains("fun setHouseholdName("))
         assertTrue(vm.contains("client().familyMonitoring(id)"))
         assertTrue(vm.contains("client().householdDevices(id)"))
@@ -68,7 +63,7 @@ class FamilyAdminUiTest {
         assertTrue(main.contains("vm.setFamilyMonitoring(it)"))
         assertTrue(main.contains("Only the founder can change this."))
         // Role picker + sponsor picker + removal on the person page.
-        assertTrue(main.contains("vm.assignableRoles()"))
+        assertTrue(main.contains("target.can.assignableRoles"))
         assertTrue(main.contains("vm.setFamilyRole(target.memberHex"))
         assertTrue(main.contains("Remove from household"))
         assertTrue(main.contains("vm.removeFamilyMember(target.memberHex)"))
@@ -78,14 +73,5 @@ class FamilyAdminUiTest {
         // Household name write.
         assertTrue(main.contains("Save household name"))
         assertTrue(main.contains("vm.setHouseholdName(householdNameDraft)"))
-    }
-
-    @Test
-    fun gatingMatrixMatchesIos() {
-        val founderHex = "aa".repeat(32)
-        val kidRow = NodeFamilyRole("cc".repeat(32), "user")
-        assertTrue(FamilyPermissions.canManage("founder", founderHex, kidRow))
-        assertTrue(FamilyPermissions.canRemove("founder", founderHex, kidRow))
-        assertTrue(FamilyPermissions.canChangeMonitoring("founder"))
     }
 }

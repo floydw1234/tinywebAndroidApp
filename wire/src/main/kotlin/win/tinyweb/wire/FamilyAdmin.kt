@@ -23,6 +23,7 @@ data class FamilyMonitoring(
     val enabled: Boolean,
     val setBy: String? = null,
     val updatedAt: Long = 0L,
+    val can: Capabilities = Capabilities.NONE,
 )
 
 /** Reply of `POST /family/remove`: `{status, member_pubkey, removed_at, removed_by}`. */
@@ -76,6 +77,7 @@ data class HouseholdConfig(
     val enabledApps: List<String> = emptyList(),
     val householdName: String? = null,
     val datasetKind: String? = null,
+    val can: Capabilities = Capabilities.NONE,
 )
 
 /** Decoders + body builders for the family-admin routes, in the Chores.kt house style. */
@@ -91,6 +93,7 @@ object FamilyAdmin {
             sponsorHex = NodeClient.extractJsonString(obj, "fledgling_sponsor_member_pubkey"),
             remoteAdded = NodeClient.extractJsonBool(obj, "remote_added") ?: false,
             remoteClearedAt = NodeClient.extractJsonLong(obj, "remote_cleared_at"),
+            can = Capabilities.parse(obj),
         )
     }
 
@@ -129,6 +132,7 @@ object FamilyAdmin {
         enabled = NodeClient.extractJsonBool(json, "enabled") ?: false,
         setBy = NodeClient.extractJsonString(json, "set_by"),
         updatedAt = NodeClient.extractJsonLong(json, "updated_at") ?: 0L,
+        can = Capabilities.parse(json),
     )
 
     /** Body for `PUT /family/monitoring`: exactly `{"enabled": <bool>}` (founder only on the box). */
@@ -232,6 +236,7 @@ object FamilyAdmin {
         enabledApps = NodeClient.extractJsonStringArrayGeneric(json, "enabled_apps"),
         householdName = NodeClient.extractJsonString(json, "household_name"),
         datasetKind = NodeClient.extractJsonString(json, "dataset_kind"),
+        can = Capabilities.parse(json),
     )
 
     /**
