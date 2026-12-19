@@ -186,7 +186,7 @@ private fun BackupRecoverySheet(vm: AppViewModel, s: UiState, onDismiss: () -> U
         },
         confirmButton = {
             Button(
-                onClick = { pickedFileData?.let { vm.recoverWithBackup(it, passphrase, displayName) } },
+                onClick = { pickedFileData?.let { vm.joining.recoverWithBackup(it, passphrase, displayName) } },
                 enabled = !s.isRecoveringWithBackup && pickedFileData != null && passphrase.isNotEmpty() && displayName.trim().isNotEmpty(),
             ) { Text("Recover") }
         },

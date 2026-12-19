@@ -161,9 +161,12 @@ class FamilyStoreFatalTest {
         val vm = modelSources()
         val phone = source("PhoneModel.kt")
         val gate = slice(vm, "private fun stopEngines()", "private var retiredRecord") +
-            slice(phone, "fun storeBecameFatal", "fun updateFamily")
+            slice(phone, "fun storeBecameFatal", "fun updateFamily") +
+            slice(source("JoiningController.kt"), "internal fun stop()", "\n") +
+            slice(source("LettingInController.kt"), "fun closeParentInvite()", "private fun startInvitePolling()")
+        assertTrue("gate must reach both", gate.contains("joining.stop()") && gate.contains("lettingIn.closeParentInvite()"))
         assertTrue("gate must retire every family", gate.contains("stopping.forEach { it.retire() }"))
-        assertTrue("gate must stop the pending-enrollment poller", gate.contains("stopPolling()"))
+        assertTrue("gate must stop the pending-enrollment poller", gate.contains("stopJoinerPresence(); stopPolling()"))
         assertTrue("gate must stop the call poller", gate.contains("stopCallPolling()"))
         assertTrue("gate must unregister the while-using location listener", gate.contains("unregisterWhileListener()"))
         // The helpers the gate delegates to are the poller/listener owners.
@@ -184,7 +187,7 @@ class FamilyStoreFatalTest {
         val pendingGeneric = pending.indexOf("catch (e: Exception)")
         assertTrue("pending poll must catch the fatal specifically", pendingFatal >= 0)
         assertTrue("fatal catch must precede the generic retry catch", pendingFatal < pendingGeneric)
-        assertTrue("pending poll must route the fatal to the gate", pending.contains("enterStoreFatal(e)"))
+        assertTrue("pending poll must route the fatal to the gate", pending.contains("host.storeBecameFatal(e); break"))
 
         val call = slice(vm, "fun startCallPolling()", "fun stopCallPolling()")
         // The loop's outer fatal catch must precede its outer generic
@@ -329,9 +332,12 @@ class FamilyStoreFatalTest {
         val vm = modelSources()
         val phone = source("PhoneModel.kt")
         val gate = slice(vm, "private fun stopEngines()", "private var retiredRecord") +
-            slice(phone, "fun storeBecameFatal", "fun updateFamily")
+            slice(phone, "fun storeBecameFatal", "fun updateFamily") +
+            slice(source("JoiningController.kt"), "internal fun stop()", "\n") +
+            slice(source("LettingInController.kt"), "fun closeParentInvite()", "private fun startInvitePolling()")
+        assertTrue("gate must reach both", gate.contains("joining.stop()") && gate.contains("lettingIn.closeParentInvite()"))
         assertTrue("gate must retire every family", gate.contains("stopping.forEach { it.retire() }"))
-        assertTrue("gate must stop the pending-enrollment poller", gate.contains("stopPolling()"))
+        assertTrue("gate must stop the pending-enrollment poller", gate.contains("stopJoinerPresence(); stopPolling()"))
         assertTrue("gate must stop the call poller", gate.contains("stopCallPolling()"))
         assertTrue("gate must stop the TV poll job", gate.contains("stopTvPolling()"))
         assertTrue("gate must stop the game poll job", gate.contains("games.stopPolling()"))
@@ -367,13 +373,13 @@ class FamilyStoreFatalTest {
         val inviteFatal = invite.indexOf("catch (e: FamilyStoreOpenException)")
         assertTrue("parent-invite poll must catch the fatal specifically", inviteFatal >= 0)
         assertTrue("invite fatal catch must precede the generic retry catch", inviteFatal < invite.indexOf("catch (e: Exception)"))
-        assertTrue("invite poll must route the fatal to the gate and stop", invite.contains("enterStoreFatal(e); break"))
+        assertTrue("invite poll must route the fatal to the gate and stop", invite.contains("host.storeBecameFatal(e); break"))
     }
 
     @Test
     fun pollLoopsDoNotStartWhileFatal() {
         val vm = modelSources()
-        val guard = "if (_state.value.storeFatalMessage != null) return"
+        val guard = "if (state.storeFatalMessage != null) return"
         assertTrue("TV poll must refuse to start while fatal", slice(vm, "fun startTvPolling()", "fun stopTvPolling()").contains("if (state.storeFatalMessage != null) return"))
         assertTrue("game poll must refuse to start while fatal", slice(source("GamesController.kt"), "fun startPolling()", "fun stopPolling()").contains("if (state.storeFatalMessage != null) return"))
         assertTrue("invite poll must refuse to start while fatal", slice(vm, "private fun startInvitePolling()", "private suspend fun refreshParentInvitePending()").contains(guard))

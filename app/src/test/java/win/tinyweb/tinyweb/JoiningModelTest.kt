@@ -1,0 +1,238 @@
+package win.tinyweb.tinyweb
+
+import android.app.Application
+import android.content.SharedPreferences
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import win.tinyweb.wire.EntryCode
+import win.tinyweb.wire.EntryRoute
+import win.tinyweb.wire.Identity
+import java.io.File
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+
+/**
+ * Getting into a family, letting others in, and sharing where you are:
+ * what this phone sends to the box and shows, whichever class holds the
+ * code. The Bluetooth meeting itself needs two phones.
+ */
+class JoiningModelTest {
+
+    private class Saved(var families: List<Family>) : FamilyStorage {
+        override fun loadAll() = families
+        override fun activeIndex() = 0
+        override fun enqueueSave(families: List<Family>, active: Int) { this.families = families }
+        override fun clear() = Unit
+    }
+
+    private val answers = ConcurrentHashMap<String, String>()
+    private val server = LocalBox { answers[it] }
+    private val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+    @After fun stop() { server.stop(); main.close() }
+    /** Runs on one thread, as a phone's main thread does. */
+    private fun <T> on(work: suspend () -> T): T = runBlocking(main) { work() }
+
+    private val prefs = mutableMapOf<String, SharedPreferences>()
+    private val app = object : Application() {
+        override fun getSharedPreferences(name: String, mode: Int) = prefs.getOrPut(name) { FamilyStateManifestTest.FakePrefs() }
+        override fun getCacheDir() = File(System.getProperty("java.io.tmpdir"), "joining-model-test")
+    }
+    private val me = Family(Identity.generate("Ay").copy(enrolled = true, nodeBaseUrl = "${server.url}/a"), null)
+    private val newBox = "${server.url}/b"
+
+    private fun eventually(what: String, check: () -> Boolean) {
+        val end = System.currentTimeMillis() + 10_000
+        while (!on { check() }) {
+            assertTrue("timed out: $what", System.currentTimeMillis() < end)
+            Thread.sleep(10)
+        }
+    }
+
+    private fun phone(saved: Saved) = on { PhoneModel(app, saved, main) }
+    private val PhoneModel.model get() = current.value
+    private val PhoneModel.state get() = current.value.state.value
+    private fun sentTo(path: String) = server.sent.filter { it.first == path }.map { it.second }
+
+    @Test
+    fun settingUpAFamilyOnTheScannedBox() {
+        val saved = Saved(listOf(me)); val phone = phone(saved)
+        answers["/b/setup/status"] = """{"fresh":true,"member_count":0}"""
+        answers["/b/node/info"] = """{"tls_cert_sha256":"${"ab".repeat(32)}"}"""
+        answers["/b/setup/founder"] = "{}"
+        on { phone.model.joining.handleScannedEntryCode("tinyweb://v1/setup?node=" + java.net.URLEncoder.encode(newBox, "UTF-8")) }
+        eventually("ready") { phone.state.setupFresh == true && phone.state.entryRoute is EntryRoute.Setup && !phone.state.busy }
+        assertEquals("This box is ready to set up your family.", phone.state.notice)
+        on { phone.model.joining.submitScannedEntry(" Bee ") }
+        eventually("in") { saved.families.size == 2 }
+        val fam = saved.families.last()
+        assertEquals(listOf("Bee", newBox), listOf(fam.identity.displayName, fam.identity.nodeBaseUrl))
+        assertTrue(fam.identity.enrolled)
+        assertNotNull(fam.recoverySecretHex)
+        assertEquals(fam.id, phone.model.familyId)
+        assertTrue(sentTo("/b/setup/founder").single().contains("\"display_name\":\"Bee\""))
+        assertTrue("the first family's box is not asked", server.asked.none { it.startsWith("POST /a/setup") })
+    }
+
+    @Test
+    fun aBoxThatIsAlreadySetUpTurnsSetupAway() {
+        val phone = phone(Saved(emptyList()))
+        answers["/b/setup/status"] = """{"fresh":false,"member_count":3}"""
+        on { phone.model.joining.handleScannedEntryCode("tinyweb://v1/setup?node=" + java.net.URLEncoder.encode(newBox, "UTF-8")) }
+        eventually("turned away") { phone.state.setupFresh == false }
+        assertNull(phone.state.entryRoute)
+        assertTrue(phone.state.notice!!.startsWith("This box is already set up."))
+    }
+
+    @Test
+    fun aCodeThatIsNotOursSaysSo() {
+        val phone = phone(Saved(listOf(me)))
+        on { phone.model.joining.openEntryScanner() }
+        assertEquals(Screen.SCAN_ENTRY, phone.state.screen)
+        on { phone.model.joining.handleScannedEntryCode("https://example.test/") }
+        assertEquals(Screen.SETTINGS, phone.state.screen)
+        assertNotNull(phone.state.scanMessage)
+        assertNull(phone.state.entryRoute)
+    }
+
+    private fun joining(saved: Saved): PhoneModel {
+        val phone = phone(saved)
+        answers["/b/enroll/begin"] = """{"code":"PAIR","device_cert":"aa","status":"pending","expires_at":99}"""
+        answers["/b/enroll/status"] = """{"status":"pending","expires_at":99}"""
+        on { phone.model.joining.handleScannedEntryCode(EntryCode.inviteString(newBox, "77".repeat(16))) }
+        on { phone.model.joining.submitScannedEntry("Bee") }
+        eventually("waiting") { phone.state.screen == Screen.PENDING }
+        return phone
+    }
+
+    @Test
+    fun joiningWaitsUntilAParentSaysYes() {
+        val saved = Saved(emptyList()); val phone = joining(saved)
+        assertEquals("PAIR", phone.state.pairingCode)
+        assertEquals("PAIR", saved.families.single().pairingCode)
+        assertFalse(saved.families.single().identity.enrolled)
+        assertTrue(sentTo("/b/enroll/begin").single().contains("77".repeat(16)))
+        on { phone.model.joining.pollEnrollment() }
+        eventually("asked") { phone.state.enrollmentStatus == "pending" }
+        assertEquals(Screen.PENDING, phone.state.screen)
+
+        answers["/b/enroll/status"] = """{"status":"approved"}"""
+        on { phone.model.joining.pollEnrollment() }
+        eventually("in") { phone.state.screen == Screen.HOUSE }
+        assertTrue(saved.families.single().identity.enrolled)
+        assertNull(phone.state.pairingCode)
+    }
+
+    @Test
+    fun aJoinThatRanOutSaysSoAndCanBeLeft() {
+        val saved = Saved(listOf(me)); val phone = joining(saved)
+        answers["/b/enroll/status"] = """{"status":"expired"}"""
+        on { phone.model.joining.pollEnrollment() }
+        eventually("told") { phone.state.notice == "This join request has expired. Join again to get a fresh one." }
+        on { phone.model.joining.abandonJoin() }
+        assertEquals(me.id, phone.model.familyId)
+        assertEquals(listOf(me.id), saved.families.map { it.id })
+    }
+
+    @Test
+    fun anInviteOnScreenIsKeptWhileFreshAndNamesWhoIsWaiting() {
+        val saved = Saved(listOf(me)); val phone = phone(saved)
+        on { phone.model.lettingIn.openParentInvite() }
+        val invite = checkNotNull(phone.state.parentInviteId)
+        assertEquals(invite, saved.families.single().parentInviteId)
+        assertEquals(EntryCode.inviteString("${server.url}/a", invite), phone.model.lettingIn.parentInvitePayload())
+        assertNotNull(phone.model.lettingIn.parentInviteCaption())
+        answers["/a/enroll/pending"] = """{"capabilities":{"can_approve":true},"pending":[
+            {"status":"pending","display_name":"Cy","code_hash":"${"11".repeat(32)}","invite_id":"$invite"},
+            {"status":"pending","display_name":"Other","code_hash":"${"22".repeat(32)}","invite_id":"${"99".repeat(16)}"}]}"""
+        eventually("Cy is waiting") { phone.state.expectedJoinerName == "Cy" }
+        on { phone.model.lettingIn.closeParentInvite() }
+        on { phone.model.lettingIn.openParentInvite() }
+        assertEquals(invite, phone.state.parentInviteId)
+        on { phone.model.lettingIn.closeParentInvite() }
+        val asked = server.asked.count { it == "GET /a/enroll/pending" }
+        Thread.sleep(2300)
+        assertTrue("closed, so it stops asking", server.asked.count { it == "GET /a/enroll/pending" } <= asked + 1)
+    }
+
+    @Test
+    fun makingARemoteInviteJoiningWithItAndCancellingIt() {
+        val saved = Saved(listOf(me)); val phone = phone(saved)
+        answers["/a/enroll/remote-invite"] = """{"invite_id":"${"33".repeat(16)}"}"""
+        on { phone.model.remoteInvites.createRemoteInvite("user", "resident", null) }
+        eventually("made") { phone.state.remoteInviteWords != null && !phone.state.isRemoteInviteBusy }
+        val words = phone.state.remoteInviteWords!!; val link = phone.state.remoteInviteLink!!
+        assertEquals(3, words.size)
+        val inviteId = phone.state.remoteInviteStatus!!.inviteId
+        assertTrue(sentTo("/a/enroll/remote-invite").single().contains(inviteId))
+        assertFalse("the words never leave the phone", sentTo("/a/enroll/remote-invite").single().contains(words[0] + " " + words[1]))
+        on { phone.model.remoteInvites.hideRemoteInviteWords() }
+        assertNull(phone.state.remoteInviteWords)
+
+        // Someone else's phone opens it.
+        val theirs = Saved(emptyList()); val other = phone(theirs)
+        on { other.model.joining.handleRemoteInviteText(link) }
+        assertEquals("${server.url}/a", other.state.remoteJoinLink?.nodeBase)
+        on { other.model.joining.previewRemoteJoin(listOf("not", "the", "words")) }
+        assertTrue(other.state.remoteJoinPreviewFailed)
+        on { other.model.joining.previewRemoteJoin(words) }
+        assertNotNull(other.state.remoteJoinPreview)
+        assertFalse(other.state.remoteJoinPreviewFailed)
+        on { other.model.joining.submitRemoteRedeem(words, " ") }
+        assertEquals("Enter your name.", other.state.remoteJoinError)
+        on { other.model.joining.submitRemoteRedeem(words.take(2) + "", "Dee") }
+        assertEquals("Enter all three words.", other.state.remoteJoinError)
+        answers["/a/enroll/remote-redeem"] = """{"status":"enrolled"}"""
+        on { other.model.joining.submitRemoteRedeem(words, "Dee") }
+        eventually("in") { theirs.families.isNotEmpty() }
+        assertTrue(theirs.families.single().identity.enrolled)
+        assertEquals("${server.url}/a", theirs.families.single().identity.nodeBaseUrl)
+
+        answers["/a/enroll/remote-invite/cancel"] = """{"status":"cancelled"}"""
+        on { phone.model.remoteInvites.cancelRemoteInvite() }
+        eventually("cancelled") { phone.state.remoteInviteStatus == null }
+        assertNull(phone.state.remoteInviteLink)
+        assertTrue(sentTo("/a/enroll/remote-invite/cancel").single().contains(inviteId))
+    }
+
+    @Test
+    fun aRemoteInviteTheBoxRefusesSaysWhy() {
+        val phone = phone(Saved(listOf(me)))
+        on { phone.model.remoteInvites.createRemoteInvite("fledgling", "resident", null) }
+        assertNotNull(phone.state.remoteInviteError)
+        assertTrue(sentTo("/a/enroll/remote-invite").isEmpty())
+        answers["/a/family/remote-add"] = LocalBox.refusal("not_founder", "Only the founder can do that.")
+        on { phone.model.remoteInvites.setRemoteAdd(true) }
+        eventually("told") { !phone.state.isRemoteInviteBusy && phone.state.remoteInviteError?.contains("founder") == true }
+    }
+
+    @Test
+    fun aBrokenRemoteLinkIsExplainedAndClears() {
+        val phone = phone(Saved(listOf(me)))
+        on { phone.model.joining.handleRemoteInviteUrl("https://example.test/half-a-link") }
+        assertEquals("That link is not a complete invite link. Paste the whole link and try again.", phone.state.remoteJoinError)
+        on { phone.model.joining.clearRemoteJoin() }
+        assertNull(phone.state.remoteJoinError)
+    }
+
+    @Test
+    fun locationSharingIsTheFamilysOwnChoice() {
+        val saved = Saved(listOf(me)); val phone = phone(saved)
+        on { phone.model.location.setLocationPrecise(true) }
+        assertTrue(saved.families.single().locationPrecise)
+        on { phone.model.location.setLocationMode(LocationModes.WHILE_USING) }
+        assertEquals(LocationModes.WHILE_USING, saved.families.single().locationMode)
+        assertTrue(phone.state.locationMessage!!.startsWith("Sharing while you use TinyWeb."))
+        on { phone.model.location.setLocationMode(LocationModes.OFF) }
+        eventually("off") { phone.state.locationMessage?.startsWith("Location sharing is off.") == true }
+        assertEquals(LocationModes.OFF, saved.families.single().locationMode)
+        on { phone.model.location.openFamilyMap("bb") }
+        assertEquals(listOf(Screen.FAMILY_MAP, "bb"), listOf(phone.state.screen, phone.state.mapFocusMemberHex))
+    }
+}

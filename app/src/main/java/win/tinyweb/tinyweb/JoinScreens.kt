@@ -46,13 +46,13 @@ internal fun ScannerScreen(vm: AppViewModel) {
         androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
     ) { granted -> cameraGranted = granted; denied = !granted }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        BackTitleRow("Scan a code") { vm.closeScanner() }
+        BackTitleRow("Scan a code") { vm.joining.closeScanner() }
         if (denied) {
             Text("TinyWeb needs the camera to scan codes. Open Settings, tap Apps, TinyWeb, Permissions, allow Camera, then try again.", color = MaterialTheme.colorScheme.error)
         }
         if (cameraGranted) {
             QrScannerView(
-                onCode = { value -> vm.handleScannedEntryCode(value) },
+                onCode = { value -> vm.joining.handleScannedEntryCode(value) },
                 modifier = Modifier.fillMaxWidth().height(420.dp),
             )
         } else {
@@ -70,7 +70,7 @@ internal fun ScannerScreen(vm: AppViewModel) {
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 internal fun NameStepSheet(vm: AppViewModel, s: UiState) {
-    androidx.compose.material3.ModalBottomSheet(onDismissRequest = { vm.clearEntryRoute() }) {
+    androidx.compose.material3.ModalBottomSheet(onDismissRequest = { vm.joining.clearEntryRoute() }) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(if (s.entryRoute is win.tinyweb.wire.EntryRoute.Setup) "Set up your family" else "Join your family", style = MaterialTheme.typography.titleLarge)
             s.scanMessage?.let { Text(it, color = MaterialTheme.colorScheme.error) }
@@ -87,7 +87,7 @@ internal fun FirstRunScreen(vm: AppViewModel, s: UiState) {
     var cameraDenied by remember { mutableStateOf(false) }
     val cameraLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
-    ) { granted -> if (granted) vm.openEntryScanner() else cameraDenied = true }
+    ) { granted -> if (granted) vm.joining.openEntryScanner() else cameraDenied = true }
     val scannedSetup = s.entryRoute is win.tinyweb.wire.EntryRoute.Setup
     val scannedJoin = s.entryRoute is win.tinyweb.wire.EntryRoute.Join || s.entryRoute is win.tinyweb.wire.EntryRoute.Invite
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -103,7 +103,7 @@ internal fun FirstRunScreen(vm: AppViewModel, s: UiState) {
             Text("Scan a code to get started")
             Text("The person who gave you this app can show you a code, or scan the code inside your family box.")
             Button(onClick = {
-                if (androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.CAMERA) == android.content.pm.PackageManager.PERMISSION_GRANTED) vm.openEntryScanner()
+                if (androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.CAMERA) == android.content.pm.PackageManager.PERMISSION_GRANTED) vm.joining.openEntryScanner()
                 else cameraLauncher.launch(android.Manifest.permission.CAMERA)
             }, enabled = !s.busy, modifier = Modifier.fillMaxWidth()) { IconText(Icons.Filled.QrCodeScanner, "Scan a code") }
         } else {
@@ -124,13 +124,13 @@ internal fun FirstRunScreen(vm: AppViewModel, s: UiState) {
         if (scannedSetup) {
             Text("This phone will look after your family. You can add everyone else next.")
             OutlinedTextField(name, { name = it }, label = { Text("Your name") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-            Button(onClick = { vm.submitScannedEntry(name) }, enabled = !s.busy && name.isNotBlank(), modifier = Modifier.fillMaxWidth()) { IconText(Icons.Filled.Home, "Set up my family") }
+            Button(onClick = { vm.joining.submitScannedEntry(name) }, enabled = !s.busy && name.isNotBlank(), modifier = Modifier.fillMaxWidth()) { IconText(Icons.Filled.Home, "Set up my family") }
         } else if (scannedJoin) {
             Text("Nearly there — we just need your name.")
             OutlinedTextField(name, { name = it }, label = { Text("Your name") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-            Button(onClick = { vm.submitScannedEntry(name) }, enabled = !s.busy && name.isNotBlank(), modifier = Modifier.fillMaxWidth()) { IconText(Icons.Filled.GroupAdd, "Join my family") }
+            Button(onClick = { vm.joining.submitScannedEntry(name) }, enabled = !s.busy && name.isNotBlank(), modifier = Modifier.fillMaxWidth()) { IconText(Icons.Filled.GroupAdd, "Join my family") }
         }
-        if (s.entryRoute != null) IconPillButton(Icons.Filled.RestartAlt, "Start over", onClick = { vm.clearEntryRoute() }, modifier = Modifier.fillMaxWidth(), enabled = !s.busy)
+        if (s.entryRoute != null) IconPillButton(Icons.Filled.RestartAlt, "Start over", onClick = { vm.joining.clearEntryRoute() }, modifier = Modifier.fillMaxWidth(), enabled = !s.busy)
         if (s.screen == Screen.ADD_FAMILY) IconPillButton(Icons.AutoMirrored.Filled.ArrowBack, "Back", onClick = { vm.goHouse() }, modifier = Modifier.fillMaxWidth())
         if (s.busy) Text("Working…")
         BackupRecoveryCard(vm, s)
@@ -142,11 +142,11 @@ internal fun PendingScreen(vm: AppViewModel, s: UiState) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val bleLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions()
-    ) { vm.startJoinerPresence() }
+    ) { vm.joining.startJoinerPresence() }
     androidx.compose.runtime.DisposableEffect(s.pairingCode) {
         val perms = BlePermissions.required()
-        if (BlePermissions.granted(context)) vm.startJoinerPresence() else bleLauncher.launch(perms)
-        onDispose { vm.stopJoinerPresence() }
+        if (BlePermissions.granted(context)) vm.joining.startJoinerPresence() else bleLauncher.launch(perms)
+        onDispose { vm.joining.stopJoinerPresence() }
     }
     val dead = isDeadJoinStatus(s.enrollmentStatus)
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -158,10 +158,10 @@ internal fun PendingScreen(vm: AppViewModel, s: UiState) {
         }
         s.bleJoinerMessage?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         if (dead) {
-            Button(onClick = { vm.abandonJoin() }, enabled = !s.busy, modifier = Modifier.fillMaxWidth()) { IconText(Icons.Filled.RestartAlt, "Start over") }
+            Button(onClick = { vm.joining.abandonJoin() }, enabled = !s.busy, modifier = Modifier.fillMaxWidth()) { IconText(Icons.Filled.RestartAlt, "Start over") }
         } else {
-            Button(onClick = { vm.pollEnrollment() }, enabled = !s.busy, modifier = Modifier.fillMaxWidth()) { IconText(Icons.Filled.Refresh, "Check now") }
-            IconPillButton(Icons.Filled.Close, "Cancel", onClick = { vm.abandonJoin() }, modifier = Modifier.fillMaxWidth(), enabled = !s.busy)
+            Button(onClick = { vm.joining.pollEnrollment() }, enabled = !s.busy, modifier = Modifier.fillMaxWidth()) { IconText(Icons.Filled.Refresh, "Check now") }
+            IconPillButton(Icons.Filled.Close, "Cancel", onClick = { vm.joining.abandonJoin() }, modifier = Modifier.fillMaxWidth(), enabled = !s.busy)
         }
         if (s.families.size > 1) IconPillButton(Icons.Filled.SwapHoriz, "Switch family", onClick = { vm.openFrontDoor() }, modifier = Modifier.fillMaxWidth())
     }
@@ -184,7 +184,7 @@ private fun RemoteJoinCard(vm: AppViewModel, s: UiState) {
             if (s.remoteJoinLink == null) {
                 OutlinedTextField(pastedLink, { pastedLink = it }, label = { Text("Paste the invite link") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
                 Button(
-                    onClick = { vm.handleRemoteInviteText(pastedLink) },
+                    onClick = { vm.joining.handleRemoteInviteText(pastedLink) },
                     enabled = pastedLink.isNotBlank(), modifier = Modifier.fillMaxWidth(),
                 ) { Text("Use this link") }
             } else {
@@ -205,14 +205,14 @@ private fun RemoteJoinCard(vm: AppViewModel, s: UiState) {
                 } else if (s.remoteJoinPreviewFailed) {
                     Text("We could not read this invite with those words. You can still try joining — the family box will check the words.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                 }
-                OutlinedButton(onClick = { vm.previewRemoteJoin(words) }, enabled = wordsComplete, modifier = Modifier.fillMaxWidth()) { Text("Check invite") }
+                OutlinedButton(onClick = { vm.joining.previewRemoteJoin(words) }, enabled = wordsComplete, modifier = Modifier.fillMaxWidth()) { Text("Check invite") }
                 OutlinedTextField(name, { name = it }, label = { Text("Your name") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
                 Button(
-                    onClick = { vm.submitRemoteRedeem(words, name) },
+                    onClick = { vm.joining.submitRemoteRedeem(words, name) },
                     enabled = !s.busy && wordsComplete && name.isNotBlank(), modifier = Modifier.fillMaxWidth(),
                 ) { Text("Join") }
                 OutlinedButton(
-                    onClick = { vm.clearRemoteJoin(); pastedLink = ""; word1 = ""; word2 = ""; word3 = "" },
+                    onClick = { vm.joining.clearRemoteJoin(); pastedLink = ""; word1 = ""; word2 = ""; word3 = "" },
                     modifier = Modifier.fillMaxWidth(),
                 ) { Text("Start over") }
             }

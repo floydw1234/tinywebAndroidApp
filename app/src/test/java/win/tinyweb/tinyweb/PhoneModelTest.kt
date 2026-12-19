@@ -86,12 +86,12 @@ class PhoneModelTest {
         val phone = phone()
         val modelA = phone.current.value
         holdA = CountDownLatch(1)
-        modelA.loadLocations()
+        modelA.location.loadLocations()
         eventually("A asked") { server.asked.contains("GET /a/locations") }
 
         phone.switchFamily(b.id)
         val modelB = phone.current.value
-        modelB.loadLocations()
+        modelB.location.loadLocations()
         eventually("B loaded") { modelB.state.value.locations.isNotEmpty() }
         holdA!!.countDown()
         eventually("A loaded") { modelA.state.value.locations.isNotEmpty() }
@@ -104,7 +104,7 @@ class PhoneModelTest {
     fun switchingBackFindsTheSameModelWithWhatItHadLoaded() {
         val phone = phone()
         val modelA = phone.current.value
-        modelA.loadLocations()
+        modelA.location.loadLocations()
         eventually("A loaded") { modelA.state.value.locations.isNotEmpty() }
         phone.switchFamily(b.id)
         assertNotSame(modelA, phone.current.value)
@@ -120,7 +120,7 @@ class PhoneModelTest {
     fun turningLocationOffThenSwitchingChangesOnlyThatFamily() {
         saved.families = listOf(a.copy(locationMode = LocationModes.ALWAYS), b.copy(locationMode = LocationModes.ALWAYS))
         val phone = phone()
-        phone.current.value.setLocationMode(LocationModes.OFF)
+        phone.current.value.location.setLocationMode(LocationModes.OFF)
         phone.switchFamily(b.id)
         eventually("A is off") { phone.family(a.id)?.locationMode == LocationModes.OFF }
         assertEquals(LocationModes.ALWAYS, phone.family(b.id)?.locationMode)
@@ -169,18 +169,18 @@ class PhoneModelTest {
         val phone = phone()
         assertEquals(Screen.PENDING, phone.current.value.state.value.screen)
         assertEquals("CODE", phone.current.value.state.value.pairingCode)
-        phone.current.value.abandonJoin()
+        phone.current.value.joining.abandonJoin()
         assertEquals(a.id, phone.current.value.familyId)
         assertEquals(Screen.HOUSE, phone.current.value.state.value.screen)
         assertEquals(listOf(a.id), saved.families.map { it.id })
 
         // An enrolled family is never dropped by it.
-        phone.current.value.abandonJoin()
+        phone.current.value.joining.abandonJoin()
         assertNotNull(phone.family(a.id))
 
         val only = Saved(listOf(pending))
         val fresh = PhoneModel(app, only, Dispatchers.Unconfined)
-        fresh.current.value.abandonJoin()
+        fresh.current.value.joining.abandonJoin()
         assertNull(fresh.current.value.familyId)
         assertEquals(Screen.FIRST_RUN, fresh.current.value.state.value.screen)
         assertTrue(only.families.isEmpty())

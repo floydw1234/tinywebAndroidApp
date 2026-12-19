@@ -80,7 +80,7 @@ class MainActivity : ComponentActivity() {
     private fun handleRemoteIntent(intent: android.content.Intent?) {
         val raw = intent?.dataString ?: return
         if (!raw.contains("/remote/")) return
-        phone.current.value.handleRemoteInviteText(raw)
+        phone.current.value.joining.handleRemoteInviteText(raw)
     }
 
     /** K24: a call wake's full-screen intent hands its call id to the call engine paths. */

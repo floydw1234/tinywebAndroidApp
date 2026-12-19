@@ -760,6 +760,10 @@ class AppViewModel(
     val watch = WatchController(Host())
     val monitoring = MonitoringController(Host(), { groupSessions }, ::memberDisplayName)
     val people = PeopleController(Host(), BesidePeople())
+    val location = LocationController(Host(), phone)
+    val remoteInvites = RemoteInvitesController(Host(), ::boxUrl)
+    val joining = JoiningController(Host(), phone, WhileJoining())
+    val lettingIn = LettingInController(Host(), WhileLettingIn())
     private val relay = RelayServers(Host())
     val missed = MissedCallsController(Host())
     val groupCalls = GroupCallsController(Host(), CallsHere(), relay)
@@ -769,20 +773,6 @@ class AppViewModel(
     private val neighborhoodActions = NeighborhoodActions(Host())
     val hood = NeighborhoodController(Host(), Ties(), neighborhoodActions)
     val frontDoor = FrontDoorController(Host(), Ties(), neighborhoodActions)
-    private var pollJob: kotlinx.coroutines.Job? = null
-    private val bleAdvertiser by lazy { PresenceAdvertiser(app) }
-    private val bleScanner by lazy { PresenceScanner(app) }
-
-    /**
-     * The pending enrollment that owns this join's presence answer (its
-     * pairing code and the device key that began it). Written at
-     * enroll-begin and re-read by the BLE signer at answer time, so a
-     * re-begin after advertising started cannot leave the signer holding
-     * the first begin's key and code.
-     */
-    private val pendingPresence = PendingPresenceEnrollment()
-    private var sightings: List<BleSighting> = emptyList()
-    private val knownPending = LinkedHashMap<String, win.tinyweb.wire.PendingInfo>() // pending key (pairing code or code_hash) -> info
 
     /** Retry on the blocking error screen. */
     fun retryStoreOpen() = phone.retryStoreOpen()
@@ -832,15 +822,7 @@ class AppViewModel(
             calls.startCallPolling()
             loadHouse()
         } else {
-            // A pending family is its pending enrollment: hand its code and
-            // device key to this family's presence owner, so a challenge
-            // after a relaunch or a switch signs for the enrollment the box
-            // still holds (main 32addbf; was restoreFromStore before the
-            // per-family models).
-            val pending = family() ?: return
-            val code = pending.pairingCode ?: return
-            pendingPresence.begin(pending.identity, code)
-            startPolling()
+            joining.resume()
         }
     }
 
@@ -865,9 +847,8 @@ class AppViewModel(
     }
 
     private fun stopEngines() {
-        stopJoinerPresence(); stopPolling(); watch.stopTvPolling(); watch.cancelTvAutoOff(); calls.stopCallPolling(); games.stopPolling()
-        invitePollJob?.cancel(); invitePollJob = null
-        stopParentPresence(); missed.stopVoiceNotePlayback()
+        joining.stop(); watch.stopTvPolling(); watch.cancelTvAutoOff(); calls.stopCallPolling(); games.stopPolling()
+        lettingIn.closeParentInvite(); missed.stopVoiceNotePlayback()
         groupCalls.stop(); calls.stop(); lobby.stop()
         FamilyStateManifest.deleteActiveTempFiles(app)
     }
@@ -881,17 +862,6 @@ class AppViewModel(
         val persisted = (fam ?: family())?.identity?.nodeBaseUrl.orEmpty()
         return NodeUrlGate.resolvedBaseUrl(persisted, _state.value.nodeUrl)
     }
-
-    /**
-     * The box a family is being added at: the one the scanned code names.
-     * Never [nodeUrlFor], which answers with the active family's own box and
-     * would send a second family's setup, join or recovery to the first one.
-     */
-    private fun scannedBoxUrl(): String? = _state.value.entryRoute?.nodeUrl
-
-    /** The neighborhood the scanned code was for, if it was a neighborhood's. */
-    private fun scannedNeighborhood(): List<NeighborhoodMembership> =
-        listOfNotNull(_state.value.entryRoute?.neighborhoodUrl?.let { NeighborhoodMembership(NeighborhoodUrls.normalize(it)) })
 
     private fun client(fam: Family? = family()): NodeClient {
         // While the on-disk store is unreadable no wire call may proceed
@@ -909,6 +879,8 @@ class AppViewModel(
         }
         return c
     }
+
+    private fun boxUrl(): String = nodeUrlFor() ?: throw NodeUrlMissingException()
 
     /** This family's client at another base of its own box: the box itself, or a neighborhood on it. */
     private fun clientAt(base: String): NodeClient =
@@ -985,6 +957,19 @@ class AppViewModel(
         override suspend fun loadFlagCounts(id: Identity) = monitoring.loadMonitoringFlagCountsInternal(id)
     }
 
+    private inner class WhileJoining : BesideJoining {
+        override suspend fun loadHouseNow() = loadHouseInternal()
+        override fun abandon() = phone.abandonPendingFamily(this@AppViewModel)
+        override fun closeNeighborhood() = this@AppViewModel.closeNeighborhood()
+    }
+
+    private inner class WhileLettingIn : BesideLettingIn {
+        override fun boxUrl() = nodeUrlFor()
+        override suspend fun loadHouseNow() = loadHouseInternal()
+        override suspend fun pushRoster() = frontDoor.pushFamilyRosterInternal()
+        override fun askAgainIfRefused(e: Exception) = this@AppViewModel.askAgainIfRefused(e)
+    }
+
     private inner class CallsHere : CallsPhone {
         override val scope get() = phone.scope
         override val canCall get() = this@AppViewModel.canCall
@@ -1004,7 +989,7 @@ class AppViewModel(
 
     private inner class Ties : NeighborhoodTies {
         override val phoneScope get() = phone.scope
-        override fun baseUrl() = nodeUrlFor() ?: throw NodeUrlMissingException()
+        override fun baseUrl() = boxUrl()
         override fun primaryBase() = NeighborhoodUrls.primaryBase(baseUrl())
         override fun clientAt(base: String) = this@AppViewModel.clientAt(base)
         override fun householdFounder() = this@AppViewModel.householdFounder()
@@ -1104,531 +1089,12 @@ class AppViewModel(
         _state.update { it.copy(error = HumanError.forThrowable(e)) }
     }
 
-    // ---- first run / enrollment (K1 flow, now per-family) ----
-
-    fun setupFounder(name: String) = run {
-        val trimmed = name.trim(); require(trimmed.isNotEmpty()) { "Enter your name first." }
-        require(displayNameRefusal(trimmed) == null) { DISPLAY_NAME_SEPARATOR_MESSAGE }
-        val nodeUrl = scannedBoxUrl() ?: throw NodeUrlMissingException()
-        val id = Identity.generate(trimmed)
-        val bootstrap = NodeClient(nodeUrl, BuildConfig.TW_DEV_KEY)
-        val (fresh, count) = bootstrap.setupStatus()
-        check(fresh && count == 0) { "This box is already set up. Joining happens in person — ask a parent in the family to let you in." }
-        var pin = bootstrap.tlsPinFromResponse(null)
-        if (pin == null) {
-            val info = bootstrap.nodeInfo()
-            pin = bootstrap.tlsPinFromResponse("""{"tls_cert_sha256":"${info.tlsCertSha256.orEmpty()}"}""")
-        }
-        val c = NodeClient(nodeUrl, BuildConfig.TW_DEV_KEY, pin)
-        val (recoveryPub, recoverySec) = Crypto.generateEd25519Keypair()
-        c.setupFounder(id, recoveryPub)
-        pin = c.tlsPinFromResponse(null) ?: pin
-        val fam = Family(
-            id.copy(enrolled = true, nodeBaseUrl = nodeUrl), Hex.encode(recoverySec), tlsCertSha256 = pin,
-            kind = FamilyKind.fromNodeBase(nodeUrl), neighborhoods = scannedNeighborhood(),
-        )
-        fam.lastEntered["__init__"] = System.currentTimeMillis() / 1000
-        phone.addFamily(fam, notice = "Founder setup complete. You are the first member.")
-    }
-
-    fun beginJoin(name: String, inviteCode: String?, inviteId: String?) = run {
-        android.util.Log.i(BLE_LOG_TAG, "join flow: enroll begin requested name=${name.trim()} inviteIdPrefix=${inviteId?.take(8)} hasInviteCode=${inviteCode != null} inviteCodePrefix=${inviteCode?.take(8)}")
-        require(inviteCode != null || inviteId != null) { "Scan a code first." }
-        val trimmed = name.trim(); require(trimmed.isNotEmpty()) { "Enter your name first." }
-        require(displayNameRefusal(trimmed) == null) { DISPLAY_NAME_SEPARATOR_MESSAGE }
-        val nodeUrl = scannedBoxUrl() ?: throw NodeUrlMissingException()
-        val id = Identity.generate(trimmed)
-        val c = NodeClient(nodeUrl, BuildConfig.TW_DEV_KEY)
-        android.util.Log.i(BLE_LOG_TAG, "join flow: calling enroll begin on the family box now inviteIdPrefix=${inviteId?.take(8)} hasInviteCode=${inviteCode != null} name=$trimmed")
-        val result = c.enrollBegin(id, inviteId = inviteId)
-        // This begin's enrollment now owns the presence answer: a challenge
-        // is signed with this identity's device key over this pairing code,
-        // even if advertising started under an earlier begin.
-        pendingPresence.begin(id, result.code)
-        android.util.Log.i(BLE_LOG_TAG, "join flow: enroll begin succeeded inviteIdPrefix=${inviteId?.take(8)} status=${result.status} expiresAt=${result.expiresAt} (pairing code kept off the log)")
-        val observedPin = c.tlsPinFromResponse(null)
-        val pin = NodeTlsPin.pinAfterReply(observedPin, result.tlsCertSha256) ?: observedPin
-        val fam = Family(
-            id.copy(enrolled = false, nodeBaseUrl = nodeUrl),
-            null,
-            pairingCode = result.code,
-            pairingCertHex = result.certHex,
-            tlsCertSha256 = pin,
-            kind = FamilyKind.fromNodeBase(nodeUrl),
-            neighborhoods = scannedNeighborhood(),
-        )
-        fam.lastEntered["__init__"] = System.currentTimeMillis() / 1000
-        android.util.Log.i(BLE_LOG_TAG, "join flow: enroll begin finished, showing pending waiting screen and starting pending poll (every 2 seconds)")
-        phone.addFamily(fam, notice = "Keep this screen open. A parent nearby will let you in.")
-    }
-
-    fun pollEnrollment() = run { pollEnrollmentInternal() }
-
-    private suspend fun pollEnrollmentInternal() {
-        val code = _state.value.pairingCode ?: family()?.pairingCode ?: error("No pairing in progress.")
-        val id = identity() ?: error("No identity.")
-        android.util.Log.i(BLE_LOG_TAG, "join flow: pending poll tick, asking the family box for this join's status now")
-        val status = client().enrollStatus(code)
-        android.util.Log.i(BLE_LOG_TAG, "join flow: pending poll result status=${status.status} expiresAt=${status.expiresAt} (count=1 join checked)")
-        _state.update { it.copy(enrollmentStatus = status.status) }
-        if (status.status == "approved") {
-            android.util.Log.i(BLE_LOG_TAG, "join flow: pending poll says APPROVED, stopping poll and joiner advertising and opening the house")
-            stopPolling(); stopJoinerPresence()
-            updateFamily { it.copy(identity = id.copy(enrolled = true)) }
-            _state.update { it.copy(screen = Screen.HOUSE, notice = "Approved — welcome to the family.", pairingCode = null) }
-            PushRegistrar.registerCurrentToken(app); loadHouseInternal()
-        } else if (status.status == "expired" || status.status == "unknown") {
-            android.util.Log.i(BLE_LOG_TAG, "join flow: pending poll says ${status.status}, stopping poll and joiner advertising")
-            stopPolling(); stopJoinerPresence()
-            _state.update { it.copy(notice = if (status.status == "expired") "This join request has expired. Join again to get a fresh one." else "This join request is no longer open. Join again to try once more.") }
-        } else {
-            android.util.Log.i(BLE_LOG_TAG, "join flow: pending poll says ${status.status}, still waiting for a parent to approve")
-        }
-    }
-
-    private fun startPolling() {
-        if (_state.value.storeFatalMessage != null) return
-        android.util.Log.i(BLE_LOG_TAG, "join flow: pending poll started (ticks every 2 seconds)")
-        pollJob?.cancel()
-        pollJob = scope.launch {
-            while (true) {
-                kotlinx.coroutines.delay(2000)
-                try { withContext(Dispatchers.IO) { pollEnrollmentInternal() } } catch (e: FamilyStoreOpenException) { enterStoreFatal(e); break } catch (e: Exception) { android.util.Log.e(BLE_LOG_TAG, "join flow: pending poll tick failed, will retry on the next tick: ${e.message}", e) /* next tick retries; Check now surfaces errors */ }
-                if (_state.value.identity?.enrolled == true) break
-            }
-        }
-    }
-
-    private fun stopPolling() { android.util.Log.i(BLE_LOG_TAG, "join flow: pending poll stopped"); pollJob?.cancel(); pollJob = null }
-
-    /**
-     * Escape from a pending join at any stage (live, expired or unknown):
-     * stop polling and BLE presence, drop the persisted pending family
-     * (pairing code + enrollment state), and return to the first-run
-     * screen — or to an enrolled family's house if one remains.
-     * Scoped to the pending join, unlike [resetAll]: no enrolled
-     * family's data is wiped.
-     */
-    fun abandonJoin() {
-        android.util.Log.i(BLE_LOG_TAG, "join flow: abandon join requested, stopping pending poll and joiner advertising")
-        stopPolling(); stopJoinerPresence()
-        if (_state.value.identity?.enrolled == true) return
-        phone.abandonPendingFamily(this)
-    }
-
-    // ---- K3: scanned entry (setup / join), no typed codes ----
-
-    fun openEntryScanner() = _state.update { it.copy(screen = Screen.SCAN_ENTRY, scanMessage = null) }
-    fun closeScanner() = _state.update {
-        it.copy(screen = if (it.identity?.enrolled == true) Screen.SETTINGS else if (it.families.isEmpty() || it.identity == null) Screen.FIRST_RUN else if (it.identity?.enrolled == true) Screen.HOUSE else Screen.PENDING)
-    }
-    fun clearEntryRoute() = _state.update { it.afterEntryRouteCleared() }
-
-    fun handleScannedEntryCode(raw: String) {
-        val route = try { EntryCode.parse(raw) } catch (e: EntryCodeException) {
-            _state.update { it.copy(scanMessage = e.error.plainMessage, entryRoute = null, screen = if (it.identity?.enrolled == true) Screen.SETTINGS else Screen.FIRST_RUN) }
-            return
-        }
-        // Enrolled users keep their screen and get the name step as a sheet;
-        // unenrolled users keep the full-screen first-run flow (see JoinFlow).
-        _state.update { it.withScannedEntryRoute(route) }
-        if (route is EntryRoute.Setup) {
-            run {
-                val (fresh, _) = NodeClient(route.nodeUrl, BuildConfig.TW_DEV_KEY).setupStatus()
-                _state.update {
-                    it.copy(setupFresh = fresh, notice = if (fresh) "This box is ready to set up your family." else "This box is already set up. Joining happens in person — ask a parent in the family to let you in.", entryRoute = if (fresh) route else null)
-                }
-            }
-        }
-    }
-
-    fun handleSettingsScannedCode(raw: String) = handleScannedEntryCode(raw)
-
-    fun submitScannedEntry(name: String) {
-        when (val route = _state.value.entryRoute) {
-            is EntryRoute.Setup -> setupFounder(name)
-            is EntryRoute.Join -> beginJoin(name, route.inviteCode, null)
-            is EntryRoute.Invite -> beginJoin(name, null, route.inviteId)
-            null -> Unit // No scanned payload: there is no enrollment to begin.
-        }
-    }
-
-    /** QR the parent shows a joining person: the invite payload for the invite now on screen. */
-    fun parentInvitePayload(): String? {
-        val invite = _state.value.parentInviteId ?: return null
-        val node = nodeUrlFor() ?: return null
-        return EntryCode.inviteString(node, invite)
-    }
-
-    // ---- K3: joiner BLE advertising ----
-
-    fun startJoinerPresence() {
-        val id = identity()
-        if (id == null) { android.util.Log.e(BLE_LOG_TAG, "join flow: joiner presence start skipped, no identity yet"); return }
-        val code = _state.value.pairingCode ?: family()?.pairingCode
-        if (code == null) { android.util.Log.e(BLE_LOG_TAG, "join flow: joiner presence start skipped, no pairing code (enroll begin has not happened)"); return }
-        val identityToken = Presence.serviceDataForCode(code)
-        android.util.Log.i(BLE_LOG_TAG, "join flow: joiner presence start requested name=${id.displayName} identityTokenHex=${Hex.encode(identityToken)}")
-        bleAdvertiser.onState = { state, detail ->
-            android.util.Log.i(BLE_LOG_TAG, "join flow: joiner presence Bluetooth state changed state=$state detail=$detail message=${state.joinerMessage(detail)}")
-            _state.update { it.copy(bleJoinerMessage = state.joinerMessage(detail)) }
-        }
-        bleAdvertiser.onError = { msg -> android.util.Log.e(BLE_LOG_TAG, "join flow: joiner presence error: $msg"); _state.update { it.copy(bleJoinerMessage = msg) } }
-        // Advertising starts for the enrollment pending now; the signer
-        // below asks that same owner again at answer time, so a re-begin
-        // between start and challenge signs the current enrollment.
-        pendingPresence.begin(id, code)
-        bleAdvertiser.start(id.displayName, identityToken) { nonce, parentPubkey ->
-            val answerCode = pendingPresence.currentPairingCode()
-            android.util.Log.i(BLE_LOG_TAG, "join flow: joiner signing presence challenge nonceHex=${Hex.encode(nonce)} nonceBytes=${nonce.size} parentPubkeyHex=${Hex.encode(parentPubkey)} pairingCodeHashHex=${answerCode?.let { Hex.encode(Digests.pairingCodeHash(it)) } ?: "<no pending enrollment>"}")
-            val signature = pendingPresence.sign(nonce, parentPubkey)
-            if (signature == null) {
-                android.util.Log.e(BLE_LOG_TAG, "join flow: joiner presence challenge not signed, no pending enrollment at answer time nonceBytes=${nonce.size}")
-                ByteArray(0)
-            } else {
-                android.util.Log.i(BLE_LOG_TAG, "join flow: joiner presence signature created signatureBytes=${signature.size}")
-                signature
-            }
-        }
-        android.util.Log.i(BLE_LOG_TAG, "join flow: joiner presence start call returned (advertising/GATT callbacks will log what happens next)")
-    }
-
-    fun stopJoinerPresence() { android.util.Log.i(BLE_LOG_TAG, "join flow: joiner presence stop requested"); pendingPresence.clear(); try { bleAdvertiser.stop(reason = "stopJoinerPresence() called from AppViewModel (join approved, expired, abandoned, or screen closed)") } catch (e: Exception) { android.util.Log.e(BLE_LOG_TAG, "join flow: joiner presence stop threw: ${e.message}", e) } }
-
-    // ---- K3: parent BLE scanning + presence approval ----
-
-    private var invitePollJob: kotlinx.coroutines.Job? = null
-
-    /**
-     * "Let someone in" opened: reuse this family's current invite while it
-     * is still fresh, minting a new one only when there is none or it has
-     * aged past [PARENT_INVITE_LIFETIME_MS]. The invite is persisted per
-     * family, so leaving and returning — or relaunching — keeps the same
-     * invite while fresh. A successful approval does not consume it;
-     * aging out is the only rotation.
-     */
-    fun openParentInvite() {
-        val now = System.currentTimeMillis()
-        val fam = family()
-        val resolved = resolveParentInvite(fam?.parentInviteId, fam?.parentInviteCreatedAt ?: 0L, now) { EntryCode.newInviteId() }
-        if (fam != null && (resolved.minted || fam.parentInviteId != resolved.id || fam.parentInviteCreatedAt != resolved.createdAtMillis)) {
-            updateFamily { it.copy(parentInviteId = resolved.id, parentInviteCreatedAt = resolved.createdAtMillis) }
-        }
-        if (resolved.minted) {
-            // Re-key the watched-pending set to the new invite: enrollments
-            // tagged with the old invite can no longer be let in from here.
-            val staleCodes = knownPending.filterValues { !it.inviteId.equals(resolved.id, ignoreCase = true) }.keys
-            staleCodes.forEach { knownPending.remove(it) }
-            _state.update { it.copy(nearbyJoiners = emptyList(), expectedJoinerName = null) }
-            bleScanner.setWatchedEnrollments(emptyList(), resolved.id)
-        }
-        _state.update { it.copy(parentInviteId = resolved.id, parentInviteCreatedAt = resolved.createdAtMillis, joinApprovalStatus = null) }
-        android.util.Log.i(BLE_LOG_TAG, "join flow: parent invite opened inviteIdPrefix=${resolved.id.take(8)} mintedNew=${resolved.minted} createdAt=${resolved.createdAtMillis}")
-        startInvitePolling()
-    }
-
-    /** Plain-words caption for the invite now on screen, from its creation time. */
-    fun parentInviteCaption(nowMillis: Long = System.currentTimeMillis()): String? {
-        if (_state.value.parentInviteId == null) return null
-        return parentInviteCaption(_state.value.parentInviteCreatedAt, nowMillis)
-    }
-
-    /**
-     * "Let someone in" closed: stop polling and scanning only. The invite
-     * and the watched-pending set keyed to it are kept, so a joiner who
-     * scanned the code can still appear when the parent comes back.
-     */
-    fun closeParentInvite() {
-        android.util.Log.i(BLE_LOG_TAG, "join flow: parent invite closed, stopping pending poll and parent scanning")
-        invitePollJob?.cancel(); invitePollJob = null
-        stopParentPresence()
-    }
-
-    private fun startInvitePolling() {
-        if (_state.value.storeFatalMessage != null) return
-        android.util.Log.i(BLE_LOG_TAG, "join flow: parent pending poll started (ticks every 2 seconds) inviteIdPrefix=${_state.value.parentInviteId?.take(8)}")
-        invitePollJob?.cancel()
-        invitePollJob = scope.launch {
-            while (true) {
-                try { refreshParentInvitePending() } catch (e: FamilyStoreOpenException) { enterStoreFatal(e); break } catch (e: Exception) { android.util.Log.e(BLE_LOG_TAG, "join flow: parent pending poll tick failed, will retry on the next tick: ${e.message}", e) /* next tick retries */ }
-                kotlinx.coroutines.delay(2000)
-            }
-        }
-    }
-
-    /** Key the pending list on the invite now shown: these are the enrollments the BLE matcher watches for. */
-    private suspend fun refreshParentInvitePending() {
-        val invite = _state.value.parentInviteId
-        if (invite == null) { android.util.Log.e(BLE_LOG_TAG, "join flow: parent pending poll skipped, no parent invite on screen"); return }
-        val approver = identity()
-        if (approver == null) { android.util.Log.e(BLE_LOG_TAG, "join flow: parent pending poll skipped, no approver identity inviteIdPrefix=${invite.take(8)}"); return }
-        android.util.Log.i(BLE_LOG_TAG, "join flow: parent pending poll tick, fetching pending list from the family box inviteIdPrefix=${invite.take(8)}")
-        val listed = withContext(Dispatchers.IO) { client().enrollPendingList(approver) }
-        _state.update { it.copy(approvalsCan = listed.can) }
-        val entries = listed.rows
-        android.util.Log.i(BLE_LOG_TAG, "join flow: parent pending poll result count=${entries.size} total, statuses=${entries.map { it.status }} inviteIds=${entries.map { it.inviteId?.take(8) }} names=${entries.map { it.displayName }}")
-        val matched = entries.filter { it.status == "pending" && it.inviteId?.equals(invite, ignoreCase = true) == true }
-        android.util.Log.i(BLE_LOG_TAG, "join flow: parent pending poll matched count=${matched.size} for this invite inviteIdPrefix=${invite.take(8)} names=${matched.map { it.displayName }} (these are now watched for BLE matching)")
-        for (entry in matched) {
-            val key = entry.pendingKey()
-            if (key == null) { android.util.Log.e(BLE_LOG_TAG, "join flow: parent pending entry has no code or code_hash, skipping it name=${entry.displayName} inviteIdPrefix=${entry.inviteId?.take(8)}"); continue }
-            rememberPending(key, entry)
-        }
-        bleScanner.setWatchedEnrollments(
-            matched.mapNotNull { entry -> entry.watchedEnrollment() },
-            invite,
-        )
-        matched.firstOrNull()?.displayName?.let { name ->
-            _state.update { it.copy(expectedJoinerName = name) }
-        }
-    }
-
-    fun startParentPresence() {
-        android.util.Log.i(BLE_LOG_TAG, "join flow: parent presence scan start requested inviteIdPrefix=${_state.value.parentInviteId?.take(8)} knownPendingCount=${knownPending.size}")
-        bleScanner.onState = { state, detail ->
-            android.util.Log.i(BLE_LOG_TAG, "join flow: parent presence Bluetooth state changed state=$state detail=$detail message=${state.parentMessage(detail)}")
-            _state.update { it.copy(bleParentMessage = state.parentMessage(detail)) }
-        }
-        bleScanner.onSightings = { list ->
-            android.util.Log.i(BLE_LOG_TAG, "join flow: parent sightings callback count=${list.size} sightings=${list.map { "${it.address} rssi=${it.rssi} name=${it.name} code=${it.code}" }}")
-            sightings = list; refreshNearby()
-        }
-        bleScanner.startScanning()
-        refreshNearby()
-        android.util.Log.i(BLE_LOG_TAG, "join flow: parent presence scan start call returned (scan callbacks will log results)")
-    }
-
-    fun stopParentPresence() { android.util.Log.i(BLE_LOG_TAG, "join flow: parent presence scan stop requested"); try { bleScanner.stopScanning(reason = "stopParentPresence() called from AppViewModel (parent screen closed)") } catch (e: Exception) { android.util.Log.e(BLE_LOG_TAG, "join flow: parent presence scan stop threw: ${e.message}", e) } }
-
-    private fun refreshNearby() {
-        // Sightings arrive already identity-matched over GATT: each carries
-        // the enrollment code its token matched. No advertisement bytes here.
-        // A row's approval failure survives refreshes so it stays retryable.
-        val previousErrors = _state.value.nearbyJoiners.associate { it.address to it.approvalError }
-        val previousRows = _state.value.nearbyJoiners.associateBy { it.address }
-        val matched = sightings.mapNotNull { s ->
-            val key = s.pendingKey() ?: return@mapNotNull null
-            val info = knownPending[key] ?: return@mapNotNull null
-            val previous = previousRows[s.address]
-            NearbyJoinerUi(
-                address = s.address, code = s.code, codeHash = s.codeHash,
-                displayName = s.name ?: info.displayName ?: "Someone nearby",
-                bandLabel = s.band.label, isWeak = s.band.isWeak, rssi = s.rssi,
-                approvalError = previousErrors[s.address],
-                isFledgling = info.isFledgling,
-                fledglingSponsorMemberPubkey = info.fledglingSponsorMemberPubkey,
-                selectedRole = previous?.selectedRole ?: win.tinyweb.wire.EnrollApproval.defaultRoleFor(info),
-                selectedMembershipKind = previous?.selectedMembershipKind ?: win.tinyweb.wire.EnrollApproval.KIND_RESIDENT,
-                selectedSponsorHex = previous?.selectedSponsorHex
-                    ?: win.tinyweb.wire.EnrollApproval.defaultSponsorFor(info),
-                memberHex = info.memberHex,
-            )
-        }.sortedByDescending { it.rssi }
-        android.util.Log.i(BLE_LOG_TAG, "join flow: nearby joiners refreshed count=${matched.size} joiners=${matched.map { "${it.address} name=${it.displayName} rssi=${it.rssi} band=${it.bandLabel}" }} sightingsCount=${sightings.size} knownPendingCount=${knownPending.size}")
-        _state.update { it.copy(nearbyJoiners = matched) }
-    }
-
-    private fun rememberPending(key: String, info: win.tinyweb.wire.PendingInfo) {
-        android.util.Log.i(BLE_LOG_TAG, "join flow: remembering pending joiner name=${info.displayName} status=${info.status} inviteIdPrefix=${info.inviteId?.take(8)} expiresAt=${info.expiresAt} (code kept off the log)")
-        knownPending[key] = info
-        refreshNearby()
-    }
-
-    /**
-     * The one approval action: pressing a row's Allow button. Running the
-     * presence exchange and submitting the approval happens only from
-     * here. A failure is said in plain words on that row, and the button
-     * stays available to retry.
-     */
-    /** The approver picks this row's role before tapping Allow. */
-    fun selectApprovalRole(address: String, role: String) =
-        _state.update { it.copy(nearbyJoiners = it.nearbyJoiners.withApprovalRole(address, role)) }
-
-    /** The approver picks this row's kind (`resident`/`helper`) before tapping Allow. */
-    fun selectApprovalKind(address: String, kind: String) =
-        _state.update { it.copy(nearbyJoiners = it.nearbyJoiners.withApprovalKind(address, kind)) }
-
-    /** The approver picks this fledgling row's sponsor before tapping Allow. */
-    fun selectApprovalSponsor(address: String, sponsorHex: String?) =
-        _state.update { it.copy(nearbyJoiners = it.nearbyJoiners.withApprovalSponsor(address, sponsorHex)) }
-
-    fun approveNearby(address: String) {
-        android.util.Log.i(BLE_LOG_TAG, "join flow: approve requested (Allow tapped) address=$address isPresenceApproving=${_state.value.isPresenceApproving} nearbyCount=${_state.value.nearbyJoiners.size}")
-        if (_state.value.isPresenceApproving) { android.util.Log.i(BLE_LOG_TAG, "join flow: approve ignored, another approval is already running address=$address"); return }
-        val nearby = _state.value.nearbyJoiners.firstOrNull { it.address == address }
-        if (nearby == null) { android.util.Log.e(BLE_LOG_TAG, "join flow: approve failed, no nearby joiner row for address=$address (row already gone)"); return }
-        val pickError = win.tinyweb.wire.EnrollApproval.pickError(
-            nearby.selectedRole, nearby.selectedMembershipKind, nearby.selectedSponsorHex,
-        )
-        if (pickError != null) {
-            _state.update { it.copy(nearbyJoiners = it.nearbyJoiners.withApprovalError(address, pickError)) }
-            return
-        }
-        android.util.Log.i(BLE_LOG_TAG, "join flow: approving nearby joiner address=$address name=${nearby.displayName} rssi=${nearby.rssi} band=${nearby.bandLabel}")
-        val approver = identity()
-        if (approver == null) {
-            android.util.Log.e(BLE_LOG_TAG, "join flow: approve failed, this phone has no finished identity yet address=$address")
-            _state.update { it.copy(nearbyJoiners = it.nearbyJoiners.withApprovalError(address, "You need to finish joining before you can let someone else in.")) }
-            return
-        }
-        _state.update {
-            it.copy(
-                isPresenceApproving = true, approvingAddress = address, error = null,
-                nearbyJoiners = it.nearbyJoiners.clearingApprovalError(address),
-            )
-        }
-        scope.launch {
-            try {
-                android.util.Log.i(BLE_LOG_TAG, "join flow: approve attempt 1 starting address=$address name=${nearby.displayName}")
-                withContext(Dispatchers.IO) { presenceApproveAttempt(approver, nearby) }
-                android.util.Log.i(BLE_LOG_TAG, "join flow: approve succeeded address=$address name=${nearby.displayName}")
-            } catch (e: Exception) {
-                // Stale challenge: fetch a fresh one automatically, once.
-                val msg = HumanError.serverText(e)
-                android.util.Log.e(BLE_LOG_TAG, "join flow: approve attempt 1 failed address=$address error=${HumanError.detail(e)}", e)
-                if (PresenceFailure.isStaleChallenge(msg)) {
-                    android.util.Log.i(BLE_LOG_TAG, "join flow: approve failure was a stale challenge, fetching a fresh challenge and retrying once address=$address")
-                    try {
-                        withContext(Dispatchers.IO) { presenceApproveAttempt(approver, nearby) }
-                        android.util.Log.i(BLE_LOG_TAG, "join flow: approve retry (fresh challenge) succeeded address=$address name=${nearby.displayName}")
-                    } catch (e2: Exception) {
-                        val plain = HumanError.forThrowable(e2)
-                        android.util.Log.e(BLE_LOG_TAG, "join flow: approve retry failed address=$address error=$plain detail=${HumanError.detail(e2)}", e2)
-                        _state.update { it.copy(nearbyJoiners = it.nearbyJoiners.withApprovalError(address, plain)) }
-                        askAgainIfRefused(e2)
-                    }
-                } else {
-                    val plain = HumanError.forThrowable(e)
-                    android.util.Log.e(BLE_LOG_TAG, "join flow: approve failed (not retrying) address=$address error=$plain detail=${HumanError.detail(e)}")
-                    _state.update { it.copy(nearbyJoiners = it.nearbyJoiners.withApprovalError(address, plain)) }
-                    askAgainIfRefused(e)
-                }
-            } finally {
-                android.util.Log.i(BLE_LOG_TAG, "join flow: approve flow finished address=$address, clearing approving state")
-                _state.update { it.copy(isPresenceApproving = false, approvingAddress = null) }
-            }
-        }
-    }
-
-    private suspend fun presenceApproveAttempt(approver: Identity, nearby: NearbyJoinerUi) {
-        val c = client()
-        android.util.Log.i(BLE_LOG_TAG, "join flow: approve attempt fetching pending info from the family box address=${nearby.address} name=${nearby.displayName}")
-        val info = if (nearby.isHashIdentified) {
-            knownPending[nearby.pendingKey()] ?: error("This join request is no longer open. Ask them to try again.")
-        } else {
-            withContext(Dispatchers.IO) { c.enrollPending(approver, nearby.code!!) }
-        }
-        android.util.Log.i(BLE_LOG_TAG, "join flow: approve pending info result address=${nearby.address} status=${info.status} name=${info.displayName} inviteIdPrefix=${info.inviteId?.take(8)} expiresAt=${info.expiresAt} hasCertHash=${info.certHashHex != null} (member/device pubkeys kept off the log)")
-        check(info.status == "pending") { "This join request is no longer open. Ask them to try again." }
-        val certHash = info.certHashHex ?: error("The family box sent an incomplete join request. Ask them to try again.")
-        android.util.Log.i(BLE_LOG_TAG, "join flow: presence challenge fetch started address=${nearby.address}, asking the family box for a fresh challenge nonce now")
-        val (nonceHex, challengeExpiresAt) = withContext(Dispatchers.IO) { c.presenceChallenge(approver, nearby.code, nearby.codeHash) }
-        android.util.Log.i(BLE_LOG_TAG, "join flow: presence challenge fetch succeeded address=${nearby.address} noncePrefix=${nonceHex.take(16)}... nonceBytes=${nonceHex.length / 2} expiresAt=$challengeExpiresAt")
-        val nonce = Hex.decode(nonceHex)
-        require(nonce.size == Presence.NONCE_SIZE) { "The family box sent a short presence challenge. Try again." }
-        android.util.Log.i(BLE_LOG_TAG, "join flow: presence challenge checked address=${nearby.address} nonceBytes=${nonce.size} expectedNonceBytes=${Presence.NONCE_SIZE}")
-        val challengeValue = Presence.challengeWriteValue(nonce, approver.devicePubkey)
-            ?: error("This phone could not start the in-person check. Try again.")
-        android.util.Log.i(BLE_LOG_TAG, "join flow: running BLE presence exchange address=${nearby.address} challengeBytes=${challengeValue.size} challengePrefix=${Hex.encode(challengeValue.copyOf(minOf(8, challengeValue.size)))}...")
-        val expectedToken = win.tinyweb.wire.WatchedEnrollment(nearby.code, codeHash = nearby.codeHash).expectedIdentityToken()
-        val exchange = bleScanner.runExchange(nearby.address, challengeValue, expectedToken)
-        android.util.Log.i(BLE_LOG_TAG, "join flow: BLE presence exchange succeeded address=${nearby.address} joinerName=${exchange.joinerName} signaturePrefix=${Hex.encode(exchange.signature.copyOf(minOf(8, exchange.signature.size)))}... signatureBytes=${exchange.signature.size}")
-        if (exchange.joinerName != null) {
-            sightings = sightings.map { if (it.address == nearby.address) it.copy(name = exchange.joinerName) else it }
-        }
-        android.util.Log.i(BLE_LOG_TAG, "join flow: approve submission started address=${nearby.address} name=${info.displayName ?: nearby.displayName} noncePrefix=${nonceHex.take(16)}... signaturePrefix=${Hex.encode(exchange.signature.copyOf(minOf(8, exchange.signature.size)))}..., sending approve to the family box now")
-        val approveResult = withContext(Dispatchers.IO) {
-            c.enrollApprove(
-                approver, nearby.code, nearby.codeHash, info.memberHex ?: "", info.deviceHex ?: "", certHash, nonceHex, Hex.encode(exchange.signature),
-                role = nearby.selectedRole,
-                membershipKind = nearby.selectedMembershipKind,
-                fledglingSponsorMemberPubkey = nearby.selectedSponsorHex ?: info.fledglingSponsorMemberPubkey,
-            )
-        }
-        android.util.Log.i(BLE_LOG_TAG, "join flow: approve submission succeeded address=${nearby.address} name=${info.displayName ?: nearby.displayName} result=$approveResult")
-        android.util.Log.i(BLE_LOG_TAG, "join flow: approve done, removing this joiner from the watched pending list address=${nearby.address} remainingKnownPending=${knownPending.size - 1}")
-        knownPending.remove(nearby.pendingKey())
-        bleScanner.setWatchedEnrollments(
-            knownPending.values.mapNotNull { info -> info.watchedEnrollment() },
-            _state.value.parentInviteId,
-        )
-        refreshNearby()
-        _state.update { it.copy(joinApprovalStatus = "${info.displayName ?: nearby.displayName} can now open the app on their phone.", expectedJoinerName = null) }
-        loadHouseInternal()
-        frontDoor.pushFamilyRosterInternal()
-    }
-
-    // ---- K4: location sharing ----
-
-    fun hasFineLocation(): Boolean = phone.hasFineLocation()
-
-    fun hasBackgroundLocation(): Boolean = phone.hasBackgroundLocation()
-
-    /** Permission was refused: sharing stays off, said in plain words. */
-    fun onLocationPermissionDenied() {
-        _state.update { it.copy(locationMessage = "Location sharing stays off because this phone did not allow TinyWeb to use your location. To share, open Settings, tap Apps, TinyWeb, Permissions, Location, and allow it, then choose sharing again here.") }
-    }
-
-    fun setLocationPrecise(precise: Boolean) = updateFamily { it.copy(locationPrecise = precise) }
-
-    fun setLocationMode(mode: String) {
-        val fam = family() ?: return
-        if (mode == fam.locationMode) return
-        if (mode == LocationModes.OFF) {
-            // Publish the tombstone once, best effort, then stop.
-            val before = fam
-            scope.launch {
-                withContext(Dispatchers.IO) { try { LocationPublisher(app).publishTombstone(before) } catch (e: Exception) { null } }
-                updateFamily { it.copy(locationMode = LocationModes.OFF) }
-                phone.applyLocationSharing()
-                _state.update { it.copy(locationMessage = "Location sharing is off. Your family can no longer see where you are.") }
-                loadLocationsInternal()
-            }
-            return
-        }
-        updateFamily { it.copy(locationMode = mode) }
-        phone.applyLocationSharing()
-        _state.update {
-            it.copy(locationMessage = if (mode == LocationModes.WHILE_USING) "Sharing while you use TinyWeb. Your family can see roughly where you are when the app is open."
-                else "Sharing is on, even when TinyWeb is in the background. A note stays in your notifications while it is on, and you can turn it off here any time.")
-        }
-        if (mode == LocationModes.WHILE_USING) phone.requestImmediateFix()
-    }
-
-    fun loadLocations() = run { loadLocationsInternal() }
-
-    internal suspend fun loadLocationsInternal() {
-        try { loadLocationsThrowing() } catch (e: Exception) { /* best-effort outside the house load */ }
-    }
-
-    /** Locations fetch that throws on failure, for the house load's Locations step. */
-    private suspend fun loadLocationsThrowing() {
-        if (!ClanSpaces.houseLoaderMayRun(isClan())) return
-        val id = identity() ?: return; if (!id.enrolled) return
-        val rows = client().locations(id)
-        _state.update { it.copy(locations = rows) }
-        // Reverse-geocode on this phone, lazily, for rows we have not named yet.
-        val missing = rows.filter { !_state.value.placeNames.containsKey(it.memberHex.lowercase()) }
-        for (row in missing) {
-            val name = withContext(Dispatchers.IO) { PlaceNames.reverse(app, row.latitude, row.longitude) }
-            if (name != null) _state.update { it.copy(placeNames = it.placeNames + (row.memberHex.lowercase() to name)) }
-        }
-    }
-
-    fun openFamilyMap(focusMemberHex: String?) {
-        if (isClan()) return
-        _state.update { it.copy(screen = Screen.FAMILY_MAP, mapFocusMemberHex = focusMemberHex) }
-        loadLocations()
-    }
-
     /** True when the active family is a clan (neighborhood) space (P5). */
     fun isClan(): Boolean = _state.value.isClanSpace()
 
     fun openStreetBulletinBoard() {
         openLivingRoom()
     }
-
-    // ---- House ----
 
     fun loadHouse() = run { loadHouseInternal() }
 
@@ -1769,7 +1235,7 @@ class AppViewModel(
             // P5: chores and locations are house-only (box 404s them in a clan).
             HouseStep("Chores", idempotent = true) { choreChart.loadChoresThrowing(id) },
             HouseStep("Announcements", idempotent = true) { intercom.loadAnnouncementsInternal(id) },
-            HouseStep("Locations", idempotent = true) { if (!isClan()) loadLocationsThrowing() },
+            HouseStep("Locations", idempotent = true) { if (!isClan()) location.loadLocationsThrowing() },
             HouseStep("Missed-call notes", idempotent = true) { if (home == null) missed.refreshMissedNotesThrowing(id) },
             // Games can post a finish for an open game, so it keeps the non-idempotent tag.
             HouseStep("Games", idempotent = false) { if (ClanSpaces.showsGames(isClan())) games.refreshNow() },
@@ -1809,31 +1275,17 @@ class AppViewModel(
         // the chat itself is opened (openDirectChat marks entered),
         // matching the iPhone room.
         _state.update { it.copy(bedroomMember = member, screen = Screen.BEDROOM) }
-        loadLocations()
+        location.loadLocations()
     }
 
     fun openLivingRoom() { _state.update { it.copy(screen = Screen.LIVING_ROOM) }; loadHouse(); watch.loadWatch(); watch.loadTv(); watch.startTvPolling(); photos.refreshPhotoPosts() }
 
-    // ---- Photo wall (types 184 + 165 + 176) ----
-
-    // ---- K5: Watch library, player ----
-
-    // ---- K6: Watch Together (the living-room TV) ----
-
-    // ---- K7: voice/video calls (app-open only; no push/lock-screen ringing) ----
-
     /** In a 1:1 or a group call; the voice lobby is not one. */
     val isInAnyCall: Boolean get() = _state.value.let { it.call.phase != CallPhase.IDLE || it.inGroupCall }
 
-    // ---- K34: missed-call voice notes ----
-
-    // ---- K30: group calls (mesh v1) ----
-
-    // ---- Voice lobby (177/178): the real lobby session, not a group call ----
-
     fun openKitchen() {
         _state.update { it.copy(screen = Screen.KITCHEN) }; calendar.loadEvents()
-        if (!isClan()) { choreChart.loadChores(); loadLocations() }
+        if (!isClan()) { choreChart.loadChores(); location.loadLocations() }
     }
     fun openSettings() {
         if (isClan()) return
@@ -1856,7 +1308,7 @@ class AppViewModel(
         _state.update { it.copy(screen = Screen.FRONT_DOOR) }
         loadHouse()
         if (isClan()) { hood.loadNeighborhoodMembers(); return }
-        loadRemoteInviteState()
+        remoteInvites.loadRemoteInviteState()
         // Each neighborhood says whether this person may invite families to it.
         neighborhoods().forEach { neighborhoodModel(it.hoodBaseUrl)?.hood?.loadNeighborhoodMembers() }
     }
@@ -1876,9 +1328,9 @@ class AppViewModel(
             BackAction.OpenKitchen -> openKitchen()
             BackAction.OpenGameRoom -> games.backToRoom()
             BackAction.CloseTvPlayer -> watch.closeTvPlayer()
-            BackAction.CloseScanner -> closeScanner()
-            BackAction.AbandonJoin -> abandonJoin()
-            BackAction.ClearEntryRoute -> clearEntryRoute()
+            BackAction.CloseScanner -> joining.closeScanner()
+            BackAction.AbandonJoin -> joining.abandonJoin()
+            BackAction.ClearEntryRoute -> joining.clearEntryRoute()
             BackAction.OpenSettings -> goSettings()
             BackAction.OpenPerson -> monitoring.backToPerson()
             BackAction.OpenMonitoringMember -> monitoring.backToMonitoringMember()
@@ -1887,21 +1339,6 @@ class AppViewModel(
             BackAction.LeaveNeighborhood -> leaveNeighborhood()
         }
     }
-
-    // ---- Chat (1:1 + group), reactions, replies ----
-
-    // ---- Chat media (direct threads only; bench order: prepare ->
-    // encrypt -> announce (165) -> PUT -> message with media_ref) ----
-
-    // ---- Kitchen ----
-
-    // ---- House intercom (type 179) ----
-
-    // ---- Chore chart (Kitchen fridge; definitions 181, updates 182) ----
-
-    // ---- Families + household config ----
-
-    // ---- People & permissions + parent monitoring (A2/A3) ----
 
     /**
      * This phone's flat role in its own family, or null when the family's
@@ -1983,258 +1420,9 @@ class AppViewModel(
         _state.update { it.copy(foundingError = null, foundingNotice = null, notice = notice) }
     }
 
-    // ---- Starting, inviting to, joining and leaving a neighborhood ----
-
-    // ---- Remote invites (link + 3 words) ----
-
-    /** Sponsors for the fledgling picker: every roster member. */
-    fun remoteInviteSponsors(): List<NodeFamilyRole> = _state.value.familyRoles
-
-    fun loadRemoteInviteState() {
-        val id = identity() ?: return
-        if (!id.enrolled) return
-        scope.launch {
-            _state.update { it.copy(isRemoteInviteBusy = true, remoteInviteError = null) }
-            try {
-                val remoteAdd = withContext(Dispatchers.IO) { client().remoteAdd(id) }
-                _state.update { it.copy(remoteAddEnabled = remoteAdd.enabled, remoteAddCan = remoteAdd.can) }
-            } catch (e: Exception) {
-                _state.update { it.copy(remoteInviteError = remoteBoxMessage(e)) }
-                return@launch
-            } finally {
-                _state.update { it.copy(isRemoteInviteBusy = false) }
-            }
-            if (Capability.INVITE in _state.value.remoteAddCan) refreshRemoteInviteStatus()
-        }
-    }
-
-    fun refreshRemoteInviteStatus() {
-        val id = identity() ?: return
-        if (!id.enrolled) return
-        scope.launch {
-            try {
-                val status = withContext(Dispatchers.IO) { client().remoteInviteStatus(id) }
-                val invite = status.invite
-                val sealed = invite?.sealedPayload
-                _state.update {
-                    it.copy(
-                        remoteInviteStatus = invite,
-                        remoteAddEnabled = status.remoteAddEnabled,
-                        remoteInviteLink = if (invite != null && sealed != null) {
-                            val boxUrl = nodeUrlFor() ?: throw NodeUrlMissingException()
-                            RemoteInviteLinkCodec.buildLink(boxUrl, invite.inviteId, sealed)
-                        } else it.remoteInviteLink,
-                    )
-                }
-            } catch (e: Exception) {
-                if (e is NodeHttpException && e.statusCode == 404) {
-                    _state.update { it.copy(remoteInviteStatus = null) }
-                    return@launch
-                }
-                // A status refresh failure keeps the last known card.
-                if (_state.value.remoteInviteStatus == null) {
-                    _state.update { it.copy(remoteInviteError = remoteBoxMessage(e)) }
-                }
-            }
-        }
-    }
-
-    fun setRemoteAdd(enabled: Boolean) {
-        _state.update { it.copy(isRemoteInviteBusy = true, remoteInviteError = null) }
-        request(
-            failing = { e ->
-                _state.update { it.copy(remoteInviteError = remoteBoxMessage(e)) }
-            },
-            always = {
-                _state.update { it.copy(isRemoteInviteBusy = false) }
-            },
-        ) { id ->
-            val stored = withContext(Dispatchers.IO) { client().setRemoteAdd(id, enabled) }
-            _state.update { it.copy(remoteAddEnabled = stored.enabled) }
-        }
-    }
-
-    fun createRemoteInvite(role: String, kind: String, sponsorHex: String?) {
-        val pickError = win.tinyweb.wire.EnrollApproval.pickError(role, kind, sponsorHex)
-        if (pickError != null) {
-            _state.update { it.copy(remoteInviteError = pickError) }
-            return
-        }
-        _state.update { it.copy(isRemoteInviteBusy = true, remoteInviteError = null) }
-        request(
-            failing = { e ->
-                _state.update { it.copy(remoteInviteError = remoteBoxMessage(e)) }
-                if (e is NodeHttpException && e.statusCode == 409) refreshRemoteInviteStatus()
-            },
-            always = {
-                _state.update { it.copy(isRemoteInviteBusy = false) }
-            },
-        ) { id ->
-            val prepared = withContext(Dispatchers.IO) {
-                val c = client()
-                val householdId = try { c.remoteInviteStatus(id).householdId } catch (e: Exception) { null }
-                    ?.takeIf { it.isNotBlank() } ?: id.memberHex()
-                val boxUrl = nodeUrlFor() ?: throw NodeUrlMissingException()
-                val p = RemoteInvite.prepareInvite(
-                    id, role, kind, sponsorHex, householdId, boxUrl,
-                    System.currentTimeMillis() / 1000,
-                )
-                c.issueRemoteInvite(id, p.body)
-                p
-            }
-            _state.update {
-                it.copy(
-                    remoteInviteWords = prepared.words, remoteInviteLink = prepared.link,
-                    remoteInviteStatus = prepared.record,
-                )
-            }
-        }
-    }
-
-    fun cancelRemoteInvite() {
-        val inviteId = _state.value.remoteInviteStatus?.inviteId ?: return
-        _state.update { it.copy(isRemoteInviteBusy = true, remoteInviteError = null) }
-        request(
-            failing = { e ->
-                _state.update { it.copy(remoteInviteError = remoteBoxMessage(e)) }
-            },
-            always = {
-                _state.update { it.copy(isRemoteInviteBusy = false) }
-            },
-        ) { id ->
-            withContext(Dispatchers.IO) { client().cancelRemoteInvite(id, inviteId) }
-            _state.update { it.copy(remoteInviteStatus = null, remoteInviteLink = null, remoteInviteWords = null) }
-        }
-    }
-
-    fun hideRemoteInviteWords() = _state.update { it.copy(remoteInviteWords = null) }
-
     // -- Joiner remote redeem --
 
-    fun handleRemoteInviteText(raw: String) {
-        closeNeighborhood() // Links are answered at the family's own door.
-        try {
-            val link = RemoteInviteLinkCodec.parse(raw)
-            _state.update {
-                it.copy(remoteJoinLink = link, remoteJoinError = null, remoteJoinPreview = null, remoteJoinPreviewFailed = false)
-            }
-        } catch (e: Exception) {
-            _state.update {
-                it.copy(
-                    remoteJoinLink = null,
-                    remoteJoinError = "That link is not a complete invite link. Paste the whole link and try again.",
-                )
-            }
-        }
-    }
-
-    fun handleRemoteInviteUrl(url: String) = handleRemoteInviteText(url)
-
-    fun clearRemoteJoin() = _state.update {
-        it.copy(remoteJoinLink = null, remoteJoinError = null, remoteJoinPreview = null, remoteJoinPreviewFailed = false)
-    }
-
-    /** Local unseal preview. Failure never blocks the redeem (the box counts the attempt). */
-    fun previewRemoteJoin(words: List<String>) {
-        val link = _state.value.remoteJoinLink ?: return
-        try {
-            val key = RemoteInvite.wordKey(link.inviteId, words)
-            val preview = RemoteInvite.unseal(link.sealedPayload, key)
-            _state.update { it.copy(remoteJoinPreview = preview, remoteJoinPreviewFailed = false) }
-        } catch (e: Exception) {
-            _state.update { it.copy(remoteJoinPreview = null, remoteJoinPreviewFailed = true) }
-        }
-    }
-
-    fun submitRemoteRedeem(words: List<String>, displayName: String) {
-        val link = _state.value.remoteJoinLink ?: return
-        val name = displayName.trim()
-        if (name.isEmpty()) {
-            _state.update { it.copy(remoteJoinError = "Enter your name.") }
-            return
-        }
-        if (displayNameRefusal(name) != null) {
-            _state.update { it.copy(remoteJoinError = DISPLAY_NAME_SEPARATOR_MESSAGE) }
-            return
-        }
-        val trimmedWords = words.map { it.trim() }
-        if (trimmedWords.size != 3 || trimmedWords.any { it.isEmpty() }) {
-            _state.update { it.copy(remoteJoinError = "Enter all three words.") }
-            return
-        }
-        val nodeBase = link.nodeBase
-        if (nodeBase.isNullOrBlank() || !(nodeBase.startsWith("http://") || nodeBase.startsWith("https://"))) {
-            _state.update {
-                it.copy(remoteJoinError = "That link does not say where the family box is. Paste the whole link and try again.")
-            }
-            return
-        }
-        scope.launch {
-            _state.update { it.copy(busy = true, remoteJoinError = null) }
-            try {
-                val fam = withContext(Dispatchers.IO) {
-                    val joiner = Identity.generate(name)
-                    val c = NodeClient(nodeBase, BuildConfig.TW_DEV_KEY)
-                    val wordKey = RemoteInvite.wordKey(link.inviteId, trimmedWords)
-                    val result = c.remoteRedeem(joiner, link.inviteId, Hex.encode(wordKey))
-                    if (!result.isEnrolled) throw IllegalStateException("The family box sent an incomplete reply. Try again.")
-                    val pin = c.tlsPinFromResponse(null)
-                    Family(joiner.copy(enrolled = true, nodeBaseUrl = nodeBase), null, tlsCertSha256 = pin, kind = FamilyKind.fromNodeBase(nodeBase))
-                }
-                fam.lastEntered["__init__"] = System.currentTimeMillis() / 1000
-                phone.addFamily(fam)
-            } catch (e: Exception) {
-                android.util.Log.w("TinyWeb", "remote redeem failed: ${HumanError.detail(e)}")
-                _state.update { it.copy(remoteJoinError = remoteBoxMessage(e)) }
-            } finally {
-                _state.update { it.copy(busy = false) }
-            }
-        }
-    }
-
     fun goSettings() { _state.update { it.copy(screen = Screen.SETTINGS) } }
-
-    // ---- Backup key (Utility Room only, BK2) + recovery ----
-
-    /**
-     * Recovers this member on a new phone, step for step as iOS: decrypt
-     * the file, fresh device keypair (label "android"), backup-signed
-     * blessing POSTed unsigned to the current node URL, and ONLY on box
-     * acceptance persist the restored family and land on the House.
-     * Nothing is written to FamilyStore before acceptance.
-     */
-    fun recoverWithBackup(fileBytes: ByteArray, passphrase: String, displayName: String) {
-        val guard = backupRecoveryGuardError(displayName, passphrase)
-        if (guard != null) { _state.update { it.copy(backupRecoveryError = guard) }; return }
-        if (_state.value.isRecoveringWithBackup) return
-        val name = displayName.trim()
-        val nodeUrl = scannedBoxUrl()
-        if (nodeUrl == null) {
-            _state.update { it.copy(backupRecoveryError = NodeUrlGate.MISSING_MESSAGE) }
-            return
-        }
-        scope.launch {
-            _state.update { it.copy(isRecoveringWithBackup = true, backupRecoveryError = null) }
-            try {
-                val fam = withContext(Dispatchers.IO) {
-                    val keys = TinyWebBackupFile.decoded(fileBytes).decrypt(passphrase)
-                    val (devicePub, deviceSec) = Crypto.generateEd25519Keypair()
-                    val now = System.currentTimeMillis() / 1000
-                    val blessing = BackupBlessing.make(keys.memberPubkey, devicePub, "android", now, keys.backupSeed)
-                    NodeClient(nodeUrl, BuildConfig.TW_DEV_KEY).backupApprove(blessing)
-                    // Positional Identity(member, memberSeed, device, deviceSeed, name, label, enrolled, nodeUrl).
-                    val restored = Identity(keys.memberPubkey, keys.memberSeed, devicePub, deviceSec, name, "android", true, nodeUrl)
-                    Family(restored, null, kind = FamilyKind.fromNodeBase(nodeUrl))
-                }
-                phone.addFamily(fam)
-            } catch (e: Exception) {
-                android.util.Log.w("TinyWeb", "backup recovery failed: ${HumanError.detail(e)}")
-                _state.update { it.copy(backupRecoveryError = backupPlainMessage(e)) }
-            } finally {
-                _state.update { it.copy(isRecoveringWithBackup = false) }
-            }
-        }
-    }
 
     /** Rows of the family list, by position; see [PhoneModel] for what each does. */
     fun forgetFamily(index: Int) { _state.value.families.getOrNull(index)?.let { phone.forgetFamily(it.id) } }

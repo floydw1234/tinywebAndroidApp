@@ -176,7 +176,7 @@ class BackupKeysUiTest {
     assertTrue(sheet.contains("\"Recover\""))
     assertTrue(sheet.contains("\"Cancel\""))
     assertTrue(sheet.contains("pickedFileData != null && passphrase.isNotEmpty() && displayName.trim().isNotEmpty()"))
-    assertTrue(sheet.contains("vm.recoverWithBackup"))
+    assertTrue(sheet.contains("vm.joining.recoverWithBackup"))
   }
 
   @Test

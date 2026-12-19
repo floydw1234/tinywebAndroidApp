@@ -45,7 +45,7 @@ internal fun KitchenScreen(vm: AppViewModel, s: UiState) {
             Text(ClanSpaces.kitchenTitle(vm.isClan()), style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
             IconButton(onClick = { vm.calendar.loadEvents(); if (!vm.isClan()) vm.choreChart.loadChores() }, enabled = !s.busy) { Icon(Icons.Filled.Refresh, contentDescription = "Refresh") }
         }
-        if (ClanSpaces.showsFamilyMap(vm.isClan())) Card(onClick = { vm.openFamilyMap(null) }, modifier = Modifier.fillMaxWidth()) { Column(Modifier.padding(14.dp)) {
+        if (ClanSpaces.showsFamilyMap(vm.isClan())) Card(onClick = { vm.location.openFamilyMap(null) }, modifier = Modifier.fillMaxWidth()) { Column(Modifier.padding(14.dp)) {
             Text("🗺 Family map", fontWeight = FontWeight.SemiBold)
             Text(when (s.locations.size) {
                 0 -> "Nobody is sharing their location right now."

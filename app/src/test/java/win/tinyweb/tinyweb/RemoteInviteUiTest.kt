@@ -88,9 +88,9 @@ class RemoteInviteUiTest {
         assertTrue(main.contains("Wrong-word attempts so far:"))
         assertTrue(main.contains("Check again"))
         assertTrue(main.contains("Cancel invite"))
-        assertTrue(main.contains("vm.createRemoteInvite(role, kind, sponsorHex.ifEmpty { null })"))
-        assertTrue(main.contains("vm.setRemoteAdd(it)"))
-        assertTrue(main.contains("vm.cancelRemoteInvite()"))
+        assertTrue(main.contains("vm.remoteInvites.createRemoteInvite(role, kind, sponsorHex.ifEmpty { null })"))
+        assertTrue(main.contains("vm.remoteInvites.setRemoteAdd(it)"))
+        assertTrue(main.contains("vm.remoteInvites.cancelRemoteInvite()"))
     }
 
     @Test
@@ -104,8 +104,8 @@ class RemoteInviteUiTest {
         assertTrue(main.contains("Check invite"))
         assertTrue(main.contains("This invite is for:"))
         assertTrue(main.contains("We could not read this invite with those words. You can still try joining — the family box will check the words."))
-        assertTrue(main.contains("vm.submitRemoteRedeem(words, name)"))
-        assertTrue(main.contains("vm.clearRemoteJoin()"))
+        assertTrue(main.contains("vm.joining.submitRemoteRedeem(words, name)"))
+        assertTrue(main.contains("vm.joining.clearRemoteJoin()"))
         // A link opened with the app reaches the same card.
         assertTrue(main.contains("handleRemoteIntent"))
         assertTrue(main.contains("handleRemoteInviteText(raw)"))

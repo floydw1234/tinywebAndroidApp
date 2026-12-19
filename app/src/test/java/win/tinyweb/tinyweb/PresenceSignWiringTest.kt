@@ -36,10 +36,7 @@ class PresenceSignWiringTest {
         assertTrue(ble.contains("this.signer = signer"))
     }
 
-    private fun appViewModelSource(): String = readSource(
-        "src/main/java/win/tinyweb/tinyweb/AppViewModel.kt",
-        "app/src/main/java/win/tinyweb/tinyweb/AppViewModel.kt",
-    )
+    private fun appViewModelSource(): String = modelSources()
 
     private fun bleSource(): String = readSource(
         "src/main/java/win/tinyweb/tinyweb/Ble.kt",

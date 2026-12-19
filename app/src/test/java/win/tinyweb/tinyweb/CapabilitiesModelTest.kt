@@ -189,7 +189,7 @@ class CapabilitiesModelTest {
         phone.refreshPermissions()
         eventually("allowed") { model.state.value.everyFlag() == all }
         answers["/a/family/remote-add"] = """{"enabled":false,"set_by":"x","updated_at":2}"""
-        model.setRemoteAdd(false)
+        model.remoteInvites.setRemoteAdd(false)
         eventually("stored") { model.state.value.remoteAddEnabled == false }
         assertTrue(Capability.INVITE in model.state.value.remoteAddCan)
     }

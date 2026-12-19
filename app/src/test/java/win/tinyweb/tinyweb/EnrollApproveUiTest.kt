@@ -62,10 +62,10 @@ class EnrollApproveUiTest {
         // Only the roles the box says this person may give.
         assertTrue(invite.contains("EnrollApproval.offeredRoles.filter { it in s.approvalsCan.assignableRoles }"))
         assertTrue(invite.contains("Capability.APPROVE in s.approvalsCan && win.tinyweb.wire.EnrollApproval.pickError("))
-        assertTrue(invite.contains("vm.selectApprovalRole(nearby.address, role)"))
-        assertTrue(invite.contains("vm.selectApprovalKind(nearby.address, kind)"))
+        assertTrue(invite.contains("vm.lettingIn.selectApprovalRole(nearby.address, role)"))
+        assertTrue(invite.contains("vm.lettingIn.selectApprovalKind(nearby.address, kind)"))
         assertTrue(invite.contains("EnrollApproval.offeredKinds"))
-        assertTrue(invite.contains("vm.selectApprovalSponsor(nearby.address, sponsor.memberHex)"))
+        assertTrue(invite.contains("vm.lettingIn.selectApprovalSponsor(nearby.address, sponsor.memberHex)"))
         assertTrue(invite.contains("EnrollApproval.pickError("))
         assertTrue(invite.contains("nearby.selectedRole, nearby.selectedMembershipKind, nearby.selectedSponsorHex,"))
         assertFalse(invite.contains("fun approvalPickError"))
