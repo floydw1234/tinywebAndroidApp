@@ -89,6 +89,7 @@ enum class Capability(val wire: String) {
     WITHDRAW("can_withdraw"),
     DECIDE("can_decide"),
     END("can_end"),
+    TAKE_REMOTE("can_take_remote"),
 }
 
 /** A list the box sent, with what this person may do to the list as a whole. */

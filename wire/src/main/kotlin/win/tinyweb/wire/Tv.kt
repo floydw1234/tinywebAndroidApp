@@ -160,6 +160,7 @@ data class TvStateRow(
     val remoteMemberHex: String, val remoteDeviceHex: String, val sessionIdHex: String,
     val updatedAt: Long, val actorMemberHex: String, val actorDeviceHex: String,
     val playbackRate: Double = 1.0,
+    val can: Capabilities = Capabilities.NONE,
 ) {
     val isOn: Boolean get() = status != "off" && itemIdHex.isNotEmpty()
 }

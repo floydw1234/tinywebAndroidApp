@@ -2645,24 +2645,31 @@ class AppViewModel(
         try { withContext(Dispatchers.IO) { loadTvInternal() } } catch (e: Exception) { }
     }
 
-    /** Pass the remote to another member (holder/parent only on the server); their device is resolved via the bulletin group. */
-    fun passRemoteTo(member: NodeUser) {
+    /** Pass the remote to another member; their device is resolved via the bulletin group. */
+    fun passRemoteTo(member: NodeUser) = moveRemote { id ->
+        val deviceHex = withContext(Dispatchers.IO) {
+            val bulletin = _state.value.bulletin ?: return@withContext null
+            try { client().groupShareRecipients(id, bulletin.groupIdHex).devices.firstOrNull { it.first.equals(member.pubkeyHex, ignoreCase = true) }?.second } catch (e: Exception) { null }
+        }
+        if (deviceHex == null) {
+            _state.update { it.copy(tvRefusal = "We could not find ${member.username}'s phone in this family, so the remote cannot go to them yet.") }
+        }
+        deviceHex?.let { Hex.decode(member.pubkeyHex) to Hex.decode(it) }
+    }
+
+    /** Take the remote from whoever has it, onto this phone and not another of this person's. */
+    fun takeRemote() = moveRemote { id -> id.memberPubkey to id.devicePubkey }
+
+    /** Puts the remote with the member and device [holder] names, leaving what is playing alone; null moves nothing. */
+    private fun moveRemote(holder: suspend (Identity) -> Pair<ByteArray, ByteArray>?) {
         val tv = _state.value.tvState ?: return; if (!tv.isOn) return
         launchTvAction { id ->
             val stamp = nextWatchStamp()
-            val nowSec = System.currentTimeMillis() / 1000
-            val live = win.tinyweb.wire.TvMath.livePositionSeconds(tv, nowSec)
-            val deviceHex = withContext(Dispatchers.IO) {
-                val bulletin = _state.value.bulletin ?: return@withContext null
-                try { client().groupShareRecipients(id, bulletin.groupIdHex).devices.firstOrNull { it.first.equals(member.pubkeyHex, ignoreCase = true) }?.second } catch (e: Exception) { null }
-            }
-            if (deviceHex == null) {
-                _state.update { it.copy(tvRefusal = "We could not find ${member.username}'s phone in this family, so the remote cannot go to them yet.") }
-                return@launchTvAction
-            }
+            val live = win.tinyweb.wire.TvMath.livePositionSeconds(tv, now())
+            val (member, device) = holder(id) ?: return@launchTvAction
             val state = win.tinyweb.wire.TvState(
                 itemId = Hex.decode(tv.itemIdHex), status = tv.status, positionSeconds = live, stampedAt = stamp,
-                remoteMemberPubkey = Hex.decode(member.pubkeyHex), remoteDevicePubkey = Hex.decode(deviceHex),
+                remoteMemberPubkey = member, remoteDevicePubkey = device,
                 sessionId = Hex.decode(tv.sessionIdHex), updatedAt = stamp, playbackRate = tv.playbackRate,
             )
             withContext(Dispatchers.IO) { publishTvEnvelope(id, win.tinyweb.wire.Tv.buildTvStateEnvelope(id, state)) }

@@ -116,6 +116,8 @@ class WatchUiParityTest {
         assertTrue(player.contains("\"Change what's on\""))
         assertTrue(player.contains("\"Cancel\""))
         assertTrue(player.contains("\"Ask for the remote\""))
+        // Offered only to whoever the box says may take it.
+        assertTrue(player.substringBefore("\"Take the remote\"").substringAfterLast("if (").startsWith("Capability.TAKE_REMOTE in tv.can)"))
         assertTrue(player.contains("\"Nothing said yet.\""))
         assertTrue(player.contains("\"Say something…\""))
         assertTrue(player.contains("\"Gestures unlocked\""))

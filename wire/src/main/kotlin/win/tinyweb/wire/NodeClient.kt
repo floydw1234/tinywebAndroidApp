@@ -380,6 +380,7 @@ class NodeClient(
             actorMemberHex = extractJsonString(json, "actor_member_pubkey") ?: "",
             actorDeviceHex = extractJsonString(json, "actor_device_pubkey") ?: "",
             playbackRate = TvMath.playbackRateEffective(extractJsonDouble(json, "playback_rate") ?: 0.0),
+            can = Capabilities.parse(json),
         )
 
         /** Rows of a GET /watch/couch reply (box `handle_watch_couch`): seated members of the current session. */

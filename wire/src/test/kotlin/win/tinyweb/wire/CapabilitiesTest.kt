@@ -42,6 +42,7 @@ class CapabilitiesTest {
         assertEquals(listOf("user", "fledgling"), role.assignableRoles)
         assertEquals(setOf(Capability.MONITOR, Capability.REVOKE_DEVICES), role.granted)
         assertTrue(Capability.CHANGE in FamilyAdmin.parseFamilyMonitoring("""{"capabilities":{"can_change":true,"can_use":true},"enabled":true}""").can)
+        assertTrue(Capability.TAKE_REMOTE in NodeClient.parseTvStateRow("""{"capabilities":{"can_take_remote":true},"status":"off"}""").can)
         assertTrue(Capability.INVITE in RemoteInvite.parseRemoteAdd("""{"capabilities":{"can_invite":true},"enabled":false}""").can)
         val house = FamilyAdmin.parseHouseholdConfig("""{"capabilities":{"can_edit":true,"can_represent_family":false},"enabled_apps":["files"]}""")
         assertEquals(setOf(Capability.EDIT), house.can.granted)
