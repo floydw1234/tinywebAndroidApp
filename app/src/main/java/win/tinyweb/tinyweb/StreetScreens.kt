@@ -40,16 +40,16 @@ internal fun NeighborhoodsScreen(vm: AppViewModel) {
 
 @Composable
 internal fun StreetScreen(vm: AppViewModel, s: UiState) {
-    val houses = vm.streetHouses()
+    val houses = vm.hood.streetHouses()
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = { vm.goHouse() }) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                 }
-                Text(vm.neighborhoodName() ?: "Street", style = MaterialTheme.typography.titleLarge)
+                Text(vm.hood.neighborhoodName() ?: "Street", style = MaterialTheme.typography.titleLarge)
             }
-            IconButton(onClick = { vm.loadNeighborhoodMembers() }, enabled = !s.busy) {
+            IconButton(onClick = { vm.hood.loadNeighborhoodMembers() }, enabled = !s.busy) {
                 Icon(Icons.Filled.Refresh, contentDescription = "Refresh")
             }
         }
@@ -70,11 +70,11 @@ internal fun StreetScreen(vm: AppViewModel, s: UiState) {
                         Text("Waiting for you to let them in.", style = MaterialTheme.typography.bodySmall)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(
-                                onClick = { vm.admitHostVisit(visit) },
+                                onClick = { vm.hood.admitHostVisit(visit) },
                                 enabled = !s.streetVisitBusy,
                             ) { Text("Admit") }
                             OutlinedButton(
-                                onClick = { vm.denyHostVisit(visit) },
+                                onClick = { vm.hood.denyHostVisit(visit) },
                                 enabled = !s.streetVisitBusy,
                             ) { Text("Decline") }
                         }
@@ -91,7 +91,7 @@ internal fun StreetScreen(vm: AppViewModel, s: UiState) {
         } else {
             for (house in houses) {
                 if (house.isVisitable) {
-                    GlassRoomCard(onClick = { vm.openStreetHouse(house.householdFounderPubkey) }, modifier = Modifier.fillMaxWidth()) {
+                    GlassRoomCard(onClick = { vm.hood.openStreetHouse(house.householdFounderPubkey) }, modifier = Modifier.fillMaxWidth()) {
                         StreetHouseCardContent(house, visitable = true)
                     }
                 } else {
@@ -128,9 +128,9 @@ private fun StreetHouseCardContent(house: StreetHouse, visitable: Boolean) {
 
 @Composable
 internal fun StreetHouseScreen(vm: AppViewModel, s: UiState) {
-    val house = vm.streetHouse(s.streetFounderHex)
+    val house = vm.hood.streetHouse(s.streetFounderHex)
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        BackTitleRow(house?.householdName ?: "House") { vm.openStreet() }
+        BackTitleRow(house?.householdName ?: "House") { vm.hood.openStreet() }
         when {
             house == null -> Text(
                 "This family is no longer on this street. Pull to refresh on the Street.",
