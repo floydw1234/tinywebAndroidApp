@@ -79,7 +79,7 @@ private data class ChatPick(
 private fun ChatMediaBubble(vm: AppViewModel, s: UiState, blobIdHex: String) {
     val blobId = blobIdHex.lowercase()
     val resolution = s.chatMediaByBlob[blobId] ?: ChatMediaResolutionUi(ChatMediaState.PENDING)
-    LaunchedEffect(blobId) { vm.resolveChatMedia(blobId) }
+    LaunchedEffect(blobId) { vm.chats.resolveChatMedia(blobId) }
     when (resolution.state) {
         ChatMediaState.READY -> {
             if (resolution.kind == "video") {
@@ -121,7 +121,7 @@ private fun ChatMediaBubble(vm: AppViewModel, s: UiState, blobIdHex: String) {
         )
         ChatMediaState.PENDING -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(ChatMedia.stateLabel(ChatMediaState.PENDING), style = MaterialTheme.typography.bodySmall)
-            TextButton(onClick = { vm.resolveChatMedia(blobId) }) { Text("Retry") }
+            TextButton(onClick = { vm.chats.resolveChatMedia(blobId) }) { Text("Retry") }
         }
     }
 }
@@ -145,7 +145,7 @@ internal fun ChatScreen(vm: AppViewModel, s: UiState) {
             try {
                 val data = chatContextForCall.contentResolver.openInputStream(uri)?.use { it.readBytes() }
                 if (data == null || data.isEmpty()) {
-                    vm.noteChatAttachmentLoadFailed()
+                    vm.chats.noteChatAttachmentLoadFailed()
                 } else {
                     val mimeType = chatContextForCall.contentResolver.getType(uri) ?: ""
                     val displayName = chatContextForCall.contentResolver.query(uri, null, null, null, null)?.use { c ->
@@ -169,7 +169,7 @@ internal fun ChatScreen(vm: AppViewModel, s: UiState) {
                     chatAttachment = ChatPick(data, mimeType, displayName?.takeIf { it.isNotBlank() } ?: fallbackName, duration)
                 }
             } catch (e: Exception) {
-                vm.noteChatAttachmentLoadFailed()
+                vm.chats.noteChatAttachmentLoadFailed()
             }
         }
     }
@@ -196,7 +196,7 @@ internal fun ChatScreen(vm: AppViewModel, s: UiState) {
     LaunchedEffect(s.chatContext) {
         while (true) {
             delay(5000)
-            vm.pollChat()
+            vm.chats.pollChat()
         }
     }
     // Follow the newest message (William, Nov 20, 2026):
@@ -254,7 +254,7 @@ internal fun ChatScreen(vm: AppViewModel, s: UiState) {
                             modifier = Modifier.widthIn(max = 300.dp).pointerInput(line.id) {
                                 detectTapGestures(
                                     onLongPress = { menuFor = line },
-                                    onDoubleTap = { vm.setReply(line) },
+                                    onDoubleTap = { vm.chats.setReply(line) },
                                 )
                             },
                             shape = RoundedCornerShape(18.dp),
@@ -276,7 +276,7 @@ internal fun ChatScreen(vm: AppViewModel, s: UiState) {
                             if (line.reactions.isNotEmpty()) Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 line.reactions.forEach { b ->
                                     Surface(
-                                        onClick = { vm.toggleReaction(line, b.emoji) },
+                                        onClick = { vm.chats.toggleReaction(line, b.emoji) },
                                         shape = RoundedCornerShape(50),
                                         color = Color.Transparent,
                                         border = BorderStroke(1.dp, bubbleText.copy(alpha = 0.45f)),
@@ -287,9 +287,9 @@ internal fun ChatScreen(vm: AppViewModel, s: UiState) {
                         }
                         DropdownMenu(expanded = menuFor?.id == line.id, onDismissRequest = { menuFor = null }) {
                             Records.EMOJIS.forEach { e ->
-                                DropdownMenuItem(text = { Text(e) }, onClick = { vm.toggleReaction(line, e); menuFor = null })
+                                DropdownMenuItem(text = { Text(e) }, onClick = { vm.chats.toggleReaction(line, e); menuFor = null })
                             }
-                            DropdownMenuItem(text = { Text("↪ Reply") }, onClick = { vm.setReply(line); menuFor = null })
+                            DropdownMenuItem(text = { Text("↪ Reply") }, onClick = { vm.chats.setReply(line); menuFor = null })
                         }
                     }
                 }
@@ -338,7 +338,7 @@ internal fun ChatScreen(vm: AppViewModel, s: UiState) {
             s.replyTo?.let { r ->
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Text("Replying to ${r.senderName}: ${(r.text ?: "").take(40)}", modifier = Modifier.weight(1f))
-                    IconButton(onClick = { vm.setReply(null) }) { Icon(Icons.Filled.Close, contentDescription = "Cancel reply") }
+                    IconButton(onClick = { vm.chats.setReply(null) }) { Icon(Icons.Filled.Close, contentDescription = "Cancel reply") }
                 }
             }
             chatAttachment?.let { pick ->
@@ -361,17 +361,17 @@ internal fun ChatScreen(vm: AppViewModel, s: UiState) {
                         val pick = chatAttachment
                         if (pick != null) {
                             if (s.chatGroup != null) {
-                                vm.sendGroupMedia(pick.data, pick.mimeType, pick.filename, draft, pick.videoDurationSeconds) {
+                                vm.chats.sendGroupMedia(pick.data, pick.mimeType, pick.filename, draft, pick.videoDurationSeconds) {
                                     draft = ""; chatAttachment = null
                                 }
                             } else {
-                                vm.sendDirectMedia(pick.data, pick.mimeType, pick.filename, draft, pick.videoDurationSeconds) {
+                                vm.chats.sendDirectMedia(pick.data, pick.mimeType, pick.filename, draft, pick.videoDurationSeconds) {
                                     draft = ""; chatAttachment = null
                                 }
                             }
                         } else {
                             val sent = draft
-                            vm.sendMessage(sent) { if (draft == sent) draft = "" }
+                            vm.chats.sendMessage(sent) { if (draft == sent) draft = "" }
                         }
                     },
                     enabled = !s.busy && !s.isSendingChatMedia && (draft.isNotBlank() || chatAttachment != null),
@@ -437,7 +437,7 @@ private fun GroupMembersDialog(vm: AppViewModel, s: UiState, group: win.tinyweb.
             onDismissRequest = { memberToRemove = null },
             title = { Text("Remove $name from this group? They won't see new messages in it.") },
             confirmButton = {
-                Button(onClick = { vm.removeGroupMember(live, hex); memberToRemove = null }) { Text("Remove") }
+                Button(onClick = { vm.chats.removeGroupMember(live, hex); memberToRemove = null }) { Text("Remove") }
             },
             dismissButton = { TextButton(onClick = { memberToRemove = null }) { Text("Cancel") } },
         )
@@ -447,7 +447,7 @@ private fun GroupMembersDialog(vm: AppViewModel, s: UiState, group: win.tinyweb.
             onDismissRequest = { showLeave = false },
             title = { Text("Leave this group? You won't see new messages in it.") },
             confirmButton = {
-                Button(onClick = { showLeave = false; onDismiss(); meHex?.let { vm.removeGroupMember(live, it) } }) { Text("Leave group") }
+                Button(onClick = { showLeave = false; onDismiss(); meHex?.let { vm.chats.removeGroupMember(live, it) } }) { Text("Leave group") }
             },
             dismissButton = { TextButton(onClick = { showLeave = false }) { Text("Cancel") } },
         )
@@ -466,7 +466,7 @@ private fun AddGroupMembersDialog(vm: AppViewModel, s: UiState, group: win.tinyw
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (candidates.isEmpty()) Text("No one else to add.", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 candidates.forEach { user ->
-                    TextButton(onClick = { vm.addGroupMember(live, user.pubkeyHex); onDismiss() }, modifier = Modifier.fillMaxWidth()) { Text(user.username) }
+                    TextButton(onClick = { vm.chats.addGroupMember(live, user.pubkeyHex); onDismiss() }, modifier = Modifier.fillMaxWidth()) { Text(user.username) }
                 }
             }
         },

@@ -82,7 +82,7 @@ internal fun BedroomScreen(vm: AppViewModel, s: UiState) {
         Text(m.pubkeyHex.take(16) + "…", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         if (!mine) {
             val unread = s.badges[m.pubkeyHex.lowercase()] ?: 0
-            Button(onClick = { vm.openDirectChat(m) }, enabled = !s.busy, modifier = Modifier.fillMaxWidth()) { IconText(Icons.Filled.Chat, if (unread > 0) "Message ${m.username} \u00b7 $unread new" else "Message ${m.username}") }
+            Button(onClick = { vm.chats.openDirectChat(m) }, enabled = !s.busy, modifier = Modifier.fillMaxWidth()) { IconText(Icons.Filled.Chat, if (unread > 0) "Message ${m.username} \u00b7 $unread new" else "Message ${m.username}") }
             // We use your microphone so they can hear you; camera too on a video call. Nothing is recorded.
             Row(horizontalArrangement = Arrangement.SpaceEvenly, modifier = Modifier.fillMaxWidth()) {
                 LabeledIconButton(Icons.Filled.Call, "Voice call", onClick = { requestCall(false) })

@@ -50,7 +50,7 @@ class ChatMediaUiTest {
         assertTrue(bubble.contains("ChatMediaState.DECRYPT_FAILED"))
         assertTrue(bubble.contains("ChatMediaState.PENDING"))
         assertTrue(bubble.contains("Retry"))
-        assertTrue(bubble.contains("vm.resolveChatMedia"))
+        assertTrue(bubble.contains("vm.chats.resolveChatMedia"))
 
         val chat = screenSection("ChatScreen")
         assertTrue(chat.contains("sendGroupMedia"))
@@ -58,7 +58,7 @@ class ChatMediaUiTest {
         assertTrue(chat.contains("chatMediaPicker.launch"))
         assertTrue(chat.contains("Attach photo or video"))
         assertTrue(chat.contains("Remove attachment"))
-        assertTrue(chat.contains("vm.sendDirectMedia"))
+        assertTrue(chat.contains("vm.chats.sendDirectMedia"))
         assertTrue(chat.contains("line.mediaRefHex"))
         assertTrue(chat.contains("ChatMediaBubble(vm, s, blobHex)"))
     }

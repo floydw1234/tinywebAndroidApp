@@ -48,7 +48,7 @@ class BoxRequestTest {
         val model = model()
         model.calendar.createEvent("Picnic", 100, 200)
         model.eventually("event error") { it.error == HumanError.NOT_CONNECTED && !it.busy }
-        model.sendMessage("hello")
+        model.chats.sendMessage("hello")
         model.eventually("message error") { it.error == HumanError.NOT_CONNECTED && !it.busy }
     }
 
@@ -76,7 +76,7 @@ class BoxRequestTest {
     fun typedTextIsKeptWhenSendingFails() {
         val model = model()
         val cleared = mutableListOf<String>()
-        model.sendMessage("hello") { cleared += "message" }
+        model.chats.sendMessage("hello") { cleared += "message" }
         model.eventually("message") { it.error != null && !it.busy }
         model.calendar.createEvent("Picnic", 100, 200) { cleared += "event" }
         model.eventually("event") { it.error != null && !it.busy }
