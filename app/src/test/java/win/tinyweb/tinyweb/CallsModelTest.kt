@@ -254,6 +254,31 @@ class CallsModelTest {
     }
 
     @Test
+    fun startingAGroupCallTakesMeOutOfTheLobby() {
+        on { model.lobby.joinLobby() }
+        eventually("in the lobby") { state.inLobby }
+        on { model.groupCalls.startGroupCall(group) }
+        eventually("in the call") { state.inGroupCall }
+        assertFalse(state.inLobby)
+        assertEquals(listOf("join", "leave"), lobbySteps())
+    }
+
+    @Test
+    fun joiningAGroupCallTakesMeOutOfTheLobbyOnlyIfICanJoin() {
+        on { model.lobby.joinLobby() }
+        eventually("in the lobby") { state.inLobby }
+        on { model.groupCalls.joinGroupCall(group) }
+        eventually("told") { state.groupCallError != null }
+        assertTrue(state.inLobby)
+
+        note(bea, GroupCalls.KIND_STARTED, now - 5)
+        on { model.groupCalls.joinGroupCall(group) }
+        eventually("in the call") { state.inGroupCall }
+        assertFalse(state.inLobby)
+        assertEquals(listOf("join", "leave"), lobbySteps())
+    }
+
+    @Test
     fun leavingTheScreenEndsTheLobbyAndTheGroupCall() {
         on { model.lobby.joinLobby() }
         eventually("in the lobby") { state.inLobby }
