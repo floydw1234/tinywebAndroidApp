@@ -56,7 +56,8 @@ class LobbyController internal constructor(private val host: FeatureHost, privat
     }
 
     /**
-     * Auto-leave the lobby for a 1:1 call (DECIDED Dec 10, 2026):
+     * Auto-leave the lobby for a call (DECIDED Dec 10, 2026, and
+     * Dec 20 for group calls):
      * when a call starts while lobby-joined, leave first with no
      * prompt, then proceed exactly as before. A failed 177 leave
      * is logged and never blocks the call.
