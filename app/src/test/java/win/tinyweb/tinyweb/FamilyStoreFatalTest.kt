@@ -431,7 +431,7 @@ class FamilyStoreFatalTest {
         // consequence stays with the one gate in AppViewModel.
         val session = source("LobbySession.kt")
 
-        val poll = slice(session, "suspend fun poll(occupants: List<NodeLobbyOccupant>)", "private fun startHeartbeatLoop()")
+        val poll = slice(session, "suspend fun poll(occupants: List<NodeLobbyOccupant>, asked: Int = visit)", "private fun startHeartbeatLoop()")
         assertTrue("poll must drive the signal ingest", poll.contains("ingestSignals()"))
 
         val ingest = slice(session, "private suspend fun ingestSignals()", "private suspend fun handle(signal: NodeLobbySignal)")
@@ -449,7 +449,7 @@ class FamilyStoreFatalTest {
 
         val vm = modelSources()
         val refresh = slice(vm, "internal suspend fun refreshLobbyPresenceSuspending()", "fun setLobbyAudioRoute")
-        assertTrue("refresh must drive the lobby poll while joined", refresh.contains("lobbySession.poll(occupants)"))
+        assertTrue("refresh must drive the lobby poll while joined", refresh.contains("lobbySession.poll(occupants, visit)"))
         assertTrue("refresh rethrows the fatal to its callers", refresh.contains("catch (e: FamilyStoreOpenException) { throw e }"))
 
         val game = slice(source("GamesController.kt"), "fun startPolling()", "fun stopPolling()")

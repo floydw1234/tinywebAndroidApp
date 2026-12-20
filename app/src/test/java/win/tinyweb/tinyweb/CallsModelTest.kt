@@ -65,6 +65,11 @@ class CallsModelTest {
         neighborhoods = listOf(NeighborhoodMembership(hood, "Maple")),
     )
     private val bea = Identity.generate("Bea")
+    /** The box lists this phone in the lobby, as it does once the phone has stepped in. */
+    private fun listMe() {
+        answers["/a/lobby/presence"] = """{"members":[{"member_pubkey":"${me.id}","device_pubkey":"${me.identity.deviceHex()}","action":"join","ts":1}]}"""
+    }
+    private fun listNobody() { answers["/a/lobby/presence"] = """{"members":[]}""" }
     private val group = NodeGroup("aa".repeat(16), "Everyone", me.id, listOf(me.id, bea.memberHex()))
     private val saved = Saved(listOf(me))
     /** One thread, like a phone's main thread: the call poll and a tap never run at the same moment. */
@@ -244,8 +249,59 @@ class CallsModelTest {
         assertFalse("a lobby is not a call", model.isInAnyCall)
     }
 
+    /** The box stops listing me: I step back in once; lost again, I am out and told. */
+    @Test
+    fun droppedByTheBoxIStepBackInOnceThenAmToldImOut() {
+        listMe()
+        on { model.lobby.joinLobby() }
+        eventually("in the lobby") { state.inLobby }
+        eventually("listed") { state.lobbyOccupants.size == 1 }
+        assertEquals(listOf("join"), lobbySteps())
+
+        listNobody()
+        on { model.lobby.refreshLobbyPresenceSuspending() }
+        assertEquals(listOf("join", "join"), lobbySteps())
+        assertTrue(state.inLobby)
+
+        listMe()
+        on { model.lobby.refreshLobbyPresenceSuspending() }
+        assertTrue(state.inLobby)
+        assertNull(state.lobbyError)
+        assertEquals(listOf("join", "join"), lobbySteps())
+
+        listNobody()
+        on { model.lobby.refreshLobbyPresenceSuspending() }
+        assertTrue(state.inLobby)
+        on { model.lobby.refreshLobbyPresenceSuspending() }
+        assertFalse("never shown as joined once dropped", state.inLobby)
+        assertFalse(state.lobbyMuted)
+        assertEquals(LobbySession.DROPPED_MESSAGE, state.lobbyError)
+        eventually("said goodbye") { lobbySteps() == listOf("join", "join", "join", "leave") }
+
+        // Join again works as before.
+        listMe()
+        on { model.lobby.joinLobby() }
+        eventually("back in") { state.inLobby }
+        assertNull(state.lobbyError)
+    }
+
+    /** If the box won't take me back, I am out at once and told. */
+    @Test
+    fun ifTheBoxWontLetMeBackInImToldImOut() {
+        listMe()
+        on { model.lobby.joinLobby() }
+        eventually("in the lobby") { state.inLobby }
+        listNobody()
+        answers.remove("/a/lobby/signals")
+        on { model.lobby.refreshLobbyPresenceSuspending() }
+        assertFalse(state.inLobby)
+        assertEquals(LobbySession.DROPPED_MESSAGE, state.lobbyError)
+        eventually("said goodbye") { lobbySteps() == listOf("join", "leave") }
+    }
+
     @Test
     fun aCallTakesMeOutOfTheLobby() {
+        listMe()
         on { model.lobby.joinLobby() }
         eventually("in the lobby") { state.inLobby }
         on { phone.leaveLobbies("incoming") }
@@ -255,6 +311,7 @@ class CallsModelTest {
 
     @Test
     fun startingAGroupCallTakesMeOutOfTheLobby() {
+        listMe()
         on { model.lobby.joinLobby() }
         eventually("in the lobby") { state.inLobby }
         on { model.groupCalls.startGroupCall(group) }
@@ -265,6 +322,7 @@ class CallsModelTest {
 
     @Test
     fun joiningAGroupCallTakesMeOutOfTheLobbyOnlyIfICanJoin() {
+        listMe()
         on { model.lobby.joinLobby() }
         eventually("in the lobby") { state.inLobby }
         on { model.groupCalls.joinGroupCall(group) }
@@ -280,6 +338,7 @@ class CallsModelTest {
 
     @Test
     fun leavingTheScreenEndsTheLobbyAndTheGroupCall() {
+        listMe()
         on { model.lobby.joinLobby() }
         eventually("in the lobby") { state.inLobby }
         on { model.leaveScreen() }
