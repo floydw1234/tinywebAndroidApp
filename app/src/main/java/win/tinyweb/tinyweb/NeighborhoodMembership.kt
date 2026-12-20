@@ -63,16 +63,11 @@ sealed interface FoundingName {
     data class Refused(val message: String) : FoundingName
 
     companion object {
-        /** The box's own limit on a household name. */
-        const val MAX_LENGTH = 80
-
         fun plan(currentName: String?, typedName: String?): FoundingName {
             currentName?.trim()?.ifEmpty { null }?.let { return Saved(it) }
             val typed = typedName?.trim().orEmpty()
             return when {
                 typed.isEmpty() -> Refused("Give your family a name below, then found the neighborhood.")
-                typed.codePointCount(0, typed.length) > MAX_LENGTH ->
-                    Refused("That family name is too long. Keep it to $MAX_LENGTH characters or fewer.")
                 !FamilyLineCodec.isStorableText(typed) -> Refused(ENTERED_HOUSEHOLD_NAME_SEPARATOR_MESSAGE)
                 else -> SaveFirst(typed)
             }

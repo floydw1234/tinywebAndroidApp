@@ -86,9 +86,6 @@ data class NodeWallPhoto(
 }
 
 object Photos {
-    const val MAX_CAPTION_BYTES: Int = 2000
-    const val MAX_COMMENT_BYTES: Int = 4096
-
     private fun esc(s: String): String = s
         .replace("\\", "\\\\").replace("\"", "\\\"")
         .replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")
@@ -97,7 +94,6 @@ object Photos {
 
     /** Canonical JSON bytes for a post payload (sorted keys), deriving post_id and signing TWPOST with the DEVICE key. */
     fun encodePhotoPostPayload(blobIdHex: String, caption: String, actor: Identity, createdAt: Long): ByteArray {
-        require(caption.toByteArray(Charsets.UTF_8).size <= MAX_CAPTION_BYTES) { "caption is too long" }
         val normalized = blobIdHex.trim().lowercase()
         val blobId = Hex.decode(normalized)
         require(blobId.size == 32) { "blob_id is not 32 bytes" }
@@ -181,7 +177,6 @@ object Photos {
     /** Canonical JSON bytes for a comment payload (sorted keys), signing TWPHOTO with the DEVICE key. [commentId] is 16 random bytes supplied by the caller. */
     fun encodePhotoCommentPayload(photoBlobIdHex: String, text: String, commentId: ByteArray, actor: Identity, createdAt: Long): ByteArray {
         require(text.isNotEmpty()) { "comment text is empty" }
-        require(text.toByteArray(Charsets.UTF_8).size <= MAX_COMMENT_BYTES) { "comment text is too long" }
         require(commentId.size == 16) { "comment_id is not 16 bytes" }
         val normalized = photoBlobIdHex.trim().lowercase()
         val photo = Hex.decode(normalized)

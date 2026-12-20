@@ -66,16 +66,9 @@ class AnnouncementsTest {
         assertDecodeFails("""{"text":""}""")
     }
 
-    @Test fun decodeRejectsOver4096Utf8BytesCountingBytesNotChars() {
-        // 2049 two-byte characters = 4098 UTF-8 bytes, under 4096 chars.
-        val tooLong = "é".repeat(2049)
-        assertTrue(tooLong.length < 4096)
-        assertTrue(tooLong.toByteArray(Charsets.UTF_8).size > 4096)
-        assertDecodeFails(Announcements.encodePayload(tooLong))
-        // Exactly 4096 bytes (2048 two-byte chars) is accepted.
-        val exact = "é".repeat(2048)
-        assertEquals(4096, exact.toByteArray(Charsets.UTF_8).size)
-        assertEquals(exact, Announcements.decodePayload(Announcements.encodePayload(exact)).text)
+    @Test fun anythingTheBoxKeptIsReadWhateverItsLength() {
+        val long = "é".repeat(5000)
+        assertEquals(long, Announcements.decodePayload(Announcements.encodePayload(long)).text)
     }
 
     @Test fun envelopeBuildsWithType179DeviceSenderAndZeroNonce() {
@@ -205,10 +198,5 @@ class AnnouncementsTest {
         assertNull(HouseAnnouncements.bannerCandidate(listOf(first), dismissed))
         val newer = NodeAnnouncement("movie", memberPubkey = aliceHex, devicePubkey = bobHex, createdAt = 200L)
         assertEquals(newer, HouseAnnouncements.bannerCandidate(listOf(newer, first), dismissed))
-    }
-
-    @Test fun maxTextLengthIs500Characters() {
-        assertEquals(500, Announcements.MAX_TEXT_LENGTH)
-        assertEquals(4096, Announcements.MAX_TEXT_BYTES)
     }
 }

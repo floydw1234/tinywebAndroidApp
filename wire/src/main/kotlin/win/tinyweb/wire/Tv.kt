@@ -175,7 +175,6 @@ data class CouchChatRow(
 )
 
 object Tv {
-    const val MAX_CHAT_CHARS: Int = 500
     const val KIND_TEXT: String = "text"
     const val KIND_REMOTE_REQUEST: String = "remote_request"
     const val PLAYBACK_RATE_MIN: Double = 0.25
@@ -228,9 +227,8 @@ object Tv {
         return Crypto.ed25519Verify(record.signature, Digests.couchSeatDigest(record), record.actorDevicePubkey)
     }
 
-    /** Chat envelope; header timestamp is the line's created_at. Text is capped at 500 chars (server enforces; clients trim-check first). */
+    /** Chat envelope; header timestamp is the line's created_at. The box says how long a line may be. */
     fun buildCouchChatEnvelope(actor: Identity, sessionId: ByteArray, messageId: ByteArray, kind: String, text: String, createdAt: Long): Envelope {
-        require(text.length <= MAX_CHAT_CHARS) { "Couch chat lines are at most $MAX_CHAT_CHARS characters." }
         val unsigned = CouchChat(sessionId, messageId, kind, text, createdAt, actor.memberPubkey, actor.devicePubkey)
         val sig = Crypto.ed25519Sign(Digests.couchChatDigest(unsigned), actor.deviceSecret)
         val record = unsigned.copy(signature = sig)

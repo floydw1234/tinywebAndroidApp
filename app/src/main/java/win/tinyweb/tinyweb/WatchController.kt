@@ -546,10 +546,6 @@ class WatchController internal constructor(private val host: FeatureHost) {
 
     fun sendCouchChat(text: String, onSent: () -> Unit = {}) {
         val trimmed = text.trim(); if (trimmed.isEmpty()) return
-        if (trimmed.length > win.tinyweb.wire.Tv.MAX_CHAT_CHARS) {
-            host.update { it.copy(tvRefusal = "Couch chat lines are at most ${win.tinyweb.wire.Tv.MAX_CHAT_CHARS} characters — that one is ${trimmed.length}.") }
-            return
-        }
         val tv = state.tvState ?: return; if (!tv.isOn) return
         if (state.couchChatSending) return
         host.update { it.copy(couchChatSending = true) }

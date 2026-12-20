@@ -289,8 +289,6 @@ class NeighborhoodModelTest {
         assertEquals(FoundingName.Saved("Ours"), FoundingName.plan(" Ours ", "Other"))
         assertEquals(FoundingName.SaveFirst("Typed"), FoundingName.plan("  ", " Typed "))
         assertTrue(FoundingName.plan(null, " ") is FoundingName.Refused)
-        assertTrue(FoundingName.plan(null, "x".repeat(80)) is FoundingName.SaveFirst)
-        assertTrue(FoundingName.plan(null, "x".repeat(81)) is FoundingName.Refused)
         assertTrue(FoundingName.plan(null, "a|b") is FoundingName.Refused)
     }
 
