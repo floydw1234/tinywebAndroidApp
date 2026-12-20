@@ -1,5 +1,8 @@
 package win.tinyweb.wire
 
+import java.nio.ByteBuffer
+import java.nio.charset.CharacterCodingException
+
 /**
  * Games (K35): a game is a chain of signed [GameRecord]s
  * (content type 174, TWGAME). A "setout" record (seq 0) sets
@@ -118,6 +121,14 @@ data class GameChat(
 }
 
 object Games {
+    /** The words in a move, from byte [from] on; null when they are not text, and the move does not count. */
+    fun textFrom(payload: ByteArray, from: Int): String? = try {
+        // A new decoder refuses broken text; String(bytes) would patch it over.
+        Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(payload, from, payload.size - from)).toString()
+    } catch (e: CharacterCodingException) {
+        null
+    }
+
     /** Build one signed game-record envelope; actor fields come from [actor]. Non-setout records are canonicalized (players and game kind live on the setout only). */
     fun buildRecordEnvelope(actor: Identity, record: GameRecord): Envelope {
         require(record.gameId.size == 16) { "game_id must be 16 bytes" }
