@@ -21,6 +21,10 @@ class LobbyController internal constructor(private val host: FeatureHost, privat
             iceServersProvider = { relay.fetchRelayServers() },
             audioRouteProvider = { state.lobbyAudioRoute },
             onError = { message -> host.update { it.copy(lobbyError = message) } },
+            // Out without asking: never shown as joined when the others can't hear us.
+            onDropped = { message ->
+                host.update { it.copy(inLobby = false, lobbyMuted = false, lobbyAudioRoute = CallAudioPolicy.LOBBY_DEFAULT_ROUTE, lobbyError = message) }
+            },
         )
     }
 
@@ -105,10 +109,13 @@ class LobbyController internal constructor(private val host: FeatureHost, privat
     internal suspend fun refreshLobbyPresenceSuspending() {
         val id = host.identity() ?: return
         if (!id.enrolled) return
+        // The visit this list is asked for: one from before stepping out
+        // and back in says nothing about now.
+        val visit = lobbySession.visit
         try {
             val occupants = withContext(Dispatchers.IO) { host.client().getLobbyPresence(id) }
             host.update { it.copy(lobbyOccupants = occupants) }
-            if (state.inLobby) lobbySession.poll(occupants)
+            if (state.inLobby) lobbySession.poll(occupants, visit)
         } catch (e: FamilyStoreOpenException) { throw e } catch (e: Exception) {
             android.util.Log.w(CALL_LOG_TAG, "lobby presence fetch failed: ${e.message}")
             if (state.inLobby) host.update { it.copy(lobbyError = HumanError.forThrowable(e)) }
