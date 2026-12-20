@@ -8,7 +8,7 @@ import kotlin.concurrent.thread
 
 /**
  * A local HTTP server for tests: [answer] gives the JSON for a path, or
- * null for a 404; a [refusal] answers 403. Each request is served on its own thread, so one answer
+ * null for a 404; a [refusal] answers 403 unless it says otherwise. Each request is served on its own thread, so one answer
  * may be held back while others go through.
  */
 class LocalBox(private val answer: (path: String) -> String?) {
@@ -56,11 +56,11 @@ class LocalBox(private val answer: (path: String) -> String?) {
         asked.add("${request[0]} $path")
         targets.add("${request[0]} ${request[1]}")
         val answer = answer(path)
-        val refused = answer?.startsWith(REFUSED) == true
-        val reply = answer?.removePrefix(REFUSED)
+        val refused = answer?.let { REFUSED.find(it)?.groupValues?.get(1) }
+        val reply = answer?.replaceFirst(REFUSED, "")
         val bytes = (reply ?: """{"error":"not here"}""").toByteArray()
         client.getOutputStream().apply {
-            write("HTTP/1.1 ${if (reply == null) "404 Not Found" else if (refused) "403 Forbidden" else "200 OK"}\r\nContent-Type: application/json\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n".toByteArray())
+            write("HTTP/1.1 ${if (reply == null) "404 Not Found" else if (refused != null) "$refused Refused" else "200 OK"}\r\nContent-Type: application/json\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n".toByteArray())
             write(bytes); flush()
         }
     }
@@ -68,9 +68,9 @@ class LocalBox(private val answer: (path: String) -> String?) {
     fun stop() = socket.close()
 
     companion object {
-        private const val REFUSED = "403 "
+        private val REFUSED = Regex("^(4\\d\\d) ")
 
         /** The box's own answer to something this person may not do. */
-        fun refusal(code: String, message: String) = """$REFUSED{"code":"$code","error":"$message"}"""
+        fun refusal(code: String, message: String, status: Int = 403) = """$status {"code":"$code","error":"$message"}"""
     }
 }

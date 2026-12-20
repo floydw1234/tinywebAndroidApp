@@ -28,12 +28,6 @@ data class NodeAnnouncement(
 }
 
 object Announcements {
-    /** Composer limit in CHARACTERS (iOS `Announcements.maxTextLength` = `TV.maxChatTextLength`). */
-    const val MAX_TEXT_LENGTH: Int = 500
-
-    /** The box's payload cap in UTF-8 BYTES (`parse_house_announcement_payload`). */
-    const val MAX_TEXT_BYTES: Int = 4096
-
     private fun esc(s: String): String = s
         .replace("\\", "\\\\").replace("\"", "\\\"")
         .replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")
@@ -43,9 +37,9 @@ object Announcements {
         "{\"text\":\"${esc(text)}\"}".toByteArray(Charsets.UTF_8)
 
     /**
-     * Parses payload bytes with the box's strictness: one JSON
-     * object with only the `text` field, a string, non-empty, at
-     * most 4096 UTF-8 bytes. Throws on anything else.
+     * Parses payload bytes: one JSON object with only the `text`
+     * field, a non-empty string. Throws on anything else. How long
+     * it may be is the box's to say.
      */
     fun decodePayload(bytes: ByteArray): AnnouncementPayload {
         val fields = parseObjectFields(String(bytes, Charsets.UTF_8))
@@ -57,8 +51,8 @@ object Announcements {
         if (key != "text" || value == null) {
             throw IllegalArgumentException("Announcement payload is missing its text.")
         }
-        if (value.isEmpty() || value.toByteArray(Charsets.UTF_8).size > MAX_TEXT_BYTES) {
-            throw IllegalArgumentException("Announcement text is empty or too long.")
+        if (value.isEmpty()) {
+            throw IllegalArgumentException("Announcement text is empty.")
         }
         return AnnouncementPayload(value)
     }

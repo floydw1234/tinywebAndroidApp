@@ -17,7 +17,6 @@ import win.tinyweb.wire.ChatMediaError
 import win.tinyweb.wire.ChatMediaState
 import win.tinyweb.wire.Crypto
 import win.tinyweb.wire.Digests
-import win.tinyweb.wire.Announcements
 import win.tinyweb.wire.Chores
 import win.tinyweb.wire.ContentTypes
 import win.tinyweb.wire.ConversationSummary
@@ -465,22 +464,12 @@ fun leftGroupState(state: UiState, groups: List<NodeGroup>, bulletin: NodeGroup?
 fun houseAnnouncementBanner(announcements: List<NodeAnnouncement>, dismissedId: String?): NodeAnnouncement? =
     HouseAnnouncements.bannerCandidate(announcements, dismissedId)
 
-/**
- * The intercom composer's refusal in plain words, in iOS guard
- * order, or null when the announcement may be posted. The
- * 500-character rule counts the trimmed text's characters.
- */
 /** Shown when a knock is tried before the family's founder is known. */
 const val FAMILY_NOT_LOADED_FOR_KNOCK = "Your family's details are still loading. Try knocking again in a moment."
 
-fun announcementPostNotice(text: String): String? {
-    val trimmed = text.trim()
-    return when {
-        trimmed.isEmpty() -> "Write something to announce."
-        trimmed.length > Announcements.MAX_TEXT_LENGTH -> "That announcement is too long."
-        else -> null
-    }
-}
+/** What the composer says when nothing is typed, or null to ask the box, which says how long one may be. */
+fun announcementPostNotice(text: String): String? =
+    if (text.isBlank()) "Write something to announce." else null
 
 /** Author label for the banner: the member's name, or a plain "Announcement" when unknown/empty. */
 fun announcementAuthorName(members: List<NodeUser>, announcement: NodeAnnouncement): String {

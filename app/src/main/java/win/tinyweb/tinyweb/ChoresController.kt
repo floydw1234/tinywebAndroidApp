@@ -65,7 +65,6 @@ class ChoresController internal constructor(private val host: FeatureHost, priva
     fun createChore(title: String, kidPubkeyHex: String, repeat: ChoreRepeat, onSaved: () -> Unit = {}) {
         val trimmed = title.trim()
         if (trimmed.isEmpty()) { host.update { it.copy(choreNotice = "Give the chore a name first.") }; return }
-        if (trimmed.toByteArray(Charsets.UTF_8).size > 512) { host.update { it.copy(choreNotice = "That chore name is too long.") }; return }
         if (kidPubkeyHex.isBlank()) { host.update { it.copy(choreNotice = "Choose who the chore is for.") }; return }
         choreRequest("new") { id ->
             withContext(Dispatchers.IO) {

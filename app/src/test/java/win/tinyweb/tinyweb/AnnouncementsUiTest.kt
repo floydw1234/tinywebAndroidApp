@@ -45,9 +45,8 @@ class AnnouncementsUiTest {
   @Test
   fun onlyTheTextIsCheckedBeforeTheBoxIsAsked() {
     assertEquals("Write something to announce.", announcementPostNotice("   "))
-    assertEquals("That announcement is too long.", announcementPostNotice("x".repeat(501)))
-    // Surrounding whitespace is trimmed before counting.
-    assertNull(announcementPostNotice("  " + "x".repeat(500) + "  "))
+    // How long one may be is the box's to say (TextLimitsTest).
+    assertNull(announcementPostNotice("x".repeat(5000)))
     assertNull(announcementPostNotice("hi"))
   }
 
@@ -153,6 +152,5 @@ class AnnouncementsUiTest {
     val announcements = wireSource("Announcements.kt")
     assertTrue(announcements.contains("ANNOUNCEMENT"))
     assertTrue(announcements.contains("ByteArray(24)"))
-    assertTrue(announcements.contains("MAX_TEXT_LENGTH"))
   }
 }

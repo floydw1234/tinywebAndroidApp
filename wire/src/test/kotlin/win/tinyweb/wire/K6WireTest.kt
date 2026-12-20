@@ -153,7 +153,7 @@ class K6WireTest {
         assertFalse(Tv.verifyCouchSeat(rec.copy(seated = false)))
     }
 
-    @Test fun couchChatEnvelopeRoundTripAndCap() {
+    @Test fun couchChatEnvelopeRoundTrip() {
         val alice = Identity.generate("Alice")
         assertEquals(171, ContentTypes.COUCH_CHAT)
         val env = Tv.buildCouchChatEnvelope(alice, ByteArray(16) { 9 }, ByteArray(16) { 3 }, "remote_request", "remote please", 1700000300L)
@@ -163,12 +163,10 @@ class K6WireTest {
         assertEquals("remote_request", rec.kind); assertEquals("remote please", rec.text)
         assertTrue(Tv.verifyCouchChat(rec))
         assertFalse(Tv.verifyCouchChat(rec.copy(text = "forged")))
-        // 500 chars ok, 501 refused client-side.
-        Tv.buildCouchChatEnvelope(alice, ByteArray(16) { 9 }, ByteArray(16) { 4 }, "text", "x".repeat(500), 1700000301L)
-        try {
-            Tv.buildCouchChatEnvelope(alice, ByteArray(16) { 9 }, ByteArray(16) { 5 }, "text", "x".repeat(501), 1700000302L)
-            throw AssertionError("501-char line must be refused")
-        } catch (e: IllegalArgumentException) { assertTrue(e.message!!.contains("500")) }
+        // A long line goes out whole: the box says whether it is too long.
+        val long = "x".repeat(5000)
+        val sent = Tv.buildCouchChatEnvelope(alice, ByteArray(16) { 9 }, ByteArray(16) { 4 }, "text", long, 1700000301L)
+        assertEquals(long, CouchChat.parse(sent.payloadCiphertext).text)
     }
 
     @Test fun recordRoundTripsPreserveBytes() {
