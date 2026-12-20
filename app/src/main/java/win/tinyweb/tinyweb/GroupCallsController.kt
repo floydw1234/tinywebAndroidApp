@@ -188,6 +188,8 @@ class GroupCallsController internal constructor(private val host: FeatureHost, p
             groupCallRelayServers = relay.fetchRelayServers()
             val callId = GroupCalls.newGroupCallId()
             postGroupCallNote(group.groupIdHex, GroupCalls.KIND_STARTED, callId, media = GroupCalls.MEDIA_VOICE)
+            // The lobby lets go of the sound before the call takes it.
+            phone.leaveLobbies("group")
             myGroupCallGroupHex = group.groupIdHex.lowercase()
             groupPairEndedPeers.clear()
             host.update { it.copy(inGroupCall = true, groupCallGroupIdHex = group.groupIdHex.lowercase(), callSpeakerOn = true, callCameraOn = false, groupCallMinimized = false) }
@@ -220,6 +222,8 @@ class GroupCallsController internal constructor(private val host: FeatureHost, p
                 GroupCallJoinCheck.ALREADY_IN -> Unit
             }
             groupCallRelayServers = relay.fetchRelayServers()
+            // The lobby lets go of the sound before the call takes it.
+            phone.leaveLobbies("group")
             myGroupCallGroupHex = group.groupIdHex.lowercase()
             groupPairEndedPeers.clear()
             host.update { it.copy(inGroupCall = true, groupCallGroupIdHex = group.groupIdHex.lowercase(), callSpeakerOn = true, callCameraOn = false, groupCallMinimized = false) }
