@@ -90,7 +90,7 @@ data class PromptGameState(
             }
             PromptGame.ACTION_GUESS -> {
                 if (seat == performerSeat || payload.size <= 2) return null
-                val text = String(payload.copyOfRange(2, payload.size), Charsets.UTF_8)
+                val text = Games.textFrom(payload, 2) ?: return null
                 val prompt = currentPrompt ?: return null
                 if (PromptGame.normalize(text).isEmpty()) return null
                 if (PromptGame.normalize(text) == PromptGame.normalize(prompt)) {

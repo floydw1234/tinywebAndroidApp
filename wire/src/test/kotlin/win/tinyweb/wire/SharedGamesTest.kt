@@ -81,7 +81,7 @@ class SharedGamesTest {
     }
 
     private companion object {
-        const val SHARED_GAMES_SHA256 = "8bd44c40c0c3e57ed534f30209e183ac12609e3972b519ab3806ae610f3244dd"
+        const val SHARED_GAMES_SHA256 = "c33ab90d9dcd04f93ad757ac6d252044211e6990e1b9ae706c93765c33fd7f55"
     }
 }
 

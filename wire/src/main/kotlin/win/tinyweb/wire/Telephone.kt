@@ -1,8 +1,5 @@
 package win.tinyweb.wire
 
-import java.nio.ByteBuffer
-import java.nio.charset.CodingErrorAction
-
 /**
  * Drawing telephone: the party game, mirroring the iOS
  * wire module. Each player owns a book; books pass hand
@@ -87,7 +84,7 @@ data class TelephoneState(
         return when (payload[0].toInt() and 0xFF) {
             Telephone.ACTION_PHRASE -> {
                 if (wantDrawing) return null
-                val text = decodeUtf8Strict(payload, 1, payload.size - 1) ?: return null
+                val text = Games.textFrom(payload, 1) ?: return null
                 if (text.isBlank()) return null
                 if (text.codePointCount(0, text.length) > Telephone.MAX_PHRASE_LENGTH) {
                     return null
@@ -104,18 +101,6 @@ data class TelephoneState(
                 })
             }
             else -> null
-        }
-    }
-
-    private fun decodeUtf8Strict(bytes: ByteArray, offset: Int, length: Int): String? {
-        return try {
-            Charsets.UTF_8.newDecoder()
-                .onMalformedInput(CodingErrorAction.REPORT)
-                .onUnmappableCharacter(CodingErrorAction.REPORT)
-                .decode(ByteBuffer.wrap(bytes, offset, length))
-                .toString()
-        } catch (e: Exception) {
-            null
         }
     }
 }
