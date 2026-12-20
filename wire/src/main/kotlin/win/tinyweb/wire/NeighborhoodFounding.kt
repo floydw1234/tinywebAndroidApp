@@ -16,7 +16,7 @@ object NeighborhoodUrls {
     fun normalize(raw: String): String = raw.trim().trimEnd('/')
 
     /** `<box>/d/<dataset>`: where a neighborhood's own routes live on a box. */
-    fun hoodBase(nodeBaseUrl: String, dataset: String = DEFAULT_DATASET): String =
+    fun hoodBase(nodeBaseUrl: String, dataset: String): String =
         "${primaryBase(nodeBaseUrl)}/d/$dataset"
 
     /** The box itself: [nodeBaseUrl] without a trailing `/d/<name>`. */
@@ -62,6 +62,13 @@ data class FrontDoorInbox(
     val incoming: List<FrontDoorInvite> = emptyList(),
     val outgoing: List<FrontDoorInvite> = emptyList(),
 )
+
+/**
+ * Where this family's box put a neighborhood it founded or joined: the
+ * reply to both. Each box picks its own [dataset] name. [synced] says
+ * whether a joined one has arrived from the founding box yet.
+ */
+data class NeighborhoodPlace(val dataset: String?, val synced: Boolean, val error: String?)
 
 /** `POST /neighborhood/invite` reply. */
 data class NeighborhoodInviteReply(val transport: String?, val delivered: Boolean, val error: String?)
@@ -154,7 +161,7 @@ object NeighborhoodFounding {
 
     // ---- Signed request bodies ----
 
-    /** `POST /neighborhood/found`: the founding family founds, admits and accepts itself in one. */
+    /** `POST /neighborhoods/create`: the founding family founds, admits and accepts itself in one. */
     fun foundBody(founder: Identity, neighborhoodName: String, householdName: String, foundedAt: Long): String = json(
         "neighborhood_name" to neighborhoodName,
         "household_id" to founder.memberHex(),
@@ -342,6 +349,12 @@ object NeighborhoodFounding {
     fun parseInbox(json: String) = FrontDoorInbox(
         NodeClient.extractJsonObjects(json, "incoming").mapNotNull(::parseInvite),
         NodeClient.extractJsonObjects(json, "outgoing").mapNotNull(::parseInvite),
+    )
+
+    fun parsePlace(json: String) = NeighborhoodPlace(
+        NodeClient.extractJsonString(json, "neighborhood_dataset")?.ifEmpty { null },
+        NodeClient.extractJsonBool(json, "synced") ?: false,
+        NodeClient.extractJsonString(json, "error"),
     )
 
     fun parseInviteReply(json: String) = NeighborhoodInviteReply(

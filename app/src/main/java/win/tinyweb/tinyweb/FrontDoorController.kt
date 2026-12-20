@@ -28,12 +28,12 @@ class FrontDoorController internal constructor(private val host: FeatureHost, pr
             is FoundingName.Refused -> refuse(plan.message)
             is FoundingName.SaveFirst -> saveFamilyName(id, plan.name)
         }
-        val hoodBase = NeighborhoodUrls.hoodBase(ties.primaryBase())
-        val (config, error) = withContext(Dispatchers.IO) {
-            ties.clientAt(hoodBase).foundNeighborhood(id, NeighborhoodFounding.foundBody(id, name, familyName, nowSeconds()))
+        val founded = withContext(Dispatchers.IO) {
+            ties.clientAt(ties.primaryBase()).foundNeighborhood(id, NeighborhoodFounding.foundBody(id, name, familyName, nowSeconds()))
         }
-        refuseIf(error)
-        if (config == null) refuse("The box did not confirm the neighborhood was created.")
+        refuseIf(founded.error)
+        val dataset = founded.dataset ?: refuse("The box did not confirm the neighborhood was created.")
+        val hoodBase = NeighborhoodUrls.hoodBase(ties.primaryBase(), dataset)
         host.updateFamily { it.joining(hoodBase, name) }
         host.update { it.copy(foundingNotice = "“$name” is ready.") }
         ties.reloadMembers(hoodBase)
@@ -67,14 +67,18 @@ class FrontDoorController internal constructor(private val host: FeatureHost, pr
 
     fun acceptFrontDoorInvite(invite: FrontDoorInvite) = actions.run({ copy(foundingError = it) }) { id ->
         if (invite.invitedHouseholdName.isNullOrBlank()) refuse("This invitation does not name your household, so it cannot be accepted.")
-        refuseIf(withContext(Dispatchers.IO) {
+        val joined = withContext(Dispatchers.IO) {
             ties.clientAt(ties.primaryBase()).acceptFrontDoorInvite(id, NeighborhoodFounding.acceptBody(id, invite, nowSeconds()))
-        })
-        val hoodBase = NeighborhoodUrls.hoodBase(ties.primaryBase(), invite.neighborhoodDataset ?: NeighborhoodUrls.DEFAULT_DATASET)
+        }
+        refuseIf(joined.error)
+        // This box's own name for it; the invite carries the founding box's.
+        val dataset = joined.dataset ?: refuse("The box did not confirm where the neighborhood is.")
+        val hoodBase = NeighborhoodUrls.hoodBase(ties.primaryBase(), dataset)
         host.updateFamily { it.joining(hoodBase, invite.neighborhoodName) }
-        host.update { it.copy(foundingNotice = "You joined “${invite.neighborhoodName}”.") }
+        val arriving = if (joined.synced) "" else " It is still arriving from the other family's box."
+        host.update { it.copy(foundingNotice = "You joined “${invite.neighborhoodName}”.$arriving") }
         loadFrontDoorInboxInternal(id)
-        ties.reloadMembers(hoodBase)
+        if (joined.synced) ties.reloadMembers(hoodBase)
     }
 
     fun declineFrontDoorInvite(invite: FrontDoorInvite) = actions.run({ copy(foundingError = it) }) { id ->

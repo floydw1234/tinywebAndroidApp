@@ -12,6 +12,7 @@ import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import win.tinyweb.wire.Capability
+import win.tinyweb.wire.FrontDoorInvite
 import win.tinyweb.wire.Identity
 import win.tinyweb.wire.NodeClient
 import java.io.File
@@ -88,24 +89,24 @@ class NeighborhoodModelTest {
         model.frontDoor.foundNeighborhood("Maple", "")
         model.settled()
         assertNotNull(model.state.value.foundingError)
-        assertTrue(sentTo("/a/d/hood/neighborhood/found").isEmpty())
+        assertTrue(sentTo("/a/neighborhoods/create").isEmpty())
 
         answers["/a/household/config"] = """{"enabled_apps":[],"household_name":"The Ays","dataset_kind":"home"}"""
-        answers["/a/d/hood/neighborhood/found"] = """{"error":"Not today"}"""
+        answers["/a/neighborhoods/create"] = """{"error":"Not today"}"""
         model.frontDoor.foundNeighborhood(" Maple ", "The Ays")
         model.settled()
         assertEquals("Not today", model.state.value.foundingError)
         assertEquals("The Ays", saved.families.single().householdName)
         assertTrue(saved.families.single().neighborhoods.isEmpty())
 
-        answers["/a/d/hood/neighborhood/found"] = clan(a.id)
-        answers["/a/d/hood/neighborhood/clan"] = clan(a.id)
+        answers["/a/neighborhoods/create"] = """{"neighborhood_dataset":"elm"}"""
+        answers["/a/d/elm/neighborhood/clan"] = clan(a.id)
         model.frontDoor.foundNeighborhood(" Maple ", null)
         eventually("saved") { saved.families.single().neighborhoods.isNotEmpty() }
-        val body = sentTo("/a/d/hood/neighborhood/found").last()
+        val body = sentTo("/a/neighborhoods/create").last()
         assertEquals("Maple", field(body, "neighborhood_name"))
         assertEquals("The Ays", field(body, "founding_household_name"))
-        assertEquals(listOf(hood to "Maple"), saved.families.single().neighborhoods.map { it.hoodBaseUrl to it.name })
+        assertEquals("the box says where it is", listOf(elm to "Maple"), saved.families.single().neighborhoods.map { it.hoodBaseUrl to it.name })
         assertEquals("${server.url}/a", saved.families.single().identity.nodeBaseUrl)
     }
 
@@ -175,7 +176,8 @@ class NeighborhoodModelTest {
         val saved = Saved(listOf(a, b))
         answers["/a/family/roles"] = roles(a.id to "founder")
         answers["/a/frontdoor/inbox"] = """{"incoming":[{"invite_id":"${"11".repeat(16)}","neighborhood_name":"Maple","neighborhood_dataset":"elm","neighborhood_founder_pubkey":"${"ee".repeat(32)}","invited_household_name":"The Ays","status":"pending"}],"outgoing":[]}"""
-        answers["/a/frontdoor/inbox/accept"] = """{"ok":true}"""
+        // This box already has a neighborhood called `elm`, so it picked another name.
+        answers["/a/frontdoor/inbox/accept"] = """{"status":"accepted","neighborhood_dataset":"hood-1","synced":false}"""
         answers["/a/household/config"] = """{"capabilities":{"can_edit":true,"can_represent_family":true},"enabled_apps":[]}"""
         val phone = phone(saved)
         val model = home(phone, a.id)
@@ -188,8 +190,36 @@ class NeighborhoodModelTest {
         phone.switchFamily(b.id)
         held["/a/frontdoor/inbox/accept"]!!.countDown()
         eventually("joined") { saved.families.first { it.id == a.id }.neighborhoods.isNotEmpty() }
-        assertEquals(elm, saved.families.first { it.id == a.id }.neighborhoods.single().hoodBaseUrl)
+        assertEquals("${server.url}/a/d/hood-1", saved.families.first { it.id == a.id }.neighborhoods.single().hoodBaseUrl)
         assertTrue(saved.families.first { it.id == b.id }.neighborhoods.isEmpty())
+    }
+
+    @Test
+    fun joiningSaysWhenTheNeighborhoodIsStillArriving() {
+        val a = family("Ay", "a")
+        val saved = Saved(listOf(a))
+        answers["/a/family/roles"] = roles(a.id to "founder")
+        answers["/a/frontdoor/inbox"] = """{"incoming":[],"outgoing":[]}"""
+        val model = home(phone(saved), a.id)
+        val invite = FrontDoorInvite("11".repeat(16), "Maple", "ee".repeat(32), neighborhoodDataset = "elm", invitedHouseholdName = "The Ays")
+
+        answers["/a/frontdoor/inbox/accept"] = """{"status":"accepted"}"""
+        model.frontDoor.acceptFrontDoorInvite(invite)
+        model.settled()
+        assertEquals("The box did not confirm where the neighborhood is.", model.state.value.foundingError)
+        assertTrue("never guessed", saved.families.single().neighborhoods.isEmpty())
+
+        answers["/a/frontdoor/inbox/accept"] = """{"status":"accepted","neighborhood_dataset":"hood-1","synced":false}"""
+        model.frontDoor.acceptFrontDoorInvite(invite)
+        model.settled()
+        assertEquals("You joined “Maple”. It is still arriving from the other family's box.", model.state.value.foundingNotice)
+        assertTrue("nothing to read yet", server.asked.none { it.startsWith("GET /a/d/hood-1/") })
+
+        answers["/a/frontdoor/inbox/accept"] = """{"status":"accepted","neighborhood_dataset":"hood-1","synced":true}"""
+        model.frontDoor.acceptFrontDoorInvite(invite)
+        eventually("read at once") { server.asked.any { it.startsWith("GET /a/d/hood-1/neighborhood/") } }
+        assertEquals("You joined “Maple”.", model.state.value.foundingNotice)
+        assertEquals(1, saved.families.single().neighborhoods.size)
     }
 
     @Test
