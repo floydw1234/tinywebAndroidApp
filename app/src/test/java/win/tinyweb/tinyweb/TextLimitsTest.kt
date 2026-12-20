@@ -120,6 +120,6 @@ class TextLimitsTest {
         eventually("refused") { model.state.value.foundingError != null }
         assertEquals("Could not save your family name: That family name is too long.", model.state.value.foundingError)
         assertSentWholeAndKept("/a/household/config")
-        assertFalse(server.asked.any { it.startsWith("POST /a/d/hood") })
+        assertFalse(server.asked.any { it == "POST /a/neighborhoods/create" })
     }
 }

@@ -105,8 +105,8 @@ class NeighborhoodFoundingTest {
             EntryRoute.Invite("https://box.test:8443/api", "ab".repeat(16), "https://box.test:8443/api/d/hood"),
             EntryCode.parse("tinyweb://v1/clan-invite?node=$node&inv=${"ab".repeat(16)}"),
         )
-        assertEquals("https://box.test/api/d/hood", NeighborhoodUrls.hoodBase("https://box.test/api/"))
-        assertEquals("https://box.test/api/d/hood", NeighborhoodUrls.hoodBase("https://box.test/api/d/hood"))
+        assertEquals("https://box.test/api/d/hood", NeighborhoodUrls.hoodBase("https://box.test/api/", "hood"))
+        assertEquals("https://box.test/api/d/hood", NeighborhoodUrls.hoodBase("https://box.test/api/d/elm", "hood"))
         assertEquals("hood", NeighborhoodUrls.datasetOf("https://box.test/api/d/hood"))
         assertNull(NeighborhoodUrls.datasetOf("https://box.test/api"))
     }

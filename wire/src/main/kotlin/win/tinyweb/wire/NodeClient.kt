@@ -1969,11 +1969,9 @@ class NodeClient(
         return Neighborhood.parseMembersResponse(String(bytes, Charsets.UTF_8))
     }
 
-    /** POST /neighborhood/found (signed) on the new neighborhood's base. Returns (config, error). */
-    fun foundNeighborhood(identity: Identity, body: String): Pair<ClanConfig?, String?> {
-        val text = postJson(identity, "/neighborhood/found", body, "found neighborhood")
-        return Neighborhood.parseClanResponse(text).clanConfig to extractJsonString(text, "error")
-    }
+    /** POST /neighborhoods/create (signed) on the founding family's own box. */
+    fun foundNeighborhood(identity: Identity, body: String): NeighborhoodPlace =
+        NeighborhoodFounding.parsePlace(postJson(identity, "/neighborhoods/create", body, "found neighborhood"))
 
     /** POST /neighborhood/invite (signed) on the founding family's own box. */
     fun inviteToNeighborhood(identity: Identity, body: String): NeighborhoodInviteReply =
@@ -2003,8 +2001,8 @@ class NodeClient(
         extractJsonString(postJson(identity, "/frontdoor/inbox/redeem", body, "front door redeem"), "error")
 
     /** POST /frontdoor/inbox/accept (signed). */
-    fun acceptFrontDoorInvite(identity: Identity, body: String): String? =
-        extractJsonString(postJson(identity, "/frontdoor/inbox/accept", body, "front door accept"), "error")
+    fun acceptFrontDoorInvite(identity: Identity, body: String): NeighborhoodPlace =
+        NeighborhoodFounding.parsePlace(postJson(identity, "/frontdoor/inbox/accept", body, "front door accept"))
 
     /** POST /frontdoor/inbox/decline (signed). */
     fun declineFrontDoorInvite(identity: Identity, body: String): String? =
