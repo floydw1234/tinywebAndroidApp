@@ -250,7 +250,7 @@ class PhoneModelTest {
     fun forgettingTheFamilyThatIsRingingEndsItsCall() {
         val (phone, _) = ringingInB()
         phone.forgetFamily(b.id)
-        assertNull(phone.callModel.value)
+        eventually("the ring ended") { phone.callModel.value == null }
         assertEquals(a.id, phone.current.value.familyId)
     }
 
