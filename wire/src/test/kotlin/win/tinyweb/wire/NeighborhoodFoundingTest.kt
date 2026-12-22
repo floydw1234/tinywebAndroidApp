@@ -66,6 +66,11 @@ class NeighborhoodFoundingTest {
         assertEquals(setOf("household_founder_pubkey", "family_roster", "member_pubkeys", "updated_at", "signature"), keysOf(body))
         val signed = NeighborhoodFounding.rosterDigest(founder.memberPubkey, listOf(hf, founder.memberPubkey), 1_700_086_400)
         assertArrayEquals(Crypto.ed25519Sign(signed, founder.memberSecret), Hex.decode(NodeClient.extractJsonString(body, "signature")!!))
+
+        val invite = FrontDoorInvite("11".repeat(16), "Maple", "aa".repeat(32), invitedHouseholdName = "Ours")
+        val accept = NeighborhoodFounding.acceptBody(founder, invite, 5, roles, 1_700_086_400)
+        assertEquals(setOf("invite_id", "accepted_at", "accept_signature", "family_roster", "member_pubkeys", "updated_at", "signature"), keysOf(accept))
+        assertTrue("the same roster a push sends", accept.endsWith(body.substringAfter("\"family_roster\":")))
     }
 
     @Test
@@ -79,6 +84,7 @@ class NeighborhoodFoundingTest {
         assertEquals("Ours", invite.invitedHouseholdName)
         assertEquals(listOf("Theirs"), invite.memberFamilies.map { it.householdName })
         assertEquals("pending", invite.status)
+        assertEquals("direct", invite.transport)
         assertNotNull(NeighborhoodFounding.openStored(invite, listOf("a", "b", "c")))
         assertNull(NeighborhoodFounding.openStored(invite.copy(sealedPayload = null), listOf("a", "b", "c")))
     }

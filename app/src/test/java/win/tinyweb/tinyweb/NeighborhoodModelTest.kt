@@ -14,6 +14,7 @@ import org.junit.Test
 import win.tinyweb.wire.Capability
 import win.tinyweb.wire.FrontDoorInvite
 import win.tinyweb.wire.Identity
+import win.tinyweb.wire.NeighborhoodFounding
 import win.tinyweb.wire.NodeClient
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
@@ -264,6 +265,90 @@ class NeighborhoodModelTest {
         eventually("read at once") { server.asked.any { it.startsWith("GET /a/d/hood-1/neighborhood/") } }
         assertEquals("You joined “Maple”.", model.state.value.foundingNotice)
         assertEquals(1, saved.families.single().neighborhoods.size)
+    }
+
+    @Test
+    fun acceptingSendsWhoLivesHereAndNeverAnOldList() {
+        val a = family("Ay", "a")
+        val kid = "bb".repeat(32)
+        answers["/a/family/roles"] = roles(a.id to "founder", kid to "user")
+        answers["/a/frontdoor/inbox"] = """{"incoming":[],"outgoing":[]}"""
+        answers["/a/frontdoor/inbox/accept"] = """{"status":"accepted","neighborhood_dataset":"hood-1","synced":false}"""
+        val saved = Saved(listOf(a))
+        val model = home(phone(saved), a.id)
+        val invite = FrontDoorInvite("11".repeat(16), "Maple", "ee".repeat(32), neighborhoodDataset = "elm", invitedHouseholdName = "The Ays")
+
+        answers.remove("/a/family/roles")
+        model.frontDoor.acceptFrontDoorInvite(invite)
+        model.settled()
+        assertNotNull(model.state.value.foundingError)
+        assertTrue("nothing is signed from a list the box did not confirm", sentTo("/a/frontdoor/inbox/accept").isEmpty())
+
+        answers["/a/family/roles"] = roles(a.id to "founder", kid to "user")
+        repeat(2) { model.frontDoor.acceptFrontDoorInvite(invite); model.settled() }
+        val sent = sentTo("/a/frontdoor/inbox/accept")
+        assertEquals(2, sent.size)
+        sent.forEach { assertTrue(it.contains("\"family_roster\":{\"member_pubkeys\":[")); assertTrue(it.contains(kid)) }
+        assertTrue(NodeClient.extractJsonLong(sent[1], "updated_at")!! > NodeClient.extractJsonLong(sent[0], "updated_at")!!)
+    }
+
+    @Test
+    fun acceptingBeforeTheFounderApprovesWaitsAndCanBeTakenBack() {
+        val a = family("Ay", "a")
+        val saved = Saved(listOf(a))
+        answers["/a/family/roles"] = roles(a.id to "founder")
+        answers["/a/frontdoor/inbox"] = """{"incoming":[],"outgoing":[]}"""
+        answers["/a/frontdoor/inbox/accept"] = """{"status":"awaiting_founder","neighborhood_dataset":"hood-1","synced":false}"""
+        val model = home(phone(saved), a.id)
+        val invite = FrontDoorInvite("11".repeat(16), "Maple", "ee".repeat(32), neighborhoodDataset = "elm", invitedHouseholdName = "The Ays")
+        model.frontDoor.acceptFrontDoorInvite(invite)
+        model.settled()
+        assertEquals("You accepted “Maple”. It opens once its founder approves your family.", model.state.value.foundingNotice)
+        val waiting = invite.copy(status = "awaiting_founder")
+        assertEquals(InviteAnswers(null, "Take back"), InviteAnswers.of(waiting, saved.families.single().neighborhoods))
+        assertEquals("the reply was lost", InviteAnswers("Add to this phone", "Take back"), InviteAnswers.of(waiting, emptyList()))
+
+        answers["/a/frontdoor/inbox/decline"] = """{"error":"Try again"}"""
+        model.frontDoor.declineFrontDoorInvite(waiting)
+        model.settled()
+        assertEquals("Try again", model.state.value.foundingError)
+        assertEquals("still theirs", 1, saved.families.single().neighborhoods.size)
+
+        // Named as this box names it, not as the invite does.
+        answers["/a/frontdoor/inbox/decline"] = """{"status":"declined","neighborhood_dataset":"hood-1"}"""
+        model.frontDoor.declineFrontDoorInvite(waiting)
+        model.settled()
+        assertTrue(saved.families.single().neighborhoods.isEmpty())
+    }
+
+    /** Only a family whose own box took the invite is let in unasked, and only into the neighborhood it was invited to. */
+    @Test
+    fun aFamilyThatAcceptedFirstIsApprovedOrAskedAbout() {
+        val a = family("Ay", "a", hood, elm)
+        val direct = "bb".repeat(32); val byLink = "cc".repeat(32); val elsewhere = "dd".repeat(32)
+        fun founderSees(vararg families: String) = members(*families).dropLast(1) + ""","capabilities":{"can_approve_families":true}}"""
+        fun sent(id: String, dataset: String, transport: String, family: String, status: String) =
+            """{"invite_id":"${id.repeat(16)}","neighborhood_name":"Maple","neighborhood_dataset":"$dataset","neighborhood_founder_pubkey":"${a.id}","invited_household_founder_pubkey":"$family","invited_household_name":"Joneses","transport":"$transport","status":"$status"}"""
+        answers["/a/family/roles"] = roles(a.id to "founder")
+        answers["/a/frontdoor/inbox"] = """{"incoming":[],"outgoing":[${sent("11", "hood", "direct", direct, "awaiting_founder")},${sent("22", "hood", "words", byLink, "awaiting_founder")},${sent("33", "elm", "direct", elsewhere, "delivered")}]}"""
+        answers["/a/d/hood/neighborhood/clan"] = clan(a.id, mayInvite = true)
+        answers["/a/d/hood/neighborhood/members"] = founderSees(a.id)
+        answers["/a/d/hood/neighborhood/admit"] = """{"status":"active"}"""
+        val home = home(phone(Saved(listOf(a))), a.id)
+        fun admitted() = sentTo("/a/d/hood/neighborhood/admit").map { field(it, "household_founder_pubkey") }
+        home.neighborhoodModel(hood)!!.hood.loadNeighborhoodMembers()
+        eventually("the direct one") { direct in admitted() }
+        eventually("read again") { server.asked.count { it == "GET /a/d/hood/neighborhood/members" } >= 2 }
+        assertEquals(setOf<String?>(direct), admitted().toSet())
+        answers["/a/d/hood/neighborhood/members"] = founderSees(a.id, direct)
+
+        val asked = NeighborhoodFounding.parseInbox(answers["/a/frontdoor/inbox"]!!).outgoing[1]
+        assertEquals("Joneses accepted. Approve them to let them in.", inviteStatusText(asked, received = false))
+        home.frontDoor.approveFamily(asked)
+        home.settled()
+        assertEquals("You approved Joneses for “Maple”.", home.state.value.foundingNotice)
+        assertEquals("only when the founder says so", 1, admitted().count { it == byLink })
+        assertFalse(elsewhere in admitted())
     }
 
     @Test
