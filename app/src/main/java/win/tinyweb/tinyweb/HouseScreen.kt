@@ -133,6 +133,10 @@ internal fun HouseScreen(vm: AppViewModel, s: UiState) {
                     Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
+            // Read-only: who is in the neighborhood. Management
+            // (invite, remove, withdraw, dissolve) lives at the
+            // Front Door, below.
+            NeighborhoodMemberListCard(vm, s)
         }
         val neighborhoods = s.families.getOrNull(s.activeFamily)?.neighborhoods.orEmpty()
         if (!vm.isClan() && neighborhoods.isNotEmpty()) {
