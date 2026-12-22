@@ -2050,8 +2050,8 @@ class NodeClient(
         NeighborhoodFounding.parsePlace(postJson(identity, "/frontdoor/inbox/accept", body, "front door accept"))
 
     /** POST /frontdoor/inbox/decline (signed). */
-    fun declineFrontDoorInvite(identity: Identity, body: String): String? =
-        extractJsonString(postJson(identity, "/frontdoor/inbox/decline", body, "front door decline"), "error")
+    fun declineFrontDoorInvite(identity: Identity, body: String): NeighborhoodPlace =
+        NeighborhoodFounding.parsePlace(postJson(identity, "/frontdoor/inbox/decline", body, "front door decline"))
 
     private fun postJson(identity: Identity, path: String, body: String, operation: String): String {
         val (code, bytes) = openConnection("POST", path, "", identity, body.toByteArray(Charsets.UTF_8), "application/json")

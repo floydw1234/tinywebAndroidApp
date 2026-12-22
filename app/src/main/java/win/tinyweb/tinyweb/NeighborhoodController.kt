@@ -234,11 +234,13 @@ class NeighborhoodController internal constructor(private val host: FeatureHost,
     }
 
     /**
-     * Completion on load: an outgoing delivered invite that names a
-     * household with no member row in this hood yet is a
-     * half-finished invite action (the admission step is the retry,
-     * same owner, same step — not a second mechanism). Only the
-     * neighborhood founder's phone attempts it.
+     * Completion on load: an outgoing invite to THIS neighborhood that
+     * the family's own box took, naming a household with no member row
+     * here yet, is a half-finished invite action (the admission step is
+     * the retry, same owner, same step — not a second mechanism),
+     * whether or not that family has accepted already. An invite sent as
+     * a link waits for the founder ([FrontDoorController.approveFamily]).
+     * Only the neighborhood founder's phone attempts it.
      */
     private suspend fun completePendingAdmissions(id: Identity, can: win.tinyweb.wire.Capabilities, members: List<NeighborhoodMemberRow>) {
         if (Capability.APPROVE_FAMILIES !in can) return
@@ -247,18 +249,21 @@ class NeighborhoodController internal constructor(private val host: FeatureHost,
         } catch (_: Exception) {
             return
         }
+        val here = NeighborhoodUrls.datasetOf(ties.baseUrl()) ?: NeighborhoodUrls.DEFAULT_DATASET
         var admittedAny = false
         for (invite in inbox.outgoing) {
+            // A founder may have several neighborhoods, and all their invites are in one list.
+            if (invite.foundingDataset != here) continue
             val founderHex = invite.invitedHouseholdFounderPubkey?.trim()?.ifEmpty { null } ?: continue
             val name = invite.invitedHouseholdName?.trim()?.ifEmpty { null } ?: continue
-            if (invite.status != "delivered") continue
+            if (invite.status != "delivered" && !(invite.awaitsFounder && invite.transport == "direct")) continue
             if (members.any { it.householdFounderPubkey.equals(founderHex, ignoreCase = true) }) continue
             try {
                 admitHousehold(id, founderHex, name)
                 admittedAny = true
             } catch (e: Exception) {
                 host.update {
-                    it.copy(foundingError = "An invite you sent names $name, but its admission did not complete, so that family cannot accept yet. ${e.message ?: remoteBoxMessage(e)}")
+                    it.copy(foundingError = "An invite you sent names $name, but its admission did not complete, so that family is not in yet. ${e.message ?: remoteBoxMessage(e)}")
                 }
                 return
             }
@@ -313,7 +318,7 @@ class NeighborhoodController internal constructor(private val host: FeatureHost,
             try {
                 admitHousehold(id, invitedFounder, invitedName)
             } catch (e: Exception) {
-                throw BoxRefusal("The invite was sent to $target, but the admission did not complete, so that family cannot accept yet. ${e.message ?: remoteBoxMessage(e)}")
+                throw BoxRefusal("The invite was sent to $target, but the admission did not complete, so that family is not in yet. ${e.message ?: remoteBoxMessage(e)}")
             }
         }
         if (reply.transport == "direct" && reply.delivered) {

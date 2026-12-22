@@ -56,7 +56,15 @@ data class FrontDoorInvite(
     val status: String? = null,
     val sealedPayload: String? = null,
     val signature: String? = null,
-)
+    /** `direct` when the invited family's own box took it; `words` when it went by link. */
+    val transport: String? = null,
+) {
+    /** The family accepted, and the neighborhood's founder has not approved it yet. */
+    val awaitsFounder: Boolean get() = status == NeighborhoodPlace.AWAITING_FOUNDER
+    val isAnswerable: Boolean get() = status == null || status == "pending" || status == "delivered"
+    /** The neighborhood's name on the box that founded it. */
+    val foundingDataset: String get() = neighborhoodDataset ?: NeighborhoodUrls.DEFAULT_DATASET
+}
 
 data class FrontDoorInbox(
     val incoming: List<FrontDoorInvite> = emptyList(),
@@ -66,9 +74,15 @@ data class FrontDoorInbox(
 /**
  * Where this family's box put a neighborhood it founded or joined: the
  * reply to both. Each box picks its own [dataset] name. [synced] says
- * whether a joined one has arrived from the founding box yet.
+ * whether a joined one has arrived from the founding box yet. Taking back
+ * an acceptance answers with the [dataset] given up.
  */
-data class NeighborhoodPlace(val dataset: String?, val synced: Boolean, val error: String?)
+data class NeighborhoodPlace(val dataset: String?, val synced: Boolean, val error: String?, val status: String? = null) {
+    /** Accepted, but the neighborhood's founder has yet to approve the family. */
+    val awaitsFounder: Boolean get() = status == AWAITING_FOUNDER
+
+    companion object { const val AWAITING_FOUNDER = "awaiting_founder" }
+}
 
 /** `POST /neighborhood/invite` reply. The household fields name the
  * invited family when the founding box learned them from the
@@ -180,13 +194,18 @@ object NeighborhoodFounding {
         "accept_signature" to sign(acceptDigest(founder.memberPubkey, founder.memberPubkey, householdName, foundedAt), founder),
     )
 
-    /** `POST /frontdoor/inbox/accept`, signing the household name the invitation gives. */
-    fun acceptBody(founder: Identity, invite: FrontDoorInvite, acceptedAt: Long): String = json(
+    /**
+     * `POST /frontdoor/inbox/accept`, signing the household name the
+     * invitation gives. It carries the family's signed roster, so the
+     * neighborhood knows who lives there from the start.
+     */
+    fun acceptBody(founder: Identity, invite: FrontDoorInvite, acceptedAt: Long, roles: List<NodeFamilyRole>, rosterUpdatedAt: Long): String = json(
         "invite_id" to invite.inviteId,
         "accepted_at" to acceptedAt,
         "accept_signature" to sign(
             acceptDigest(key(invite.neighborhoodFounderPubkey), founder.memberPubkey, invite.invitedHouseholdName.orEmpty(), acceptedAt), founder,
         ),
+        "family_roster" to signedRoster(founder, roles, rosterUpdatedAt),
     )
 
     /** `POST /frontdoor/inbox/decline`. */
@@ -220,17 +239,18 @@ object NeighborhoodFounding {
         (roles.filterNot { it.isHelper }.map { it.memberHex } + founderHex).map { Hex.encode(key(it)) }.distinct().sorted()
 
     /** `POST /neighborhood/roster`: this family's current members, signed by its founder. */
-    fun rosterBody(founder: Identity, roles: List<NodeFamilyRole>, updatedAt: Long): String {
+    fun rosterBody(founder: Identity, roles: List<NodeFamilyRole>, updatedAt: Long): String = json(
+        "household_founder_pubkey" to founder.memberHex(),
+        "family_roster" to signedRoster(founder, roles, updatedAt),
+    )
+
+    private fun signedRoster(founder: Identity, roles: List<NodeFamilyRole>, updatedAt: Long): RawJson {
         val members = rosterMembers(roles, founder.memberHex())
-        val signature = sign(rosterDigest(founder.memberPubkey, members.map { Hex.decode(it) }, updatedAt), founder)
-        return json(
-            "household_founder_pubkey" to founder.memberHex(),
-            "family_roster" to RawJson(
-                json(
-                    "member_pubkeys" to RawJson(members.joinToString(",", "[", "]") { "\"$it\"" }),
-                    "updated_at" to updatedAt,
-                    "signature" to signature,
-                ),
+        return RawJson(
+            json(
+                "member_pubkeys" to RawJson(members.joinToString(",", "[", "]") { "\"$it\"" }),
+                "updated_at" to updatedAt,
+                "signature" to sign(rosterDigest(founder.memberPubkey, members.map { Hex.decode(it) }, updatedAt), founder),
             ),
         )
     }
@@ -351,6 +371,7 @@ object NeighborhoodFounding {
             invitedHouseholdName = text("invited_household_name"), memberFamilies = parseFamilies(obj),
             expiresAt = NodeClient.extractJsonLong(obj, "expires_at"), status = text("status"),
             sealedPayload = text("sealed_payload"), signature = text("signature"),
+            transport = text("transport"),
         )
     }
 
@@ -363,6 +384,7 @@ object NeighborhoodFounding {
         NodeClient.extractJsonString(json, "neighborhood_dataset")?.ifEmpty { null },
         NodeClient.extractJsonBool(json, "synced") ?: false,
         NodeClient.extractJsonString(json, "error"),
+        NodeClient.extractJsonString(json, "status"),
     )
 
     fun parseInviteReply(json: String) = NeighborhoodInviteReply(

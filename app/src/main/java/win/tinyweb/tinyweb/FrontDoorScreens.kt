@@ -161,14 +161,20 @@ private fun FrontDoorInboxCard(vm: AppViewModel, s: UiState, showsMessages: Bool
             if (showsMessages) FoundingMessages(s)
             if (incoming.isEmpty() && outgoing.isEmpty()) Text("No invitations yet.", color = MaterialTheme.colorScheme.onSurfaceVariant)
             incoming.forEach { invite ->
-                FrontDoorInviteRow(invite)
+                val answers = InviteAnswers.of(invite, vm.neighborhoods())
+                FrontDoorInviteRow(invite, received = true)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = { vm.frontDoor.acceptFrontDoorInvite(invite) }, enabled = !s.isFoundingBusy) { Text("Accept") }
-                    OutlinedButton(onClick = { vm.frontDoor.declineFrontDoorInvite(invite) }, enabled = !s.isFoundingBusy) { Text("Decline") }
+                    answers.accept?.let { Button(onClick = { vm.frontDoor.acceptFrontDoorInvite(invite) }, enabled = !s.isFoundingBusy) { Text(it) } }
+                    answers.decline?.let { OutlinedButton(onClick = { vm.frontDoor.declineFrontDoorInvite(invite) }, enabled = !s.isFoundingBusy) { Text(it) } }
                 }
             }
             if (outgoing.isNotEmpty()) Text("Sent", fontWeight = FontWeight.SemiBold)
-            outgoing.forEach { FrontDoorInviteRow(it) }
+            outgoing.forEach { invite ->
+                FrontDoorInviteRow(invite, received = false)
+                if (invite.awaitsFounder) {
+                    Button(onClick = { vm.frontDoor.approveFamily(invite) }, enabled = !s.isFoundingBusy) { Text("Approve ${invite.invitedHouseholdName ?: "this family"}") }
+                }
+            }
             OutlinedTextField(link, { link = it }, label = { Text("Received founding invite link") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
             OutlinedTextField(words, { words = it }, label = { Text("Three words from the invite") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
             OutlinedButton(onClick = { vm.frontDoor.redeemFoundingInvite(link, words) { link = ""; words = "" } }, enabled = !s.isFoundingBusy, modifier = Modifier.fillMaxWidth()) {
@@ -179,14 +185,14 @@ private fun FrontDoorInboxCard(vm: AppViewModel, s: UiState, showsMessages: Bool
 }
 
 @Composable
-private fun FrontDoorInviteRow(invite: win.tinyweb.wire.FrontDoorInvite) {
+private fun FrontDoorInviteRow(invite: win.tinyweb.wire.FrontDoorInvite, received: Boolean) {
     val caption = MaterialTheme.typography.bodySmall
     val quiet = MaterialTheme.colorScheme.onSurfaceVariant
     Column {
         Text(invite.neighborhoodName, fontWeight = FontWeight.SemiBold)
         invite.memberFamilies.firstOrNull()?.let { Text("Founding family: ${it.householdName}", style = caption, color = quiet) }
         if (invite.memberFamilies.size > 1) Text("Member families: ${invite.memberFamilies.joinToString(", ") { it.householdName }}", style = caption, color = quiet)
-        invite.status?.let { Text("Status: $it", style = caption) }
+        inviteStatusText(invite, received)?.let { Text(it, style = caption) }
     }
 }
 
