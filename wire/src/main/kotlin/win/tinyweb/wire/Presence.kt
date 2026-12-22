@@ -300,9 +300,16 @@ object EntryCode {
     private fun urlDecode(s: String): String =
         try { URLDecoder.decode(s, "UTF-8") } catch (e: Exception) { s }
 
-    private fun isValidNodeUrl(text: String): Boolean {
-        val lower = text.lowercase()
-        if (!lower.startsWith("http://") && !lower.startsWith("https://")) return false
+    /**
+     * The one rule for whether [text] may be accepted as a box address:
+     * only `https://` with a host. An `http://` address would run all API
+     * traffic with no certificate check at all, and the box listener is
+     * TLS-only, so no working setup depends on it. Every path that accepts
+     * a box address (entry codes, remote invite links, a typed neighborhood
+     * target) routes through this owner instead of copying the check.
+     */
+    fun isValidNodeUrl(text: String): Boolean {
+        if (!text.lowercase().startsWith("https://")) return false
         val afterScheme = text.substringAfter("://")
         val host = afterScheme.substringBefore('/').substringBefore('?').substringBefore(':')
         return host.isNotEmpty()
