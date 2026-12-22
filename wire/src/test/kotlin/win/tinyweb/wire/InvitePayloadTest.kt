@@ -26,15 +26,21 @@ class InvitePayloadTest {
         assertEquals(EntryRoute.Invite(node, inviteId), EntryCode.parse(payload))
         // Node URL with a path survives the round trip.
         assertEquals(
-            EntryRoute.Invite("http://box.local:8000/api", inviteId),
-            EntryCode.parse(EntryCode.inviteString("http://box.local:8000/api", inviteId)),
+            EntryRoute.Invite("https://box.local:8000/api", inviteId),
+            EntryCode.parse(EntryCode.inviteString("https://box.local:8000/api", inviteId)),
         )
     }
 
     @Test
     fun invitePayloadMissingInvIsRejected() {
-        expectInviteError("tinyweb://v1/invite?node=http://192.168.1.20:8000", EntryCodeError.MISSING_INVITE_ID)
-        expectInviteError("tinyweb://v1/invite?node=http://192.168.1.20:8000&inv=", EntryCodeError.MISSING_INVITE_ID)
+        expectInviteError("tinyweb://v1/invite?node=https://192.168.1.20:8000", EntryCodeError.MISSING_INVITE_ID)
+        expectInviteError("tinyweb://v1/invite?node=https://192.168.1.20:8000&inv=", EntryCodeError.MISSING_INVITE_ID)
+    }
+
+    @Test
+    fun invitePayloadHttpNodeIsRejected() {
+        expectInviteError("tinyweb://v1/invite?node=http://192.168.1.20:8000&inv=$inviteId", EntryCodeError.BAD_NODE)
+        expectInviteError("tinyweb://v1/invite?node=HTTP://box.local:8000/api&inv=$inviteId", EntryCodeError.BAD_NODE)
     }
 
     @Test
@@ -45,13 +51,13 @@ class InvitePayloadTest {
 
     @Test
     fun invitePayloadMalformedInvIsRejected() {
-        expectInviteError("tinyweb://v1/invite?node=http://192.168.1.20:8000&inv=abc123", EntryCodeError.BAD_INVITE_ID)
+        expectInviteError("tinyweb://v1/invite?node=https://192.168.1.20:8000&inv=abc123", EntryCodeError.BAD_INVITE_ID)
         expectInviteError(
-            "tinyweb://v1/invite?node=http://192.168.1.20:8000&inv=0123456789ABCDEF0123456789ABCDEF",
+            "tinyweb://v1/invite?node=https://192.168.1.20:8000&inv=0123456789ABCDEF0123456789ABCDEF",
             EntryCodeError.BAD_INVITE_ID,
         )
         expectInviteError(
-            "tinyweb://v1/invite?node=http://192.168.1.20:8000&inv=zzzz56789abcdef0123456789abcdef",
+            "tinyweb://v1/invite?node=https://192.168.1.20:8000&inv=zzzz56789abcdef0123456789abcdef",
             EntryCodeError.BAD_INVITE_ID,
         )
     }

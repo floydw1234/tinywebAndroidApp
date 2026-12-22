@@ -266,12 +266,29 @@ class PresenceTest {
 
     @Test
     fun entryCodeParsesSetupAndJoin() {
-        val setup = EntryCode.setupString("http://192.168.1.20:8000")
-        assertEquals(EntryRoute.Setup("http://192.168.1.20:8000"), EntryCode.parse(setup))
+        val setup = EntryCode.setupString("https://192.168.1.20:8000")
+        assertEquals(EntryRoute.Setup("https://192.168.1.20:8000"), EntryCode.parse(setup))
         val join = EntryCode.joinString("https://dev.tinyweb.win/api", "abc123")
         assertEquals(EntryRoute.Join("https://dev.tinyweb.win/api", "abc123"), EntryCode.parse(join))
         // Node URL with a path survives the round trip.
-        assertEquals(EntryRoute.Setup("http://box.local:8000/api"), EntryCode.parse(EntryCode.setupString("http://box.local:8000/api")))
+        assertEquals(EntryRoute.Setup("https://box.local:8000/api"), EntryCode.parse(EntryCode.setupString("https://box.local:8000/api")))
+    }
+
+    @Test
+    fun entryCodeRejectsHttpNodeUrls() {
+        // Only https:// box addresses are valid: an http:// address would
+        // run all API traffic with no certificate check at all.
+        expectError("tinyweb://v1/setup?node=http://192.168.1.20:8000", EntryCodeError.BAD_NODE)
+        expectError("tinyweb://v1/setup?node=HTTP://192.168.1.20:8000", EntryCodeError.BAD_NODE)
+        expectError("tinyweb://v1/setup?node=Http://box.local:8000/api", EntryCodeError.BAD_NODE)
+        expectError("tinyweb://v1/join?node=http://192.168.1.20:8000&code=abc123", EntryCodeError.BAD_NODE)
+        assertFalse(EntryCode.isValidNodeUrl("http://192.168.1.20:8000"))
+        assertFalse(EntryCode.isValidNodeUrl("HTTP://box.local"))
+        assertFalse(EntryCode.isValidNodeUrl(""))
+        assertFalse(EntryCode.isValidNodeUrl("https://"))
+        assertFalse(EntryCode.isValidNodeUrl("notaurl"))
+        assertTrue(EntryCode.isValidNodeUrl("https://192.168.1.20:8000"))
+        assertTrue(EntryCode.isValidNodeUrl("HTTPS://box.local:8000/api"))
     }
 
     @Test
@@ -290,7 +307,7 @@ class PresenceTest {
         expectError("tinyweb://v1/other?node=http://x", EntryCodeError.NOT_OUR_CODE)
         expectError("tinyweb://v1/setup", EntryCodeError.MISSING_NODE)
         expectError("tinyweb://v1/setup?node=notaurl", EntryCodeError.BAD_NODE)
-        expectError("tinyweb://v1/join?node=http://192.168.1.20:8000", EntryCodeError.MISSING_INVITE_CODE)
+        expectError("tinyweb://v1/join?node=https://192.168.1.20:8000", EntryCodeError.MISSING_INVITE_CODE)
         expectError("", EntryCodeError.EMPTY)
         expectError("   ", EntryCodeError.EMPTY)
     }
