@@ -98,6 +98,7 @@ class NeighborhoodController internal constructor(private val host: FeatureHost,
                         neighborhoodMembersError = null,
                     )
                 }
+                completePendingAdmissions(id, membersReply.can, members)
                 refreshHostPendingVisits()
             } catch (e: Exception) {
                 if (!currentFamily()) return@launch
@@ -219,6 +220,60 @@ class NeighborhoodController internal constructor(private val host: FeatureHost,
     }
 
     /**
+     * The founder-approval half of the join, owned by this phone (the
+     * only holder of the neighborhood founder's member key): sign the
+     * admit digest and POST it to the hood dataset's
+     * `/neighborhood/admit`, the only writer of the pending admission
+     * row. Re-issuing is safe: the endpoint refreshes a still-pending
+     * row (mirrors iOS `admitHousehold`).
+     */
+    private suspend fun admitHousehold(id: Identity, householdFounderHex: String, householdName: String) {
+        refuseIf(withContext(Dispatchers.IO) {
+            host.client().admitNeighborhoodMember(id, NeighborhoodFounding.admitBody(id, householdFounderHex, householdName, nowSeconds()))
+        })
+    }
+
+    /**
+     * Completion on load: an outgoing delivered invite that names a
+     * household with no member row in this hood yet is a
+     * half-finished invite action (the admission step is the retry,
+     * same owner, same step — not a second mechanism). Only the
+     * neighborhood founder's phone attempts it.
+     */
+    private suspend fun completePendingAdmissions(id: Identity, can: win.tinyweb.wire.Capabilities, members: List<NeighborhoodMemberRow>) {
+        if (Capability.APPROVE_FAMILIES !in can) return
+        val inbox = try {
+            withContext(Dispatchers.IO) { ties.clientAt(ties.primaryBase()).frontDoorInbox(id) }
+        } catch (_: Exception) {
+            return
+        }
+        var admittedAny = false
+        for (invite in inbox.outgoing) {
+            val founderHex = invite.invitedHouseholdFounderPubkey?.trim()?.ifEmpty { null } ?: continue
+            val name = invite.invitedHouseholdName?.trim()?.ifEmpty { null } ?: continue
+            if (invite.status != "delivered") continue
+            if (members.any { it.householdFounderPubkey.equals(founderHex, ignoreCase = true) }) continue
+            try {
+                admitHousehold(id, founderHex, name)
+                admittedAny = true
+            } catch (e: Exception) {
+                host.update {
+                    it.copy(foundingError = "An invite you sent names $name, but its admission did not complete, so that family cannot accept yet. ${e.message ?: remoteBoxMessage(e)}")
+                }
+                return
+            }
+        }
+        if (admittedAny) {
+            try {
+                val reply = withContext(Dispatchers.IO) { host.client().neighborhoodMembers(id) }
+                host.update { it.copy(neighborhoodMembers = reply.members, neighborhoodCan = reply.can) }
+            } catch (_: Exception) {
+                // The admission landed; the roster refresh can lag.
+            }
+        }
+    }
+
+    /**
      * Invites the family whose box is [rawTarget] to THIS neighborhood. Only
      * the address is asked for. The neighborhood is asked first who may
      * invite: the family's own box, which sends it, does not know.
@@ -244,6 +299,23 @@ class NeighborhoodController internal constructor(private val host: FeatureHost,
             built to ties.clientAt(ties.primaryBase()).inviteToNeighborhood(id, built.body)
         }
         refuseIf(reply.error)
+        // Founder admission, in the same action (mirrors iOS): when
+        // the invite reply names the invited household (the founding
+        // box learned it from the delivery response), this phone
+        // completes the approval the household's accept will check
+        // for. An invite naming no household (direct delivery
+        // failed; words transport) admits nobody and the words UX
+        // below stands unchanged. A failed admission after a sent
+        // invite is an honest error, never the success notice.
+        val invitedFounder = reply.invitedHouseholdFounderPubkey?.trim()?.ifEmpty { null }
+        val invitedName = reply.invitedHouseholdName?.trim()?.ifEmpty { null }
+        if (invitedFounder != null && invitedName != null) {
+            try {
+                admitHousehold(id, invitedFounder, invitedName)
+            } catch (e: Exception) {
+                throw BoxRefusal("The invite was sent to $target, but the admission did not complete, so that family cannot accept yet. ${e.message ?: remoteBoxMessage(e)}")
+            }
+        }
         if (reply.transport == "direct" && reply.delivered) {
             host.update { it.copy(foundingNotice = "Invite sent to $target. Delivered to their Front Door inbox. They can accept or decline there.") }
         } else {
