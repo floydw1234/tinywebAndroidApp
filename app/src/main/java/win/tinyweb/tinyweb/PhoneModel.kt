@@ -187,7 +187,16 @@ class PhoneModel(
     /** Puts another family on screen. The one leaving ends its live call and lobby and keeps its data. */
     fun switchFamily(id: String) {
         if (id == activeId || family(id) == null) return
-        _current.value.leaveScreen()
+        // Leaving a group call is the group-call controller's one act:
+        // it posts the left/ended note to the old family's box, then
+        // tears down locally. It must start before the screen leaves,
+        // because leaving the screen only tears down locally and the
+        // box would never be told. A 1:1 call needs no such step here:
+        // leaving the screen already ends it through its own machine,
+        // which signals the box on this phone's scope.
+        val leaving = _current.value
+        if (leaving.state.value.inGroupCall) leaving.groupCalls.leaveGroupCall()
+        leaving.leaveScreen()
         synchronized(lock) { activeId = id }
         persist()
         show(id)
