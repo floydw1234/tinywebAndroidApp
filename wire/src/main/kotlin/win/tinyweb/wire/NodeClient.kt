@@ -58,6 +58,7 @@ data class BeginResult(
     val expiresAt: Long,
     val status: String = "pending",
     val certHex: String = "",
+    /** The pin [NodeTlsPin] learned from the enroll handshake — not a raw reply hash. */
     val tlsCertSha256: String? = null,
 )
 data class EnrollStatusResult(val status: String, val memberHex: String?, val deviceHex: String?, val expiresAt: Long?)
@@ -156,6 +157,15 @@ class NodeClient(
             tlsCertSha256, lastObservedTlsCertSha256, jsonPin, lastSystemTrustPassed,
         )
     }
+
+    /**
+     * A first join's learned pin, required on HTTPS: [NodeTlsPin] fails it
+     * plainly when neither a system-trusted presented leaf nor the box's
+     * published fingerprint was learned. Cleartext has no certificate to
+     * learn, so the pin stays null there.
+     */
+    fun requireSetupPin(learned: String?): String? =
+        if (usesHttps()) NodeTlsPin.requireLearnedSetupPin(learned) else learned
 
     private fun openConnection(
         method: String, path: String, query: String,
@@ -1759,8 +1769,8 @@ class NodeClient(
         )
         if (!(code == 200)) throw httpFailure("remote redeem", bytes, code)
         val text = String(bytes, Charsets.UTF_8)
-        tlsPinFromResponse(text)
-        return RemoteInvite.parseRemoteRedeemResult(text)
+        val tlsPin = tlsPinFromResponse(text)
+        return RemoteInvite.parseRemoteRedeemResult(text).copy(tlsCertSha256 = tlsPin)
     }
 
     // ---- Parent monitoring (brief A2, read-only GETs only) + visibility (A3) ----
