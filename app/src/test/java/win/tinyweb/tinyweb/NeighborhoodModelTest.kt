@@ -176,6 +176,44 @@ class NeighborhoodModelTest {
         assertEquals(1, sentTo("/a/neighborhood/invite").size)
     }
 
+    /** Mirror of iOS `testInviteNamingHouseholdAdmitsInSameAction`:
+     * a household-naming invite reply produces exactly one admit
+     * POST to the hood dataset's `/neighborhood/admit` with the
+     * admit body fields; a reply naming no household produces no
+     * admit call. */
+    @Test
+    fun inviteNamingHouseholdAdmitsInSameAction() {
+        val a = family("Ay", "a", hood)
+        val invited = "bb".repeat(32)
+        answers["/a/family/roles"] = roles(a.id to "user")
+        answers["/a/d/hood/neighborhood/clan"] = clan(a.id, mayInvite = true)
+        answers["/a/d/hood/neighborhood/members"] = members(a.id)
+        answers["/a/d/hood/neighborhood/admit"] = """{"status":"pending"}"""
+        answers["/a/frontdoor/inbox"] = """{"incoming":[],"outgoing":[]}"""
+        answers["/a/neighborhood/invite"] =
+            """{"transport":"direct","delivered":true,"invited_household_founder_pubkey":"$invited","invited_household_name":"Joneses"}"""
+        val hoodModel = phone(Saved(listOf(a))).current.value.neighborhoodModel(hood)!!
+        hoodModel.hood.inviteFamilyToNeighborhood("https://other.test/api")
+        eventually("admission sent") { sentTo("/a/d/hood/neighborhood/admit").isNotEmpty() }
+        hoodModel.settled()
+        val admits = sentTo("/a/d/hood/neighborhood/admit")
+        assertEquals(1, admits.size)
+        val body = admits.single()
+        assertEquals(a.id, field(body, "neighborhood_founder_pubkey"))
+        assertEquals(invited, field(body, "household_founder_pubkey"))
+        assertEquals("Joneses", field(body, "household_name"))
+        assertNotNull(NodeClient.extractJsonLong(body, "admitted_at"))
+        assertEquals(128, field(body, "admit_signature")!!.length)
+        assertNull(hoodModel.state.value.foundingError)
+
+        // A reply naming no household (words transport) admits nobody.
+        answers["/a/neighborhood/invite"] = """{"transport":"words","delivered":false}"""
+        hoodModel.hood.inviteFamilyToNeighborhood("https://other2.test/api")
+        eventually("words to share") { hoodModel.state.value.foundingInvite != null }
+        hoodModel.settled()
+        assertEquals(1, sentTo("/a/d/hood/neighborhood/admit").size)
+    }
+
     @Test
     fun acceptingWhileSwitchingFamiliesJoinsTheFamilyThatAccepted() {
         val a = family("Ay", "a"); val b = family("Bee", "b")
