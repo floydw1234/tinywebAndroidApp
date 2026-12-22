@@ -490,8 +490,12 @@ class WatchController internal constructor(private val host: FeatureHost) {
     /** Pass the remote to another member; their device is resolved via the bulletin group. */
     fun passRemoteTo(member: NodeUser) = moveRemote { id ->
         val deviceHex = withContext(Dispatchers.IO) {
-            val bulletin = state.bulletin ?: return@withContext null
-            try { host.client().groupShareRecipients(id, bulletin.groupIdHex).devices.firstOrNull { it.first.equals(member.pubkeyHex, ignoreCase = true) }?.second } catch (e: Exception) { null }
+            val client = host.client()
+            try {
+                callDeviceHexForBulletinMember(client, id, member.pubkeyHex, state.bulletin?.groupIdHex) {
+                    bulletinGroup(client.groups(id))?.groupIdHex
+                }
+            } catch (e: Exception) { null }
         }
         if (deviceHex == null) {
             host.update { it.copy(tvRefusal = "We could not find ${member.username}'s phone in this family, so the remote cannot go to them yet.") }

@@ -432,6 +432,61 @@ fun isBulletinGroup(group: NodeGroup, bulletin: NodeGroup?): Boolean =
 fun bulletinGroup(groups: List<NodeGroup>): NodeGroup? = groups.firstOrNull { it.isBulletin }
 
 /**
+ * The one member-to-device lookup for calls, owned here next to
+ * [bulletinGroup]. Every call site resolves a member's phone through
+ * this resolver; no caller re-derives the lookup. The resolver is
+ * parameterized by group id, and each caller owns supplying its own
+ * group scope: 1:1 calls and passing the TV remote supply the bulletin
+ * (via [callDeviceHexForBulletinMember]), group calls supply their
+ * explicit group id (via [callDeviceHexForMember]). Never select the
+ * bulletin on a group call's behalf: that would borrow bulletin scope
+ * into an arbitrary group.
+ *
+ * Device-count choice, stated rather than inherited: the FIRST device
+ * the box lists for the member, in the box's distribution order. The
+ * call machines address exactly one device per member, so ringing
+ * every trusted device (the iPhone fan-out) would mean widening the
+ * call invite itself — a deliberate separate change, not a silent
+ * difference smuggled in here.
+ *
+ * Failure is honest: a miss returns null and the caller refuses, and
+ * box errors propagate to the caller's own error surface. There is no
+ * fallback roster (household devices include revoked rows and answer
+ * a different question).
+ */
+fun callDeviceHexForMember(client: NodeClient, identity: Identity, groupIdHex: String, memberHex: String): String? =
+    client.groupShareRecipients(identity, groupIdHex).devices
+        .firstOrNull { it.first.equals(memberHex, ignoreCase = true) }?.second
+
+/**
+ * The bulletin-scoped lookup for the callers that own bulletin scope
+ * (1:1 calls, TV remote passes). [knownBulletinGroupIdHex] is the
+ * caller's cached bulletin id, or null; [freshBulletinGroupIdHex]
+ * supplies `bulletinGroup(client.groups(identity))?.groupIdHex` from
+ * a fresh `GET /groups`, which the caller owns.
+ *
+ * On a share-recipients miss this retries exactly once after a fresh
+ * `GET /groups`: that fetch is what makes the box reconcile bulletin
+ * membership, so a member who just joined can be found on the retry.
+ * The retry belongs to the bulletin path only — ordinary groups are
+ * not reconciled by `GET /groups`, so an explicit-group lookup
+ * ([callDeviceHexForMember]) never retries. A second miss returns
+ * null; there is no loop and no fallback roster.
+ */
+fun callDeviceHexForBulletinMember(
+    client: NodeClient,
+    identity: Identity,
+    memberHex: String,
+    knownBulletinGroupIdHex: String?,
+    freshBulletinGroupIdHex: () -> String?,
+): String? {
+    val groupIdHex = knownBulletinGroupIdHex ?: freshBulletinGroupIdHex() ?: return null
+    callDeviceHexForMember(client, identity, groupIdHex, memberHex)?.let { return it }
+    val retryGroupIdHex = freshBulletinGroupIdHex() ?: return null
+    return callDeviceHexForMember(client, identity, retryGroupIdHex, memberHex)
+}
+
+/**
  * True when the full-screen group-call surface should show. Real
  * group calls keep that surface; the voice lobby (177/178) is a
  * separate session that never opens a call surface.

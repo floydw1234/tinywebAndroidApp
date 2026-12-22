@@ -320,12 +320,10 @@ class CallsController internal constructor(private val host: FeatureHost, privat
         host.scope.launch {
             try {
                 val deviceHex = withContext(Dispatchers.IO) {
-                    val bulletin = state.bulletin ?: host.client().groups(id).firstOrNull { g ->
-                        g.membersHex.map { h -> h.lowercase() }.sorted() == state.members.map { u -> u.pubkeyHex.lowercase() }.sorted()
+                    val client = host.client()
+                    callDeviceHexForBulletinMember(client, id, member.pubkeyHex, state.bulletin?.groupIdHex) {
+                        bulletinGroup(client.groups(id))?.groupIdHex
                     }
-                    val group = bulletin ?: state.bulletin ?: return@withContext null
-                    host.client().groupShareRecipients(id, group.groupIdHex).devices
-                        .firstOrNull { it.first.equals(member.pubkeyHex, ignoreCase = true) }?.second
                 }
                 if (deviceHex == null) {
                     host.update { it.copy(callError = "We could not find ${member.username}'s phone in this family, so the call cannot go through yet. Ask them to open TinyWeb, then try again.") }

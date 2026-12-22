@@ -219,6 +219,22 @@ class CallsModelTest {
         assertEquals(CallPhase.IDLE, state.call.phase)
     }
 
+    /**
+     * The fresh bulletin is picked by the box's flag, never by comparing
+     * member sets against the stale house roster: even with no bulletin
+     * known and nobody loaded, the call asks the bulletin's
+     * share-recipients (and only then refuses, when it has no device).
+     */
+    @Test
+    fun callingWithNoKnownBulletinAsksTheFreshBulletinShareRecipients() {
+        answers["/a/groups"] = """{"groups":[{"group_id":"${group.groupIdHex}","name":"Living Room","creator":"${me.id}","bulletin":true,"members":["${me.id}","${bea.memberHex()}"]}]}"""
+        answers["/a/groups/${group.groupIdHex}/share-recipients"] = """{"devices":[]}"""
+        on { model.calls.startCall(NodeUser(bea.memberHex(), "Bea"), video = false) }
+        eventually("told") { state.callError?.startsWith("We could not find Bea's phone in this family") == true }
+        assertTrue(server.asked.any { it == "GET /a/groups/${group.groupIdHex}/share-recipients" })
+        assertEquals(CallPhase.IDLE, state.call.phase)
+    }
+
     @Test
     fun aNeighborhoodHasNoCalls() {
         val maple = on { checkNotNull(model.neighborhoodModel(hood)) }
