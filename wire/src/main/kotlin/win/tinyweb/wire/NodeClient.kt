@@ -2013,6 +2013,15 @@ class NodeClient(
     fun inviteToNeighborhood(identity: Identity, body: String): NeighborhoodInviteReply =
         NeighborhoodFounding.parseInviteReply(postJson(identity, "/neighborhood/invite", body, "neighborhood invite"))
 
+    /**
+     * POST /neighborhood/admit (signed) on the hood dataset: the
+     * neighborhood founder admits a household. The admit endpoint
+     * is the only writer of the pending admission row. Returns
+     * the box's refusal, if any.
+     */
+    fun admitNeighborhoodMember(identity: Identity, body: String): String? =
+        extractJsonString(postJson(identity, "/neighborhood/admit", body, "neighborhood admit"), "error")
+
     /** POST /neighborhood/remove (signed). Returns the box's refusal, if any; so do the ones below. */
     fun removeNeighborhoodFamily(identity: Identity, body: String): String? =
         extractJsonString(postJson(identity, "/neighborhood/remove", body, "neighborhood remove"), "error")

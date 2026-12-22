@@ -70,8 +70,16 @@ data class FrontDoorInbox(
  */
 data class NeighborhoodPlace(val dataset: String?, val synced: Boolean, val error: String?)
 
-/** `POST /neighborhood/invite` reply. */
-data class NeighborhoodInviteReply(val transport: String?, val delivered: Boolean, val error: String?)
+/** `POST /neighborhood/invite` reply. The household fields name the
+ * invited family when the founding box learned them from the
+ * delivery response; both are absent when it could not. */
+data class NeighborhoodInviteReply(
+    val transport: String?,
+    val delivered: Boolean,
+    val error: String?,
+    val invitedHouseholdFounderPubkey: String? = null,
+    val invitedHouseholdName: String? = null,
+)
 
 /**
  * The full invitation the box reads (`parse_founding_payload`), shared by
@@ -361,6 +369,22 @@ object NeighborhoodFounding {
         NodeClient.extractJsonString(json, "transport"),
         NodeClient.extractJsonBool(json, "delivered") ?: false,
         NodeClient.extractJsonString(json, "error"),
+        NodeClient.extractJsonString(json, "invited_household_founder_pubkey")?.ifEmpty { null },
+        NodeClient.extractJsonString(json, "invited_household_name")?.ifEmpty { null },
+    )
+
+    /**
+     * `POST /neighborhood/admit`, by the neighborhood's founder
+     * (mirrors iOS `NeighborhoodFoundingCrypto.admitSignature`):
+     * the same admit digest and signing path as the founding
+     * self-admission in [foundBody], over another household.
+     */
+    fun admitBody(founder: Identity, householdFounderHex: String, householdName: String, admittedAt: Long): String = json(
+        "neighborhood_founder_pubkey" to founder.memberHex(),
+        "household_founder_pubkey" to householdFounderHex,
+        "household_name" to householdName,
+        "admitted_at" to admittedAt,
+        "admit_signature" to sign(admitDigest(founder.memberPubkey, key(householdFounderHex), householdName, admittedAt), founder),
     )
 
     /**
