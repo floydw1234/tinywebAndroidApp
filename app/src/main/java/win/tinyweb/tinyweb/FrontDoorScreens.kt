@@ -59,12 +59,15 @@ internal fun FrontDoorScreen(vm: AppViewModel, s: UiState) {
         val representsFamily = Capability.REPRESENT_FAMILY in s.houseCan
         val canFound = representsFamily && !vm.activeFamilyHasNeighborhood()
         if (canFound) FoundNeighborhoodCard(vm, s)
-        // One card per neighborhood, each sending as that one.
+        // One card per neighborhood, each sending as that one. The
+        // invite gate's single owner is NeighborhoodMembersViewState
+        // (via hood.membersViewState); this surface reads it and does
+        // not re-implement it.
         vm.neighborhoods().forEach { n ->
             androidx.compose.runtime.key(n.hoodBaseUrl) {
                 vm.neighborhoodModel(n.hoodBaseUrl)?.let { hood ->
                     val hoodState by hood.state.collectAsState()
-                    if (Capability.APPROVE_FAMILIES in hoodState.neighborhoodCan) {
+                    if (hood.hood.membersViewState(NeighborhoodMembersSurface.FRONT_DOOR).canInvite) {
                         Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(12.dp)) { NeighborhoodInvite(hood, hoodState) } }
                     }
                 }
@@ -187,44 +190,78 @@ private fun FrontDoorInviteRow(invite: win.tinyweb.wire.FrontDoorInvite) {
     }
 }
 
+/**
+ * Read-only member list for the neighborhood home: who is in the
+ * neighborhood, and nothing to manage. Invite, remove, withdraw and
+ * dissolve/forget live at the Front Door ([NeighborhoodMembersCard]);
+ * the gates are owned by [NeighborhoodMembersViewState], not here.
+ */
+@Composable
+internal fun NeighborhoodMemberListCard(vm: AppViewModel, s: UiState) {
+    LaunchedEffect(Unit) { vm.hood.loadNeighborhoodMembers() }
+    val viewState = vm.hood.membersViewState(NeighborhoodMembersSurface.NEIGHBORHOOD_HOME)
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Member families", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            s.neighborhoodMembersError?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+            if (viewState.members.isEmpty()) Text("No families on the member list yet.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            viewState.members.forEach { row ->
+                Column {
+                    Text(row.householdName, fontWeight = FontWeight.SemiBold)
+                    Text(row.status, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Member-family management at the Front Door: the same member list,
+ * plus invite, remove, withdraw and dissolve/forget wired to the
+ * existing [NeighborhoodController] actions. Which controls appear
+ * comes from [NeighborhoodMembersViewState] for the Front Door
+ * surface — no gate is re-implemented here.
+ */
 @Composable
 private fun NeighborhoodMembersCard(vm: AppViewModel, s: UiState) {
     var askForget by remember { mutableStateOf(false) }
-    val founded = Capability.APPROVE_FAMILIES in s.neighborhoodCan
-    val me = s.identity?.memberHex()
+    val viewState = vm.hood.membersViewState(NeighborhoodMembersSurface.FRONT_DOOR)
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Member families", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
             s.neighborhoodMembersError?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
             s.neighborhoodMembersNotice?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-            if (s.neighborhoodMembers.isEmpty()) Text("No families on the member list yet.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-            s.neighborhoodMembers.forEach { row ->
+            if (viewState.members.isEmpty()) Text("No families on the member list yet.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            viewState.members.forEach { row ->
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text(row.householdName, fontWeight = FontWeight.SemiBold)
                         Text(row.status, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    if (Capability.REMOVE in row.can && row.isCurrent && !row.householdFounderPubkey.equals(me, ignoreCase = true)) {
+                    if (viewState.canRemove(row)) {
                         TextButton(onClick = { vm.hood.removeNeighborhoodFamily(row) }, enabled = !s.isFoundingBusy) { Text("Remove", color = MaterialTheme.colorScheme.error) }
                     }
                 }
             }
-            if (s.neighborhoodMembers.any { it.status == "active" && Capability.WITHDRAW in it.can }) {
+            if (viewState.canWithdraw) {
                 OutlinedButton(onClick = { vm.hood.withdrawFromNeighborhood() }, enabled = !s.isFoundingBusy, modifier = Modifier.fillMaxWidth()) { Text("Withdraw our family") }
             }
-            // Always offered, whatever the box says: it needs no answer from it.
-            val forget = if (founded) "Dissolve neighborhood" else "Delete this neighborhood from this phone"
-            if (s.neighborhoodUrl != null) OutlinedButton(onClick = { askForget = true }, modifier = Modifier.fillMaxWidth()) {
-                Text(forget, color = MaterialTheme.colorScheme.error)
+            // Always offered at the Front Door, whatever the box says:
+            // it needs no answer from it. The state carries no title
+            // when this neighborhood is not on this phone.
+            viewState.forgetButtonTitle?.let { forget ->
+                OutlinedButton(onClick = { askForget = true }, modifier = Modifier.fillMaxWidth()) {
+                    Text(forget, color = MaterialTheme.colorScheme.error)
+                }
+                if (askForget) androidx.compose.material3.AlertDialog(
+                    onDismissRequest = { askForget = false },
+                    title = { Text(forget) },
+                    text = { Text("This removes the neighborhood from this phone only. Other families keep their neighborhood, and you can join again if you are invited.") },
+                    confirmButton = { TextButton(onClick = { askForget = false; vm.hood.forgetNeighborhoodLocally() }) { Text(forget, color = MaterialTheme.colorScheme.error) } },
+                    dismissButton = { TextButton(onClick = { askForget = false }) { Text("Cancel") } },
+                )
             }
-            if (askForget) androidx.compose.material3.AlertDialog(
-                onDismissRequest = { askForget = false },
-                title = { Text(forget) },
-                text = { Text("This removes the neighborhood from this phone only. Other families keep their neighborhood, and you can join again if you are invited.") },
-                confirmButton = { TextButton(onClick = { askForget = false; vm.hood.forgetNeighborhoodLocally() }) { Text(forget, color = MaterialTheme.colorScheme.error) } },
-                dismissButton = { TextButton(onClick = { askForget = false }) { Text("Cancel") } },
-            )
-            if (founded) { HorizontalDivider(); NeighborhoodInvite(vm, s) }
+            if (viewState.canInvite) { HorizontalDivider(); NeighborhoodInvite(vm, s) }
         }
     }
 }

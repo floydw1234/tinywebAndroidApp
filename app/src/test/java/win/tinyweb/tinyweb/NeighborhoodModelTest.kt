@@ -382,6 +382,51 @@ class NeighborhoodModelTest {
         assertEquals(host, field(body, "host_household_founder_pubkey"))
     }
 
+    /**
+     * The neighborhood home shows the member families but exposes no
+     * management; the Front Door exposes exactly the gated management
+     * actions, through the same model state (iOS
+     * `testHomeShowsMembersWithoutManagementFrontDoorHasIt`).
+     */
+    @Test
+    fun homeShowsMembersWithoutManagementFrontDoorHasIt() {
+        val a = family("Ay", "a", hood)
+        val other = "ee".repeat(32)
+        fun memberRow(founder: String, name: String, can: String) =
+            """{"household_founder_pubkey":"$founder","household_name":"$name","neighborhood_founder_pubkey":"${a.id}","status":"active","admitted_at":1,"admit_signature":"aa","capabilities":$can}"""
+        answers["/a/family/roles"] = roles(a.id to "founder")
+        answers["/a/d/hood/family/roles"] = """{"members":[],"residents":[]}"""
+        answers["/a/d/hood/neighborhood/clan"] = clan(a.id, mayInvite = true)
+        answers["/a/d/hood/neighborhood/members"] =
+            """{"capabilities":{"can_approve_families":true},"members":[${memberRow(a.id, "Mine", """{"can_remove":true,"can_withdraw":true}""")},${memberRow(other, "Others", """{"can_remove":true}""")}],"count":2}"""
+        answers["/a/d/hood/neighborhood/visits"] = """{"visits":[]}"""
+        val home = phone(Saved(listOf(a))).current.value
+        eventually("family roles") { home.state.value.familyRoles.any { it.memberHex == a.id } }
+        home.openNeighborhood(hood)
+        val open = home.openNeighborhood.value!!
+        open.hood.loadNeighborhoodMembers()
+        eventually("members") { open.state.value.neighborhoodMembers.isNotEmpty() }
+
+        val homeState = open.hood.membersViewState(NeighborhoodMembersSurface.NEIGHBORHOOD_HOME)
+        assertEquals(listOf("Mine", "Others"), homeState.members.map { it.householdName })
+        assertFalse(homeState.showsManagement)
+        assertTrue(homeState.removableMembers.isEmpty())
+        assertFalse(homeState.canInvite)
+        assertFalse(homeState.canWithdraw)
+        assertNull(homeState.forgetButtonTitle)
+        for (row in homeState.members) assertFalse(homeState.canRemove(row))
+
+        val doorState = open.hood.membersViewState(NeighborhoodMembersSurface.FRONT_DOOR)
+        assertEquals(listOf("Mine", "Others"), doorState.members.map { it.householdName })
+        assertTrue(doorState.showsManagement)
+        assertEquals("remove is for other families, never your own", listOf("Others"), doorState.removableMembers.map { it.householdName })
+        assertTrue(doorState.canRemove(doorState.members.last()))
+        assertFalse(doorState.canRemove(doorState.members.first()))
+        assertTrue(doorState.canInvite)
+        assertTrue(doorState.canWithdraw)
+        assertEquals("Dissolve neighborhood", doorState.forgetButtonTitle)
+    }
+
     @Test
     fun withTheFamilyFounderUnknownNoKnockIsSent() {
         val a = family("Ay", "a", hood)
