@@ -11,7 +11,6 @@ import win.tinyweb.wire.Hex
 import win.tinyweb.wire.NeighborhoodUrls
 import win.tinyweb.wire.Identity
 import win.tinyweb.wire.NodeClient
-import win.tinyweb.wire.NodeTlsPin
 import win.tinyweb.wire.HumanError
 import win.tinyweb.wire.RemoteInvite
 import win.tinyweb.wire.RemoteInviteLinkCodec
@@ -70,11 +69,10 @@ class JoiningController internal constructor(private val host: FeatureHost, priv
         val bootstrap = NodeClient(nodeUrl, BuildConfig.TW_DEV_KEY)
         val (fresh, count) = bootstrap.setupStatus()
         check(fresh && count == 0) { "This box is already set up. Joining happens in person — ask a parent in the family to let you in." }
-        var pin = bootstrap.tlsPinFromResponse(null)
-        if (pin == null) {
-            val info = bootstrap.nodeInfo()
-            pin = bootstrap.tlsPinFromResponse("""{"tls_cert_sha256":"${info.tlsCertSha256.orEmpty()}"}""")
-        }
+        // First join: the founder POST below must not go to an unvetted box.
+        // The shared probe (also used before a remote redeem consumes its
+        // invite) learns a trusted leaf or the published fingerprint.
+        var pin = bootstrap.requireSetupPin(bootstrap.learnSetupPin())
         val c = NodeClient(nodeUrl, BuildConfig.TW_DEV_KEY, pin)
         val (recoveryPub, recoverySec) = Crypto.generateEd25519Keypair()
         c.setupFounder(id, recoveryPub)
@@ -102,8 +100,9 @@ class JoiningController internal constructor(private val host: FeatureHost, priv
         // even if advertising started under an earlier begin.
         pendingPresence.begin(id, result.code)
         android.util.Log.i(BLE_LOG_TAG, "join flow: enroll begin succeeded inviteIdPrefix=${inviteId?.take(8)} status=${result.status} expiresAt=${result.expiresAt} (pairing code kept off the log)")
-        val observedPin = c.tlsPinFromResponse(null)
-        val pin = NodeTlsPin.pinAfterReply(observedPin, result.tlsCertSha256) ?: observedPin
+        // BeginResult's pin is already the owner's learned pin for this
+        // handshake; a reply hash alone never creates one here.
+        val pin = c.requireSetupPin(result.tlsCertSha256)
         val fam = Family(
             id.copy(enrolled = false, nodeBaseUrl = nodeUrl),
             null,
@@ -309,7 +308,9 @@ class JoiningController internal constructor(private val host: FeatureHost, priv
                     val wordKey = RemoteInvite.wordKey(link.inviteId, trimmedWords)
                     val result = c.remoteRedeem(joiner, link.inviteId, Hex.encode(wordKey))
                     if (!result.isEnrolled) throw IllegalStateException("The family box sent an incomplete reply. Try again.")
-                    val pin = c.tlsPinFromResponse(null)
+                    // remoteRedeem learned and required this pin before its
+                    // POST consumed the invite; the reply itself carries none.
+                    val pin = c.requireSetupPin(result.tlsCertSha256)
                     Family(joiner.copy(enrolled = true, nodeBaseUrl = nodeBase), null, tlsCertSha256 = pin, kind = FamilyKind.fromNodeBase(nodeBase))
                 }
                 fam.lastEntered["__init__"] = System.currentTimeMillis() / 1000

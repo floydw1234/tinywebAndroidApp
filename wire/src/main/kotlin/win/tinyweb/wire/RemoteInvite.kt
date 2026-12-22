@@ -103,6 +103,8 @@ data class RemoteRedeemResult(
     val householdId: String? = null,
     val remote: Boolean = false,
     val remoteAdded: Boolean = false,
+    /** The pin [NodeTlsPin] learned before the redeem POST (published fingerprint or trusted leaf) — never a reply hash. */
+    val tlsCertSha256: String? = null,
 ) {
     val isEnrolled: Boolean get() = status == "enrolled"
 }

@@ -19,10 +19,14 @@ class TlsPinTest {
         assertNull(NodeTlsPin.normalizePin(null))
     }
 
-    @Test fun resolvePinPrefersJsonThenObservedThenStoredWhenPinFallback() {
-        assertEquals(pinA, NodeTlsPin.resolvePin(null, pinA, pinA))
-        assertEquals(pinA, NodeTlsPin.resolvePin(null, pinA, null))
+    @Test fun resolvePinUntrustedLearnsPublishedOnlyAndKeepsEstablishedPin() {
+        // resolvePin is the untrusted-handshake path: the published hash
+        // wins over the presented leaf, and an unvetted leaf alone learns
+        // nothing. An established pin stands either way.
+        assertEquals(pinA, NodeTlsPin.resolvePin(null, pinB, pinA))
+        assertNull(NodeTlsPin.resolvePin(null, pinA, null))
         assertEquals(pinA, NodeTlsPin.resolvePin(pinA, null, null))
+        assertEquals(pinA, NodeTlsPin.resolvePin(pinA, pinA, null))
     }
 
     @Test fun verifiedRotationOnPublicRouteTracksObservedPin() {
@@ -94,10 +98,47 @@ class TlsPinTest {
         )
     }
 
-    @Test fun learnedSetupPinPrefersPresentedOverPublished() {
-        assertEquals(pinB, NodeTlsPin.learnedSetupPin(pinB, pinA))
-        assertEquals(pinA, NodeTlsPin.learnedSetupPin(null, pinA))
-        assertNull(NodeTlsPin.learnedSetupPin(null, null))
+    @Test fun learnedSetupPinFromTrustedHandshakeLearnsPresentedLeaf() {
+        assertEquals(pinB, NodeTlsPin.learnedSetupPin(pinB, pinA, systemTrustPassed = true))
+        assertEquals(pinB, NodeTlsPin.learnedSetupPin(pinB, null, systemTrustPassed = true))
+        // No leaf captured on a trusted route: the published hash still learns.
+        assertEquals(pinA, NodeTlsPin.learnedSetupPin(null, pinA, systemTrustPassed = true))
+    }
+
+    @Test fun learnedSetupPinFromUntrustedHandshakeLearnsPublishedOnly() {
+        assertEquals(pinA, NodeTlsPin.learnedSetupPin(pinB, pinA, systemTrustPassed = false))
+        assertEquals(pinA, NodeTlsPin.learnedSetupPin(null, pinA, systemTrustPassed = false))
+    }
+
+    @Test fun learnedSetupPinUntrustedWithNoPublishedLearnsNothing() {
+        assertNull(NodeTlsPin.learnedSetupPin(pinB, null, systemTrustPassed = false))
+        assertNull(NodeTlsPin.learnedSetupPin(null, null, systemTrustPassed = false))
+        assertNull(NodeTlsPin.learnedSetupPin("junk", null, systemTrustPassed = false))
+    }
+
+    @Test fun pinAfterTlsResponseAppliesSetupRuleOnFirstJoin() {
+        // Trusted first join: the presented leaf is the setup pin.
+        assertEquals(
+            pinB,
+            NodeTlsPin.pinAfterTlsResponse(null, pinB, null, systemTrustPassed = true),
+        )
+        // Untrusted first join: the published fingerprint, never the leaf.
+        assertEquals(
+            pinA,
+            NodeTlsPin.pinAfterTlsResponse(null, pinB, pinA, systemTrustPassed = false),
+        )
+        // Untrusted with nothing published: no pin is saved.
+        assertNull(NodeTlsPin.pinAfterTlsResponse(null, pinB, null, systemTrustPassed = false))
+    }
+
+    @Test fun requireLearnedSetupPinFailsPlainlyWhenNothingLearned() {
+        assertEquals(pinA, NodeTlsPin.requireLearnedSetupPin(pinA))
+        try {
+            NodeTlsPin.requireLearnedSetupPin(null)
+            error("expected TlsPinException")
+        } catch (e: TlsPinException) {
+            assertEquals(NodeTlsPin.NO_SETUP_PIN_MESSAGE, e.message)
+        }
     }
 
     @Test fun pinAfterReplyNeverCreatesOrReplacesPin() {
@@ -110,6 +151,11 @@ class TlsPinTest {
         assertFalse(msg.contains("scanned"))
         assertFalse(msg.contains("setup code"))
         assertTrue(NodeTlsPin.MISMATCH_PLAIN_MESSAGE.contains("does not match this family's box"))
+    }
+
+    @Test fun humanErrorSurfacesNoSetupPin() {
+        val msg = HumanError.forThrowable(TlsPinException(NodeTlsPin.NO_SETUP_PIN_MESSAGE))
+        assertEquals(NodeTlsPin.NO_SETUP_PIN_MESSAGE, msg)
     }
 
     @Test fun humanErrorSurfacesPinMismatch() {

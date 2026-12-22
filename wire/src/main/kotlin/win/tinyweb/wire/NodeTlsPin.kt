@@ -27,6 +27,8 @@ object NodeTlsPin {
         "The box at this address does not match this family's box. Try again in a moment, or check the box address with a family member."
     const val UNPARSABLE_CERTIFICATE_MESSAGE: String =
         "Could not reach the box to check it. Try again in a moment."
+    const val NO_SETUP_PIN_MESSAGE: String =
+        "Could not check this box, so this phone did not join. Try again in a moment, or check the box address with a family member."
 
     enum class PinDecision {
         NOT_APPLICABLE,
@@ -65,9 +67,24 @@ object NodeTlsPin {
         return if (expected == actual) PinDecision.ACCEPT else PinDecision.REJECT_MISMATCH
     }
 
-    /** Pin learned at setup: presented leaf wins; published hash is fallback only. */
-    fun learnedSetupPin(presented: String?, published: String?): String? =
-        normalizePin(presented) ?: normalizePin(published)
+    /**
+     * Pin learned at setup (mirrors iOS `TlsPinning.learnedSetupPin`, where the
+     * presented leaf only exists after a trusted capture): the presented leaf
+     * may be saved only when its handshake passed system trust. When system
+     * trust failed, nothing presented is recorded and the box's published
+     * fingerprint is the learned pin; with neither, nothing is learned.
+     */
+    fun learnedSetupPin(presented: String?, published: String?, systemTrustPassed: Boolean): String? =
+        if (systemTrustPassed) normalizePin(presented) ?: normalizePin(published)
+        else normalizePin(published)
+
+    /**
+     * A first join on an HTTPS box must end with a learned pin: the learned
+     * pin itself, or a plain failure when neither a trusted presented leaf
+     * nor a published fingerprint exists. Never an unvetted leaf.
+     */
+    fun requireLearnedSetupPin(learned: String?): String =
+        normalizePin(learned) ?: throw TlsPinException(NO_SETUP_PIN_MESSAGE)
 
     /** Reply `tls_cert_sha256` never creates or replaces a stored pin. */
     fun pinAfterReply(existing: String?, reply: String?): String? = normalizePin(existing)
@@ -101,12 +118,14 @@ object NodeTlsPin {
         val afterReply = pinAfterReply(stored, json)
         if (systemTrustPassed) {
             verifiedRotationPin(stored, observed, systemTrustPassed)?.let { return it }
-            return afterReply ?: learnedSetupPin(observed, json)
+            return afterReply ?: learnedSetupPin(observed, json, systemTrustPassed = true)
         }
         if (stored != null && observed != null && stored != observed) {
             throw TlsPinException(MISMATCH_PLAIN_MESSAGE)
         }
-        return afterReply ?: learnedSetupPin(observed, json) ?: observed ?: stored
+        // Untrusted handshake: an established pin stands; a first join learns
+        // only the published fingerprint, never the presented leaf.
+        return afterReply ?: learnedSetupPin(observed, json, systemTrustPassed = false)
     }
 
     /** @deprecated Prefer [pinAfterTlsResponse]; kept for tests calling the old name. */
