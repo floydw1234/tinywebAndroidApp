@@ -21,9 +21,12 @@ class BoxShareWiringTest {
         assertTrue(vm.contains("Chat.fetchGroupShareRecipientsForNewSession"))
         assertTrue(vm.contains("Chat.distributeSessionShares"))
         assertTrue(!vm.contains("ShareRecipientSet(emptyList(), emptyList())"))
-        // Read-only device lookups keep reading only the device pairs.
-        assertTrue(vm.contains("groupShareRecipients(id, bulletin.groupIdHex).devices"))
-        assertTrue(vm.contains("groupShareRecipients(id, group.groupIdHex).devices"))
-        assertTrue(vm.contains("groupShareRecipients(me, groupHex).devices"))
+        // Read-only call device lookups go through the one shared
+        // resolver (which reads only the device pairs); no call site
+        // re-derives the member-to-device lookup.
+        assertTrue(vm.contains("callDeviceHexForBulletinMember(client, id, member.pubkeyHex, state.bulletin?.groupIdHex)"))
+        assertTrue(vm.contains("callDeviceHexForMember(host.client(), me, groupHex, plan.peerMemberHex)"))
+        assertTrue(!vm.contains("groupShareRecipients(id, bulletin.groupIdHex)"))
+        assertTrue(!vm.contains("groupShareRecipients(me, groupHex)"))
     }
 }

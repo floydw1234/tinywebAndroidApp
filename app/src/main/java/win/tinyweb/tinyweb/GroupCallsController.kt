@@ -440,8 +440,7 @@ class GroupCallsController internal constructor(private val host: FeatureHost, p
         host.scope.launch {
             try {
                 val deviceHex = withContext(Dispatchers.IO) {
-                    host.client().groupShareRecipients(me, groupHex).devices
-                        .firstOrNull { it.first.equals(plan.peerMemberHex, ignoreCase = true) }?.second
+                    callDeviceHexForMember(host.client(), me, groupHex, plan.peerMemberHex)
                 }
                 if (deviceHex == null) {
                     android.util.Log.w(CALL_LOG_TAG, "group call: no phone found for a participant; pair not started")
