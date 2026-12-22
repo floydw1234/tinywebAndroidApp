@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Delete
@@ -270,12 +271,27 @@ internal fun LivingRoomScreen(vm: AppViewModel, s: UiState) {
             }
         }
         s.bulletin?.let { b ->
-            Card(onClick = { vm.chats.openGroupChat(b) }, modifier = Modifier.fillMaxWidth()) { Column(Modifier.padding(14.dp)) {
-                Text(ClanSpaces.bulletinLabel(vm.isClan(), b.name), fontWeight = FontWeight.SemiBold); Text(if (vm.isClan()) "Everyone in the neighborhood" else "Everyone in the family")
-            } }
+            // The group chat is a tile like the photo wall
+            // (Dec 22, 2026), not a chat shown on this screen:
+            // tapping it opens the one chat surface
+            // (ChatsController.openGroupChat -> Screen.CHAT).
+            // The tile carries the same unread count the house
+            // card shows (s.badges, cleared by openGroupChat).
+            GlassRoomCard(onClick = { vm.chats.openGroupChat(b) }, modifier = Modifier.fillMaxWidth()) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = null, modifier = Modifier.size(28.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(ClanSpaces.bulletinLabel(vm.isClan(), b.name), fontWeight = FontWeight.SemiBold)
+                        Text(if (vm.isClan()) "Everyone in the neighborhood" else "Everyone in the family")
+                        val unread = s.badges[b.groupIdHex.lowercase()] ?: 0
+                        if (unread > 0) Text("$unread new", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+                    }
+                    Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
             // No voice lobby in the living room (William,
             // Nov 20, 2026): the lobby lives in the game
-            // room only. The bulletin card above is chat.
+            // room only. The bulletin tile above opens chat.
         } ?: Text(if (vm.isClan()) "No bulletin board yet. The neighborhood's box sets it up, and it will appear here once it's ready." else "No family chat yet. Your family box sets it up, and it will appear here once it's ready.")
         Text("Other groups", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
         s.groups.filter { it.groupIdHex != s.bulletin?.groupIdHex }.forEach { g ->
