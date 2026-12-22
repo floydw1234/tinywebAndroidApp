@@ -50,7 +50,7 @@ class NeighborhoodMembersViewStateTest {
             hasLocalNeighborhood = true,
             surface = NeighborhoodMembersSurface.NEIGHBORHOOD_HOME,
         )
-        assertEquals(members, home.members)
+        assertEquals(members.filter { it.status != "removed" }, home.members)
         assertFalse(home.showsManagement)
         assertTrue(home.removableMembers.isEmpty())
         assertFalse(home.canInvite)
@@ -70,7 +70,7 @@ class NeighborhoodMembersViewStateTest {
             hasLocalNeighborhood = true,
             surface = NeighborhoodMembersSurface.FRONT_DOOR,
         )
-        assertEquals(members, door.members)
+        assertEquals(members.filter { it.status != "removed" }, door.members)
         assertTrue(door.showsManagement)
         // Remove is for other families (active or pending), never
         // your own and never one already removed.
@@ -94,6 +94,29 @@ class NeighborhoodMembersViewStateTest {
         assertFalse(noInvite.canInvite)
         assertFalse(noInvite.canWithdraw)
         assertEquals("Delete this neighborhood from this phone", noInvite.forgetButtonTitle)
+    }
+
+    @Test
+    fun removedFamiliesAreHiddenOnBothSurfaces() {
+        val roster = listOf(
+            row("e".repeat(64), "Active", "active", Capability.REMOVE),
+            row("f".repeat(64), "Pending", "pending", Capability.REMOVE),
+            row("0".repeat(64), "Removed", "removed", Capability.REMOVE),
+        )
+        for (surface in NeighborhoodMembersSurface.entries) {
+            val state = NeighborhoodMembersViewState.make(
+                members = roster,
+                neighborhoodCan = Capabilities(setOf(Capability.APPROVE_FAMILIES)),
+                myPubkeyHex = me,
+                canWithdraw = true,
+                forgetButtonTitle = "Dissolve neighborhood",
+                hasLocalNeighborhood = true,
+                surface = surface,
+            )
+            assertEquals(listOf("Active", "Pending"), state.members.map { it.householdName })
+            assertTrue(state.members.none { it.status == "removed" })
+            assertTrue(state.removableMembers.none { it.status == "removed" })
+        }
     }
 
     @Test

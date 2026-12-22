@@ -417,9 +417,12 @@ data class NeighborhoodMembersViewState(
             hasLocalNeighborhood: Boolean,
             surface: NeighborhoodMembersSurface,
         ): NeighborhoodMembersViewState {
+            // Removed families are hidden everywhere the member list is
+            // shown; their tombstone stays in the stored roster.
+            val displayMembers = members.filter { it.status != "removed" }
             if (surface != NeighborhoodMembersSurface.FRONT_DOOR) {
                 return NeighborhoodMembersViewState(
-                    members = members,
+                    members = displayMembers,
                     removableMembers = emptyList(),
                     canInvite = false,
                     canWithdraw = false,
@@ -428,8 +431,8 @@ data class NeighborhoodMembersViewState(
                 )
             }
             return NeighborhoodMembersViewState(
-                members = members,
-                removableMembers = members.filter { row ->
+                members = displayMembers,
+                removableMembers = displayMembers.filter { row ->
                     Capability.REMOVE in row.can &&
                         !row.householdFounderPubkey.equals(myPubkeyHex, ignoreCase = true) &&
                         row.isCurrent
