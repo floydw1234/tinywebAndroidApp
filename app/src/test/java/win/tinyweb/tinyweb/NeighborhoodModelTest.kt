@@ -168,6 +168,12 @@ class NeighborhoodModelTest {
         elmModel.hood.inviteFamilyToNeighborhood("https://other.test")
         eventually("refused") { elmModel.state.value.foundingError == "Only the neighborhood founder can send invites." }
         assertEquals(1, sentTo("/a/neighborhood/invite").size)
+
+        // An http:// typed box address is turned away by the one box-address
+        // owner (EntryCode.isValidNodeUrl) before anything is sent.
+        elmModel.hood.inviteFamilyToNeighborhood("http://other.test/api")
+        eventually("http refused") { elmModel.state.value.foundingError == "That box address is not an https:// box address. Check the address and try again." }
+        assertEquals(1, sentTo("/a/neighborhood/invite").size)
     }
 
     @Test

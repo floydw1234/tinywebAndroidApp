@@ -14,6 +14,7 @@ import win.tinyweb.wire.NodeClient
 import win.tinyweb.wire.HumanError
 import win.tinyweb.wire.Neighborhood
 import win.tinyweb.wire.NeighborhoodGuestVisit
+import win.tinyweb.wire.EntryCode
 
 /** One neighborhood, seen from this family: its member families, its street, knocks and visits. */
 class NeighborhoodController internal constructor(private val host: FeatureHost, private val ties: NeighborhoodTies, private val actions: NeighborhoodActions) {
@@ -224,6 +225,7 @@ class NeighborhoodController internal constructor(private val host: FeatureHost,
      */
     fun inviteFamilyToNeighborhood(rawTarget: String) = actions.run({ copy(foundingError = it) }) { id ->
         val target = NeighborhoodUrls.normalize(rawTarget).ifEmpty { refuse("Enter the other family’s box address.") }
+        if (!EntryCode.isValidNodeUrl(target)) refuse("That box address is not an https:// box address. Check the address and try again.")
         if (!state.isClanSpace()) refuse("Choose which neighborhood to invite them to.")
         val hoodBase = ties.baseUrl()
         host.update { it.copy(foundingInvite = null) }
