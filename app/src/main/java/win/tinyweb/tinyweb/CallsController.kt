@@ -4,6 +4,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import win.tinyweb.wire.Hex
@@ -427,6 +428,10 @@ class CallsController internal constructor(private val host: FeatureHost, privat
                 if (phone.hasCallElsewhere()) { kotlinx.coroutines.delay(2000); continue }
                 try {
                     val rows = withContext(Dispatchers.IO) { host.client().callSignals(id, callSince) }
+                    // The blocking fetch outlives cancellation: a poll
+                    // stopped while fetching (family left the screen) must
+                    // feed nothing, or it re-rings a call just ended.
+                    if (!isActive) break
                     val machine = ensureCallMachine()
                     if (machine != null) {
                         val now = System.currentTimeMillis() / 1000
@@ -488,6 +493,10 @@ class CallsController internal constructor(private val host: FeatureHost, privat
                     "push: wake open check saw ${rows.size} signal(s), ${rows.count { it.kind == Calls.KIND_INVITE }} invite(s) for call=${callIdHex.take(8)}",
                 )
                 val m = ensureCallMachine() ?: return@launch
+                // The fetch outlives a stop: if the machine this wake
+                // opened for was ended and replaced meanwhile (family
+                // left the screen), this stale wake rings nothing.
+                if (m !== machine) return@launch
                 if (m.snapshot.phase != CallPhase.IDLE || phone.hasCallElsewhere()) return@launch
                 // K31: never replay the box's full signal history into
                 // the state machine here. An earlier invite in that
