@@ -293,7 +293,7 @@ class JoiningController internal constructor(private val host: FeatureHost, priv
             return
         }
         val nodeBase = link.nodeBase
-        if (nodeBase.isNullOrBlank() || !(nodeBase.startsWith("http://") || nodeBase.startsWith("https://"))) {
+        if (nodeBase == null || !EntryCode.isValidNodeUrl(nodeBase)) {
             host.update {
                 it.copy(remoteJoinError = "That link does not say where the family box is. Paste the whole link and try again.")
             }

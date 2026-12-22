@@ -38,8 +38,7 @@
         android:allowBackup="false"
         android:label="TinyWeb"
         android:supportsRtl="true"
-        android:theme="@style/Theme.TinyWeb"
-        android:usesCleartextTraffic="true">
+        android:theme="@style/Theme.TinyWeb">
         <activity
             android:name=".MainActivity"
             android:exported="true"

@@ -56,6 +56,20 @@ class JoiningModelTest {
     }
 
     private fun phone(saved: Saved) = on { PhoneModel(app, saved, main) }
+
+    // Entry codes now accept only https:// box addresses (EntryCode.isValidNodeUrl
+    // is the one owner in wire Presence.kt), and the fake box here is loopback
+    // http, so post-acceptance flows inject the route a successful scan would
+    // have produced, through the same withScannedEntryRoute transition the scan
+    // uses. Http rejection itself is covered in wire PresenceTest /
+    // InvitePayloadTest and in aScannedHttpBoxAddressIsTurnedAway below.
+    private fun scanned(phone: PhoneModel, route: EntryRoute) {
+        val field = AppViewModel::class.java.getDeclaredField("_state")
+        field.isAccessible = true
+        @Suppress("UNCHECKED_CAST")
+        val flow = field.get(phone.model) as kotlinx.coroutines.flow.MutableStateFlow<UiState>
+        flow.value = flow.value.withScannedEntryRoute(route)
+    }
     private val PhoneModel.model get() = current.value
     private val PhoneModel.state get() = current.value.state.value
     private fun sentTo(path: String) = server.sent.filter { it.first == path }.map { it.second }
@@ -66,9 +80,7 @@ class JoiningModelTest {
         answers["/b/setup/status"] = """{"fresh":true,"member_count":0}"""
         answers["/b/node/info"] = """{"tls_cert_sha256":"${"ab".repeat(32)}"}"""
         answers["/b/setup/founder"] = "{}"
-        on { phone.model.joining.handleScannedEntryCode("tinyweb://v1/setup?node=" + java.net.URLEncoder.encode(newBox, "UTF-8")) }
-        eventually("ready") { phone.state.setupFresh == true && phone.state.entryRoute is EntryRoute.Setup && !phone.state.busy }
-        assertEquals("This box is ready to set up your family.", phone.state.notice)
+        on { scanned(phone, EntryRoute.Setup(newBox)) }
         on { phone.model.joining.submitScannedEntry(" Bee ") }
         eventually("in") { saved.families.size == 2 }
         val fam = saved.families.last()
@@ -82,12 +94,21 @@ class JoiningModelTest {
 
     @Test
     fun aBoxThatIsAlreadySetUpTurnsSetupAway() {
-        val phone = phone(Saved(emptyList()))
+        val saved = Saved(emptyList()); val phone = phone(saved)
         answers["/b/setup/status"] = """{"fresh":false,"member_count":3}"""
+        on { scanned(phone, EntryRoute.Setup(newBox)) }
+        on { phone.model.joining.submitScannedEntry("Bee") }
+        eventually("turned away") { phone.state.error?.contains("already set up") == true && !phone.state.busy }
+        assertTrue(saved.families.isEmpty())
+    }
+
+    @Test
+    fun aScannedHttpBoxAddressIsTurnedAway() {
+        val phone = phone(Saved(listOf(me)))
+        on { phone.model.joining.openEntryScanner() }
         on { phone.model.joining.handleScannedEntryCode("tinyweb://v1/setup?node=" + java.net.URLEncoder.encode(newBox, "UTF-8")) }
-        eventually("turned away") { phone.state.setupFresh == false }
         assertNull(phone.state.entryRoute)
-        assertTrue(phone.state.notice!!.startsWith("This box is already set up."))
+        assertEquals("That code does not say where your family box is. Ask for a fresh code and try again.", phone.state.scanMessage)
     }
 
     @Test
@@ -105,7 +126,7 @@ class JoiningModelTest {
         val phone = phone(saved)
         answers["/b/enroll/begin"] = """{"code":"PAIR","device_cert":"aa","status":"pending","expires_at":99}"""
         answers["/b/enroll/status"] = """{"status":"pending","expires_at":99}"""
-        on { phone.model.joining.handleScannedEntryCode(EntryCode.inviteString(newBox, "77".repeat(16))) }
+        on { scanned(phone, EntryRoute.Invite(newBox, "77".repeat(16))) }
         on { phone.model.joining.submitScannedEntry("Bee") }
         eventually("waiting") { phone.state.screen == Screen.PENDING }
         return phone
@@ -188,11 +209,16 @@ class JoiningModelTest {
         assertEquals("Enter your name.", other.state.remoteJoinError)
         on { other.model.joining.submitRemoteRedeem(words.take(2) + "", "Dee") }
         assertEquals("Enter all three words.", other.state.remoteJoinError)
+        // The link's box address is the fake box's loopback http:// address, so
+        // the one box-address owner (EntryCode.isValidNodeUrl) now turns the
+        // redeem away before any traffic: only https:// links may redeem.
+        // A successful redeem over the wire is covered at NodeClient level in
+        // wire RemoteInviteTest.
         answers["/a/enroll/remote-redeem"] = """{"status":"enrolled"}"""
         on { other.model.joining.submitRemoteRedeem(words, "Dee") }
-        eventually("in") { theirs.families.isNotEmpty() }
-        assertTrue(theirs.families.single().identity.enrolled)
-        assertEquals("${server.url}/a", theirs.families.single().identity.nodeBaseUrl)
+        assertEquals("That link does not say where the family box is. Paste the whole link and try again.", other.state.remoteJoinError)
+        assertTrue(theirs.families.isEmpty())
+        assertTrue(sentTo("/a/enroll/remote-redeem").isEmpty())
 
         answers["/a/enroll/remote-invite/cancel"] = """{"status":"cancelled"}"""
         on { phone.model.remoteInvites.cancelRemoteInvite() }
