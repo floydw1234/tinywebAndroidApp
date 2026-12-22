@@ -167,6 +167,26 @@ class NodeClient(
     fun requireSetupPin(learned: String?): String? =
         if (usesHttps()) NodeTlsPin.requireLearnedSetupPin(learned) else learned
 
+    /**
+     * The one setup-pin probe, shared by the founder and remote-redeem
+     * flows: a pin this client has already learned (a system-trusted
+     * presented leaf, or an established pin) stands; otherwise the box's
+     * published fingerprint is fetched via `GET /node/info` through this
+     * same client and handed to [NodeTlsPin] as the published input.
+     * Returns what the owner learned, or null when neither a trusted leaf
+     * nor a published fingerprint exists. Cleartext has no certificate to
+     * learn, so it probes nothing and returns null.
+     */
+    fun learnSetupPin(): String? {
+        if (!usesHttps()) return null
+        var pin = tlsPinFromResponse(null)
+        if (pin == null) {
+            val info = nodeInfo()
+            pin = tlsPinFromResponse("""{"tls_cert_sha256":"${info.tlsCertSha256.orEmpty()}"}""")
+        }
+        return pin
+    }
+
     private fun openConnection(
         method: String, path: String, query: String,
         identity: Identity?, body: ByteArray?, contentType: String?,
@@ -1756,8 +1776,15 @@ class NodeClient(
      * POST /enroll/remote-redeem (UNSIGNED: the word key is the
      * authorization). The joiner's key is bound here, at redemption;
      * on success this phone is enrolled automatically.
+     *
+     * The setup pin is learned and required BEFORE this POST, through
+     * [learnSetupPin] on this same client: the redeem reply carries no
+     * `tls_cert_sha256`, so nothing can be learned from it, and a failure
+     * to learn must never strand an already-consumed invite. The result's
+     * pin is that pre-learned, owner-resolved pin — never a reply hash.
      */
     fun remoteRedeem(joiner: Identity, inviteIdHex: String, wordKeyHex: String): RemoteRedeemResult {
+        val setupPin = requireSetupPin(learnSetupPin())
         val cert = joiner.deviceCertificate(System.currentTimeMillis() / 1000)
         val body = RemoteInvite.remoteRedeemBody(
             inviteIdHex, wordKeyHex, joiner.memberHex(), joiner.deviceHex(),
@@ -1769,8 +1796,7 @@ class NodeClient(
         )
         if (!(code == 200)) throw httpFailure("remote redeem", bytes, code)
         val text = String(bytes, Charsets.UTF_8)
-        val tlsPin = tlsPinFromResponse(text)
-        return RemoteInvite.parseRemoteRedeemResult(text).copy(tlsCertSha256 = tlsPin)
+        return RemoteInvite.parseRemoteRedeemResult(text).copy(tlsCertSha256 = setupPin)
     }
 
     // ---- Parent monitoring (brief A2, read-only GETs only) + visibility (A3) ----

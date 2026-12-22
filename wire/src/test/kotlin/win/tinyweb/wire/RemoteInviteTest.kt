@@ -1,6 +1,8 @@
 package win.tinyweb.wire
 
 import com.sun.net.httpserver.HttpServer
+import com.sun.net.httpserver.HttpsConfigurator
+import com.sun.net.httpserver.HttpsServer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -8,7 +10,13 @@ import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
 import java.net.InetSocketAddress
+import java.nio.file.Files
+import java.nio.file.Paths
+import java.security.KeyStore
+import java.security.cert.X509Certificate
 import java.util.concurrent.atomic.AtomicReference
+import javax.net.ssl.KeyManagerFactory
+import javax.net.ssl.SSLContext
 
 /** Remote invites: field-for-field vs api.rs + identity.rs vectors (same vectors as iOS RemoteInviteTests). */
 class RemoteInviteTest {
@@ -308,6 +316,107 @@ class RemoteInviteTest {
         assertTrue(seen[0].body.contains("\"invite_id\":\"${"00".repeat(16)}\""))
         assertTrue(seen[0].body.contains("\"display_name\":\"Alex\""))
         assertTrue(seen[0].body.contains("\"device_cert\":"))
+    }
+
+    // -- Remote redeem over HTTPS with a self-signed (untrusted) box cert --
+
+    /**
+     * Serves `/node/info` and `/enroll/remote-redeem` over HTTPS from a
+     * self-signed cert, so every handshake fails system trust. The redeem
+     * reply deliberately carries no `tls_cert_sha256`, as the box sends.
+     * Hands the block the base URL, the requests seen in order, and the
+     * fingerprint of the leaf the server actually presents.
+     */
+    private fun withHttpsRedeemServer(
+        publishedPin: String?,
+        block: (String, MutableList<Seen>, String) -> Unit,
+    ) {
+        val dir = Files.createTempDirectory("tw-redeem-tls-test")
+        val ksPath = dir.resolve("server.p12")
+        val keytool = Paths.get(System.getProperty("java.home"), "bin", "keytool").toString()
+        val gen = ProcessBuilder(
+            keytool, "-genkeypair", "-alias", "server", "-keyalg", "RSA", "-keysize", "2048",
+            "-validity", "365", "-dname", "CN=localhost", "-ext", "SAN=dns:localhost,ip:127.0.0.1",
+            "-keystore", ksPath.toString(), "-storetype", "PKCS12",
+            "-storepass", "changeit", "-keypass", "changeit",
+        ).redirectErrorStream(true).start()
+        val genOut = gen.inputStream.readBytes().toString(Charsets.UTF_8)
+        assertEquals("keytool failed: $genOut", 0, gen.waitFor())
+        val ks = KeyStore.getInstance("PKCS12")
+        Files.newInputStream(ksPath).use { ks.load(it, "changeit".toCharArray()) }
+        val presentedPin = NodeTlsPin.sha256Hex(ks.getCertificate("server") as X509Certificate)
+        val kmf = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm())
+        kmf.init(ks, "changeit".toCharArray())
+        val ssl = SSLContext.getInstance("TLS")
+        ssl.init(kmf.keyManagers, null, null)
+
+        val seen = mutableListOf<Seen>()
+        val server = HttpsServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.httpsConfigurator = HttpsConfigurator(ssl)
+        server.createContext("/") { ex ->
+            val reqBody = ex.requestBody.readBytes().toString(Charsets.UTF_8)
+            val entry = Seen(ex.requestMethod, ex.requestURI.path, reqBody, ex.requestHeaders.getFirst("X-Signature"))
+            synchronized(seen) { seen.add(entry) }
+            val (code, body) = when (entry.path) {
+                "/node/info" -> 200 to if (publishedPin != null) {
+                    """{"status":"healthy","service":"tinyweb","tls_cert_sha256":"$publishedPin"}"""
+                } else {
+                    """{"status":"healthy","service":"tinyweb","tls_cert_sha256":null}"""
+                }
+                "/enroll/remote-redeem" ->
+                    200 to """{"status":"enrolled","role":"user","membership_kind":"resident","household_id":"h1","remote":true,"remote_added":true}"""
+                else -> 404 to """{"error":"not found"}"""
+            }
+            val bytes = body.toByteArray(Charsets.UTF_8)
+            ex.responseHeaders.set("Content-Type", "application/json")
+            ex.sendResponseHeaders(code, bytes.size.toLong())
+            ex.responseBody.use { it.write(bytes) }
+        }
+        server.start()
+        try {
+            block("https://127.0.0.1:${server.address.port}", seen, presentedPin)
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun remoteRedeemOnUntrustedHandshakeWithNoPinInReplyCompletesWithPublishedPinFromNodeInfo() {
+        val publishedPin = "a".repeat(64)
+        withHttpsRedeemServer(publishedPin) { base, seen, presentedPin ->
+            // The published fingerprint is not the presented leaf, so only
+            // the published input can produce it as the saved pin.
+            assertFalse(publishedPin == presentedPin)
+            val joiner = Identity.generate("Alex")
+            val client = NodeClient(base)
+            val result = client.remoteRedeem(joiner, "00".repeat(16), "ab".repeat(32))
+            assertTrue(result.isEnrolled)
+            assertEquals("h1", result.householdId)
+            // The handshake really was untrusted, and the presented leaf
+            // really was observed — yet neither became the saved pin.
+            assertFalse(client.lastSystemTrustPassed)
+            assertEquals(presentedPin, client.lastObservedTlsCertSha256)
+            assertEquals(publishedPin, result.tlsCertSha256)
+            assertEquals(publishedPin, client.requireSetupPin(result.tlsCertSha256))
+            // The published fingerprint was fetched before the redeem POST
+            // consumed the invite.
+            assertEquals(listOf("/node/info", "/enroll/remote-redeem"), seen.map { it.path })
+        }
+    }
+
+    @Test
+    fun remoteRedeemWithNoLearnablePinFailsBeforeRedeemPostConsumesInvite() {
+        withHttpsRedeemServer(null) { base, seen, _ ->
+            val joiner = Identity.generate("Alex")
+            try {
+                NodeClient(base).remoteRedeem(joiner, "00".repeat(16), "ab".repeat(32))
+                fail("expected TlsPinException")
+            } catch (e: TlsPinException) {
+                assertEquals(NodeTlsPin.NO_SETUP_PIN_MESSAGE, e.message)
+            }
+            // The redeem POST was never sent, so the invite stays unconsumed.
+            assertEquals(listOf("/node/info"), seen.map { it.path })
+        }
     }
 
     @Test
