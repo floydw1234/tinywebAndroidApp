@@ -40,6 +40,33 @@ object NeighborhoodUrls {
         normalize(nodeBaseUrl).substringAfter("/d/", "").substringBefore('/').takeIf { it.isNotEmpty() }
 }
 
+/** One neighborhood the family's box says the family is in (`GET /family/neighborhoods`). */
+data class FamilyNeighborhood(
+    /** The neighborhood's name on that box, as in `/d/<dataset>`. */
+    val dataset: String,
+    val name: String,
+) {
+    companion object {
+        private val LIST = Regex("\"neighborhoods\"\\s*:\\s*\\[")
+
+        /**
+         * The whole list or a failure, never part of it: whatever is not in
+         * the list is taken off the phone.
+         */
+        fun parseList(json: String): List<FamilyNeighborhood> {
+            check(LIST.containsMatchIn(json)) { INCOMPLETE }
+            return NodeClient.extractJsonObjects(json, "neighborhoods").map { row ->
+                FamilyNeighborhood(
+                    dataset = checkNotNull(NodeClient.extractJsonString(row, "dataset")?.ifEmpty { null }) { INCOMPLETE },
+                    name = NodeClient.extractJsonString(row, "name").orEmpty(),
+                )
+            }
+        }
+
+        private const val INCOMPLETE = "The family box sent an incomplete list of neighborhoods. Try again."
+    }
+}
+
 /** One invitation in a family founder's Front Door inbox (`founding_invite_json`). */
 data class FrontDoorInvite(
     val inviteId: String,
@@ -160,8 +187,12 @@ object NeighborhoodFounding {
     fun admitDigest(neighborhoodFounder: ByteArray, householdFounder: ByteArray, admittedAt: Long): ByteArray =
         Crypto.sha256(domain("TWNBHADMIT"), neighborhoodFounder, householdFounder, Digests.u64leBytes(admittedAt))
 
-    fun acceptDigest(neighborhoodFounder: ByteArray, householdFounder: ByteArray, acceptedAt: Long): ByteArray =
-        Crypto.sha256(domain("TWNBHACCEPT"), neighborhoodFounder, householdFounder, Digests.u64leBytes(acceptedAt))
+    /**
+     * Also names the box the family lives on, so every other box of the
+     * neighborhood can check which one speaks for this family.
+     */
+    fun acceptDigest(neighborhoodFounder: ByteArray, neighborhoodName: String, householdFounder: ByteArray, boxNode: ByteArray, acceptedAt: Long): ByteArray =
+        Crypto.sha256(domain("TWNBHACCEPT"), neighborhoodFounder, hashed(neighborhoodName), householdFounder, boxNode, Digests.u64leBytes(acceptedAt))
 
     fun removeDigest(neighborhoodFounder: ByteArray, householdFounder: ByteArray, removedAt: Long): ByteArray =
         Crypto.sha256(domain("TWNBHREMOVE"), neighborhoodFounder, householdFounder, Digests.u64leBytes(removedAt))
@@ -172,40 +203,31 @@ object NeighborhoodFounding {
     fun declineDigest(neighborhoodFounder: ByteArray, householdFounder: ByteArray, inviteId: String, declinedAt: Long): ByteArray =
         Crypto.sha256(domain("TWNBHDECLIN"), neighborhoodFounder, householdFounder, hashed(inviteId), Digests.u64leBytes(declinedAt))
 
-    /** Members are sorted by key and deduplicated before they are counted and hashed. */
-    fun rosterDigest(householdFounder: ByteArray, members: List<ByteArray>, updatedAt: Long): ByteArray {
-        require(householdFounder.size == 32 && members.all { it.size == 32 }) { "Invalid key." }
-        val sorted = members.map { Hex.encode(it) }.distinct().sorted().map { Hex.decode(it) }
-        return Crypto.sha256(
-            domain("TWNBHROSTER"), householdFounder, Digests.u64leBytes(sorted.size.toLong()),
-            *sorted.toTypedArray(), Digests.u64leBytes(updatedAt),
-        )
-    }
-
     // ---- Signed request bodies ----
 
-    /** `POST /neighborhoods/create`: the founding family founds, admits and accepts itself in one. */
-    fun foundBody(founder: Identity, neighborhoodName: String, householdName: String, foundedAt: Long): String = json(
+    /**
+     * `POST /neighborhoods/create`: the founding family founds, admits and
+     * accepts itself in one. [boxNodeHex] is this family's own box.
+     */
+    fun foundBody(founder: Identity, neighborhoodName: String, boxNodeHex: String, foundedAt: Long): String = json(
         "neighborhood_name" to neighborhoodName,
         "household_id" to founder.memberHex(),
-        "founding_household_name" to householdName,
         "founded_at" to foundedAt,
         "signature" to sign(foundDigest(founder.memberPubkey, founder.memberHex(), neighborhoodName, foundedAt), founder),
         "admit_signature" to sign(admitDigest(founder.memberPubkey, founder.memberPubkey, foundedAt), founder),
-        "accept_signature" to sign(acceptDigest(founder.memberPubkey, founder.memberPubkey, foundedAt), founder),
+        "accept_signature" to sign(acceptDigest(founder.memberPubkey, neighborhoodName, founder.memberPubkey, key(boxNodeHex), foundedAt), founder),
     )
 
     /**
-     * `POST /frontdoor/inbox/accept`. It carries the family's signed
-     * roster, so the neighborhood knows who lives there from the start.
+     * `POST /frontdoor/inbox/accept`. [boxNodeHex] is this family's own
+     * box: the neighborhood asks it who lives there.
      */
-    fun acceptBody(founder: Identity, invite: FrontDoorInvite, acceptedAt: Long, roles: List<NodeFamilyRole>, rosterUpdatedAt: Long): String = json(
+    fun acceptBody(founder: Identity, invite: FrontDoorInvite, boxNodeHex: String, acceptedAt: Long): String = json(
         "invite_id" to invite.inviteId,
         "accepted_at" to acceptedAt,
         "accept_signature" to sign(
-            acceptDigest(key(invite.neighborhoodFounderPubkey), founder.memberPubkey, acceptedAt), founder,
+            acceptDigest(key(invite.neighborhoodFounderPubkey), invite.neighborhoodName, founder.memberPubkey, key(boxNodeHex), acceptedAt), founder,
         ),
-        "family_roster" to signedRoster(founder, roles, rosterUpdatedAt),
     )
 
     /** `POST /frontdoor/inbox/decline`. */
@@ -233,27 +255,6 @@ object NeighborhoodFounding {
         "removed_at" to removedAt,
         "signature" to sign(withdrawDigest(key(neighborhoodFounderHex), householdFounder.memberPubkey, removedAt), householdFounder),
     )
-
-    /** Who a family's roster names: everyone who lives there, always its founder, never a helper. */
-    fun rosterMembers(roles: List<NodeFamilyRole>, founderHex: String): List<String> =
-        (roles.filterNot { it.isHelper }.map { it.memberHex } + founderHex).map { Hex.encode(key(it)) }.distinct().sorted()
-
-    /** `POST /neighborhood/roster`: this family's current members, signed by its founder. */
-    fun rosterBody(founder: Identity, roles: List<NodeFamilyRole>, updatedAt: Long): String = json(
-        "household_founder_pubkey" to founder.memberHex(),
-        "family_roster" to signedRoster(founder, roles, updatedAt),
-    )
-
-    private fun signedRoster(founder: Identity, roles: List<NodeFamilyRole>, updatedAt: Long): RawJson {
-        val members = rosterMembers(roles, founder.memberHex())
-        return RawJson(
-            json(
-                "member_pubkeys" to RawJson(members.joinToString(",", "[", "]") { "\"$it\"" }),
-                "updated_at" to updatedAt,
-                "signature" to sign(rosterDigest(founder.memberPubkey, members.map { Hex.decode(it) }, updatedAt), founder),
-            ),
-        )
-    }
 
     // ---- Invitations ----
 
@@ -401,10 +402,9 @@ object NeighborhoodFounding {
      * the same admit digest and signing path as the founding
      * self-admission in [foundBody], over another household.
      */
-    fun admitBody(founder: Identity, householdFounderHex: String, householdName: String, admittedAt: Long): String = json(
+    fun admitBody(founder: Identity, householdFounderHex: String, admittedAt: Long): String = json(
         "neighborhood_founder_pubkey" to founder.memberHex(),
         "household_founder_pubkey" to householdFounderHex,
-        "household_name" to householdName,
         "admitted_at" to admittedAt,
         "admit_signature" to sign(admitDigest(founder.memberPubkey, key(householdFounderHex), admittedAt), founder),
     )

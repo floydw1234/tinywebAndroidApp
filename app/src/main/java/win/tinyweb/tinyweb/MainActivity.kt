@@ -28,6 +28,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.background
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.launch
 import win.tinyweb.tinyweb.ui.theme.TinyWebTheme
 import win.tinyweb.wire.CallPhase
 
@@ -66,14 +70,32 @@ class MainActivity : ComponentActivity() {
             }
         }
         handleWakeIntent(intent)
+        handleNoticeIntent(intent)
         handleRemoteIntent(intent)
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                try {
+                    phone.current.collect { Notices.onScreen(applicationContext, it.familyId) }
+                } finally {
+                    Notices.offScreen()
+                }
+            }
+        }
     }
 
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
         handleWakeIntent(intent)
+        handleNoticeIntent(intent)
         handleRemoteIntent(intent)
+    }
+
+    /** A tapped notification opens the family it came from. */
+    private fun handleNoticeIntent(intent: android.content.Intent?) {
+        val familyId = intent?.getStringExtra(Notices.EXTRA_FAMILY_ID) ?: return
+        intent.removeExtra(Notices.EXTRA_FAMILY_ID)
+        phone.switchFamily(familyId)
     }
 
     /** A remote-invite link opened with the app hands its link text to the joiner card (paste stays the reliable path). */
@@ -95,7 +117,7 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun TinyWebApp(phone: PhoneModel) {
     val vm by phone.current.collectAsState()
-    // K24: call wake notifications need POST_NOTIFICATIONS on Android 13+;
+    // K24: notifications need POST_NOTIFICATIONS on Android 13+;
     // requested once, in the same launcher style as the other permissions.
     val notifContext = androidx.compose.ui.platform.LocalContext.current
     val notifLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
@@ -103,6 +125,7 @@ fun TinyWebApp(phone: PhoneModel) {
     ) { /* Refused stays refused: calls still ring in-app while TinyWeb is open. */ }
     androidx.compose.runtime.LaunchedEffect(Unit) {
         CallWakeNotifier.ensureChannel(notifContext)
+        Notices.ensureChannel(notifContext)
         if (android.os.Build.VERSION.SDK_INT >= 33 &&
             androidx.core.content.ContextCompat.checkSelfPermission(notifContext, android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED
         ) {

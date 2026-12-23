@@ -26,6 +26,7 @@ import win.tinyweb.wire.NodeAnnouncement
 import win.tinyweb.wire.NodeChore
 import win.tinyweb.wire.NodeFamilyRole
 import win.tinyweb.wire.FamilyMonitoring
+import win.tinyweb.wire.FamilyNeighborhood
 import win.tinyweb.wire.HouseholdMemberDevices
 import win.tinyweb.wire.GroupSessions
 import win.tinyweb.wire.FrontDoorInbox
@@ -384,9 +385,6 @@ data class UiState(
     val foundingInvite: BuiltNeighborhoodInvite? = null,
     val frontDoorInbox: FrontDoorInbox? = null,
     val frontDoorInboxError: String? = null,
-    /** The family changed but a neighborhood was not told; shown with Retry. */
-    val rosterPushError: String? = null,
-    val isRosterPushing: Boolean = false,
 ) {
     val identity: Identity? get() = families.getOrNull(activeFamily)?.identity
 }
@@ -997,7 +995,6 @@ class AppViewModel(
     private inner class BesidePeople : BesideThePeople {
         override fun keepRoles(roles: List<NodeFamilyRole>) = this@AppViewModel.keepRoles(roles)
         override fun visibilityReply(client: NodeClient, id: Identity) = familyVisibilityReply(client, id)
-        override suspend fun pushRoster() = frontDoor.pushFamilyRosterInternal()
         override suspend fun loadFlagCounts(id: Identity) = monitoring.loadMonitoringFlagCountsInternal(id)
     }
 
@@ -1010,7 +1007,6 @@ class AppViewModel(
     private inner class WhileLettingIn : BesideLettingIn {
         override fun boxUrl() = nodeUrlFor()
         override suspend fun loadHouseNow() = loadHouseInternal()
-        override suspend fun pushRoster() = frontDoor.pushFamilyRosterInternal()
         override fun askAgainIfRefused(e: Exception) = this@AppViewModel.askAgainIfRefused(e)
     }
 
@@ -1037,9 +1033,6 @@ class AppViewModel(
         override fun primaryBase() = NeighborhoodUrls.primaryBase(baseUrl())
         override fun clientAt(base: String) = this@AppViewModel.clientAt(base)
         override fun householdFounder() = this@AppViewModel.householdFounder()
-        override fun isFamilyFounder() = this@AppViewModel.isFamilyFounder()
-        override fun keepRoles(roles: List<NodeFamilyRole>) = this@AppViewModel.keepRoles(roles)
-        override fun neighborhoods() = this@AppViewModel.neighborhoods()
         override fun savedName(url: String) = home?.neighborhoods()?.firstOrNull { it.hoodBaseUrl == url }?.name
         override fun reloadMembers(url: String) { neighborhoodModel(url)?.hood?.loadNeighborhoodMembers() }
         override fun reloadFrontDoor() = (home ?: this@AppViewModel).frontDoor.loadFrontDoorInbox()
@@ -1094,6 +1087,8 @@ class AppViewModel(
                 return@launch
             }
             reread("roles") { it.familyRoles(id) }?.let { read -> _state.update { it.copy(familyRoles = read) } }
+            val before = neighborhoods()
+            reread("neighborhoods") { it.familyNeighborhoods(id) }?.let { keepNeighborhoods(before, it) }
             reread("chores") { it.chores(id) }?.let { read -> _state.update { it.copy(chores = read.rows, choresCan = read.can) } }
             reread("house settings") { it.householdConfigFull(id) }?.let { read -> _state.update { it.copy(houseCan = read.can) } }
             reread("remote invites") { it.remoteAdd(id) }?.let { read -> _state.update { it.copy(remoteAddEnabled = read.enabled, remoteAddCan = read.can) } }
@@ -1126,6 +1121,19 @@ class AppViewModel(
         _state.update { it.copy(familyRoles = roles) }
         val now = myFamilyRoleRow(roles, me)
         if (before != null && (before.role != now?.role || before.membershipKind != now.membershipKind)) refreshPermissions()
+    }
+
+    /**
+     * The neighborhoods the family's box just listed replace the ones saved
+     * here. If this phone founded, joined or left one while the box was
+     * being asked, the answer is already old and is dropped; the next
+     * refresh asks again.
+     */
+    private fun keepNeighborhoods(before: List<NeighborhoodMembership>, listed: List<FamilyNeighborhood>) {
+        fun urls(all: List<NeighborhoodMembership>) = all.map { it.hoodBaseUrl }
+        val box = boxUrl()
+        if (family()?.let { it.withNeighborhoods(box, listed) == it } != false) return
+        updateFamily { if (urls(it.neighborhoods) == urls(before)) it.withNeighborhoods(box, listed) else it }
     }
 
     private fun surface(e: Exception) {
@@ -1245,6 +1253,16 @@ class AppViewModel(
                         datasetKind = full?.datasetKind ?: it.datasetKind,
                         houseCan = full?.can ?: it.houseCan,
                     )
+                }
+            },
+            HouseStep("Neighborhoods", idempotent = true) neighborhoods@{
+                if (home == null) {
+                    val before = neighborhoods()
+                    val listed = try { c.familyNeighborhoods(id) } catch (e: NodeHttpException) {
+                        // A box from before it kept this list: the phone's own stays.
+                        if (e.statusCode == 404) return@neighborhoods else throw e
+                    }
+                    keepNeighborhoods(before, listed)
                 }
             },
             HouseStep("Bulletin", idempotent = true) {

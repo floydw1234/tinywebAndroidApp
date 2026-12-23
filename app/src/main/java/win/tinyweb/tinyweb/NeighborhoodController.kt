@@ -227,9 +227,9 @@ class NeighborhoodController internal constructor(private val host: FeatureHost,
      * row. Re-issuing is safe: the endpoint refreshes a still-pending
      * row (mirrors iOS `admitHousehold`).
      */
-    private suspend fun admitHousehold(id: Identity, householdFounderHex: String, householdName: String) {
+    private suspend fun admitHousehold(id: Identity, householdFounderHex: String) {
         refuseIf(withContext(Dispatchers.IO) {
-            host.client().admitNeighborhoodMember(id, NeighborhoodFounding.admitBody(id, householdFounderHex, householdName, nowSeconds()))
+            host.client().admitNeighborhoodMember(id, NeighborhoodFounding.admitBody(id, householdFounderHex, nowSeconds()))
         })
     }
 
@@ -259,7 +259,7 @@ class NeighborhoodController internal constructor(private val host: FeatureHost,
             if (invite.status != "delivered" && !(invite.awaitsFounder && invite.transport == "direct")) continue
             if (members.any { it.householdFounderPubkey.equals(founderHex, ignoreCase = true) }) continue
             try {
-                admitHousehold(id, founderHex, name)
+                admitHousehold(id, founderHex)
                 admittedAny = true
             } catch (e: Exception) {
                 host.update {
@@ -313,10 +313,9 @@ class NeighborhoodController internal constructor(private val host: FeatureHost,
         // below stands unchanged. A failed admission after a sent
         // invite is an honest error, never the success notice.
         val invitedFounder = reply.invitedHouseholdFounderPubkey?.trim()?.ifEmpty { null }
-        val invitedName = reply.invitedHouseholdName?.trim()?.ifEmpty { null }
-        if (invitedFounder != null && invitedName != null) {
+        if (invitedFounder != null) {
             try {
-                admitHousehold(id, invitedFounder, invitedName)
+                admitHousehold(id, invitedFounder)
             } catch (e: Exception) {
                 throw BoxRefusal("The invite was sent to $target, but the admission did not complete, so that family is not in yet. ${e.message ?: remoteBoxMessage(e)}")
             }

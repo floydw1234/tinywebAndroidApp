@@ -10,13 +10,13 @@ data class ClanConfig(
     val neighborhoodName: String,
     val neighborhoodFounderPubkey: String,
     val householdId: String,
-    val foundingHouseholdName: String,
     val foundedAt: Long,
     val signature: String,
 )
 
 data class NeighborhoodMemberRow(
     val householdFounderPubkey: String,
+    /** What the family calls itself now, or [Neighborhood.UNKNOWN_FAMILY]. */
     val householdName: String,
     val neighborhoodFounderPubkey: String,
     val status: String,
@@ -63,18 +63,19 @@ data class NeighborhoodGuestVisit(
 
 object Neighborhood {
 
+    /** A family whose own box has not said its name to this one yet. */
+    const val UNKNOWN_FAMILY = "A family"
+
     fun parseClanConfig(obj: String): ClanConfig? {
         val name = NodeClient.extractJsonString(obj, "neighborhood_name") ?: return null
         val founder = NodeClient.extractJsonString(obj, "neighborhood_founder_pubkey") ?: return null
         val householdId = NodeClient.extractJsonString(obj, "household_id") ?: return null
-        val foundingName = NodeClient.extractJsonString(obj, "founding_household_name") ?: ""
         val foundedAt = NodeClient.extractJsonLong(obj, "founded_at") ?: return null
         val sig = NodeClient.extractJsonString(obj, "signature") ?: return null
         return ClanConfig(
             neighborhoodName = name,
             neighborhoodFounderPubkey = founder,
             householdId = householdId,
-            foundingHouseholdName = foundingName,
             foundedAt = foundedAt,
             signature = sig,
         )
@@ -82,7 +83,7 @@ object Neighborhood {
 
     fun parseMemberRow(obj: String): NeighborhoodMemberRow? {
         val founder = NodeClient.extractJsonString(obj, "household_founder_pubkey") ?: return null
-        val name = NodeClient.extractJsonString(obj, "household_name") ?: return null
+        val name = NodeClient.extractJsonString(obj, "household_name")?.trim()?.ifEmpty { null } ?: UNKNOWN_FAMILY
         val nf = NodeClient.extractJsonString(obj, "neighborhood_founder_pubkey") ?: return null
         val status = NodeClient.extractJsonString(obj, "status") ?: return null
         val admittedAt = NodeClient.extractJsonLong(obj, "admitted_at") ?: return null

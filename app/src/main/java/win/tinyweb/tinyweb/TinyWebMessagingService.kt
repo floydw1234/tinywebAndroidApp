@@ -11,7 +11,8 @@ import win.tinyweb.wire.NodeClient
  * FCM service (K24, wake reliability K27). Token rotation re-registers
  * with the family box; a {"kind":"call-wake"} data message asks the box
  * for this device's pending call signals and raises the incoming call
- * only when a live invite is actually waiting — never a fake call.
+ * only when a live invite is actually waiting — never a fake call. A
+ * {"kind":"notice"} asks the boxes what is new instead ([Notices]).
  *
  * Locked/asleep path: this Firebase version's messaging service has
  * no goAsync()-style handle, and returning from [onMessageReceived]
@@ -33,36 +34,37 @@ class TinyWebMessagingService : FirebaseMessagingService() {
 
     override fun onMessageReceived(remoteMessage: RemoteMessage) {
         val data = remoteMessage.data
-        if (!CallWake.isCallWake(data)) {
-            Log.i(PUSH_LOG_TAG, "push: ignoring a push that is not a call wake (kind=${data[CallWake.DATA_KIND_KEY]})")
-            return
+        val handle: () -> Unit = when {
+            CallWake.isCallWake(data) -> ::handleCallWake
+            Notices.isNotice(data) -> { { Notices.pushed(applicationContext) } }
+            else -> {
+                Log.i(PUSH_LOG_TAG, "push: ignoring a push of an unknown kind=${data[CallWake.DATA_KIND_KEY]}")
+                return
+            }
         }
-        Log.i(
-            PUSH_LOG_TAG,
-            "push: call-wake received priority=${remoteMessage.priority}, " +
-                "checking the family box for a waiting call",
-        )
+        val kind = data[CallWake.DATA_KIND_KEY]
+        Log.i(PUSH_LOG_TAG, "push: $kind received priority=${remoteMessage.priority}, asking the family box")
         val wakeLock = try {
             getSystemService(PowerManager::class.java)
-                ?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "TinyWeb:CallWake")
+                ?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "TinyWeb:Push")
         } catch (e: Exception) {
-            Log.w(PUSH_LOG_TAG, "push: could not create a wake lock for the call wake: ${e.message}")
+            Log.w(PUSH_LOG_TAG, "push: could not create a wake lock for the $kind: ${e.message}")
             null
         }
         try {
             try {
                 wakeLock?.acquire(WAKE_LOCK_TIMEOUT_MS)
             } catch (e: Exception) {
-                Log.w(PUSH_LOG_TAG, "push: could not hold the wake lock for the call wake: ${e.message}")
+                Log.w(PUSH_LOG_TAG, "push: could not hold the wake lock for the $kind: ${e.message}")
             }
-            handleCallWake()
+            handle()
         } catch (e: Exception) {
-            Log.w(PUSH_LOG_TAG, "push: call-wake handling failed: ${e.message}")
+            Log.w(PUSH_LOG_TAG, "push: $kind handling failed: ${e.message}")
         } finally {
             try {
                 if (wakeLock?.isHeld == true) wakeLock.release()
             } catch (e: Exception) {
-                Log.w(PUSH_LOG_TAG, "push: releasing the call-wake lock failed: ${e.message}")
+                Log.w(PUSH_LOG_TAG, "push: releasing the wake lock failed: ${e.message}")
             }
         }
     }

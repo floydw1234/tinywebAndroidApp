@@ -28,6 +28,20 @@ class NeighborhoodWireTest {
     }
 
     @Test
+    fun aFamilysNeighborhoodListIsReadWholeOrNotAtAll() {
+        assertEquals(
+            listOf(FamilyNeighborhood("hood-ab12", "Elm \"[Road]\""), FamilyNeighborhood("hood", "")),
+            FamilyNeighborhood.parseList(
+                """{"neighborhoods":[{"dataset":"hood-ab12","name":"Elm \"[Road]\"","status":"active"},{"dataset":"hood","name":"","status":"waiting"}]}""",
+            ),
+        )
+        assertTrue(FamilyNeighborhood.parseList("""{"neighborhoods": []}""").isEmpty())
+        for (bad in listOf("", "{}", """{"neighborhoods":null}""", """{"neighborhoods":[{"name":"Elm"}]}""", """{"neighborhoods":[{"dataset":"","name":"Elm"}]}""")) {
+            try { FamilyNeighborhood.parseList(bad); throw AssertionError("accepted $bad") } catch (e: IllegalStateException) { }
+        }
+    }
+
+    @Test
     fun clanConfigAndMemberRowMatchNeighborhoodMemberJson() {
         val memberJson = """
             {"household_founder_pubkey":"$nf","household_name":"Founders",
@@ -38,6 +52,9 @@ class NeighborhoodWireTest {
         val row = Neighborhood.parseMemberRow(memberJson)!!
         assertEquals(nf, row.householdFounderPubkey)
         assertEquals("Founders", row.householdName)
+        for (unheard in listOf(memberJson.replace("Founders", ""), memberJson.replace("\"household_name\":\"Founders\",", ""))) {
+            assertEquals("A family", Neighborhood.parseMemberRow(unheard)!!.householdName)
+        }
         assertEquals("active", row.status)
         assertEquals(1L, row.admittedAt)
         assertEquals("aa", row.admitSignature)
@@ -47,18 +64,17 @@ class NeighborhoodWireTest {
 
         val configJson = """
             {"neighborhood_name":"Maple Street","neighborhood_founder_pubkey":"$nf",
-            "household_id":"$nf","founding_household_name":"Founders","founded_at":1,"signature":"sig"}
+            "household_id":"$nf","founded_at":1,"signature":"sig"}
         """.trimIndent()
         val cfg = Neighborhood.parseClanConfig(configJson)!!
         assertEquals("Maple Street", cfg.neighborhoodName)
         assertEquals(nf, cfg.neighborhoodFounderPubkey)
-        assertEquals("Founders", cfg.foundingHouseholdName)
     }
 
     @Test
     fun clanAndMembersResponsesParse() {
         val clan = Neighborhood.parseClanResponse(
-            """{"clan_config":{"neighborhood_name":"Maple","neighborhood_founder_pubkey":"$nf","household_id":"$nf","founding_household_name":"F","founded_at":1,"signature":"s"},"members":[],"count":0}""",
+            """{"clan_config":{"neighborhood_name":"Maple","neighborhood_founder_pubkey":"$nf","household_id":"$nf","founded_at":1,"signature":"s"},"members":[],"count":0}""",
         )
         assertEquals("Maple", clan.clanConfig?.neighborhoodName)
         assertTrue(clan.members.isEmpty())

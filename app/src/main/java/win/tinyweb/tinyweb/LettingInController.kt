@@ -17,7 +17,6 @@ internal interface BesideLettingIn {
     /** Null while this phone does not know its box. */
     fun boxUrl(): String?
     suspend fun loadHouseNow()
-    suspend fun pushRoster()
     fun askAgainIfRefused(e: Exception)
 }
 
@@ -297,6 +296,5 @@ class LettingInController internal constructor(private val host: FeatureHost, pr
         refreshNearby()
         host.update { it.copy(joinApprovalStatus = "${info.displayName ?: nearby.displayName} can now open the app on their phone.", expectedJoinerName = null) }
         beside.loadHouseNow()
-        beside.pushRoster()
     }
 }

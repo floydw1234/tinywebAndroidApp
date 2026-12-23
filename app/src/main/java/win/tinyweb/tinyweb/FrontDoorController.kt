@@ -9,10 +9,10 @@ import win.tinyweb.wire.FrontDoorInvite
 import win.tinyweb.wire.NeighborhoodFounding
 import win.tinyweb.wire.NeighborhoodUrls
 import win.tinyweb.wire.Identity
-import win.tinyweb.wire.NodeFamilyRole
+import win.tinyweb.wire.NodeClient
 import win.tinyweb.wire.RemoteInviteLinkCodec
 
-/** The family's front door onto neighborhoods: starting one, invitations, and telling them who is in the family. */
+/** The family's front door onto neighborhoods: starting one, and invitations. */
 class FrontDoorController internal constructor(private val host: FeatureHost, private val ties: NeighborhoodTies, private val actions: NeighborhoodActions) {
 
     private val state: UiState get() = host.state.value
@@ -24,13 +24,14 @@ class FrontDoorController internal constructor(private val host: FeatureHost, pr
      */
     fun foundNeighborhood(rawName: String, typedFamilyName: String?) = actions.run({ copy(foundingError = it) }) { id ->
         val name = rawName.trim().ifEmpty { refuse("Enter a neighborhood name.") }
-        val familyName = when (val plan = FoundingName.plan(state.householdName, typedFamilyName)) {
-            is FoundingName.Saved -> plan.name
+        when (val plan = FoundingName.plan(state.householdName, typedFamilyName)) {
+            is FoundingName.Saved -> {}
             is FoundingName.Refused -> refuse(plan.message)
             is FoundingName.SaveFirst -> saveFamilyName(id, plan.name)
         }
         val founded = withContext(Dispatchers.IO) {
-            ties.clientAt(ties.primaryBase()).foundNeighborhood(id, NeighborhoodFounding.foundBody(id, name, familyName, nowSeconds()))
+            val box = ties.clientAt(ties.primaryBase())
+            box.foundNeighborhood(id, NeighborhoodFounding.foundBody(id, name, ownBoxNode(box), nowSeconds()))
         }
         refuseIf(founded.error)
         val dataset = founded.dataset ?: refuse("The box did not confirm the neighborhood was created.")
@@ -40,7 +41,11 @@ class FrontDoorController internal constructor(private val host: FeatureHost, pr
         ties.reloadMembers(hoodBase)
     }
 
-    private suspend fun saveFamilyName(id: Identity, name: String): String {
+    /** The key of the family's own box, which joining a neighborhood signs for. */
+    private fun ownBoxNode(box: NodeClient): String =
+        box.nodeInfo().nodePubkey?.ifEmpty { null } ?: refuse("Your box did not say who it is. Update it and try again.")
+
+    private suspend fun saveFamilyName(id: Identity, name: String) {
         val stored = try {
             withContext(Dispatchers.IO) { ties.clientAt(ties.primaryBase()).setHouseholdConfigFull(id, null, name) }
         } catch (e: FamilyStoreOpenException) { throw e } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) {
@@ -49,7 +54,6 @@ class FrontDoorController internal constructor(private val host: FeatureHost, pr
         val saved = (householdNameAdmission(stored.householdName) as? HouseholdNameAdmission.Accepted)?.name ?: name
         host.updateFamily { it.copy(householdName = saved) }
         host.update { it.copy(householdName = saved) }
-        return saved
     }
 
     fun loadFrontDoorInbox() {
@@ -68,9 +72,9 @@ class FrontDoorController internal constructor(private val host: FeatureHost, pr
 
     fun acceptFrontDoorInvite(invite: FrontDoorInvite) = actions.run({ copy(foundingError = it) }) { id ->
         if (invite.invitedHouseholdName.isNullOrBlank()) refuse("This invitation does not name your household, so it cannot be accepted.")
-        val (roles, rosterAt) = freshRoles(id)
         val joined = withContext(Dispatchers.IO) {
-            ties.clientAt(ties.primaryBase()).acceptFrontDoorInvite(id, NeighborhoodFounding.acceptBody(id, invite, nowSeconds(), roles, rosterAt))
+            val box = ties.clientAt(ties.primaryBase())
+            box.acceptFrontDoorInvite(id, NeighborhoodFounding.acceptBody(id, invite, ownBoxNode(box), nowSeconds()))
         }
         refuseIf(joined.error)
         // This box's own name for it; the invite carries the founding box's.
@@ -110,7 +114,7 @@ class FrontDoorController internal constructor(private val host: FeatureHost, pr
         if (family == null || name == null) refuse("The box does not say which family accepted, so it cannot be approved.")
         val hoodBase = NeighborhoodUrls.hoodBase(ties.primaryBase(), invite.foundingDataset)
         refuseIf(withContext(Dispatchers.IO) {
-            ties.clientAt(hoodBase).admitNeighborhoodMember(id, NeighborhoodFounding.admitBody(id, family, name, nowSeconds()))
+            ties.clientAt(hoodBase).admitNeighborhoodMember(id, NeighborhoodFounding.admitBody(id, family, nowSeconds()))
         })
         host.update { it.copy(foundingNotice = "You approved $name for “${invite.neighborhoodName}”.") }
         loadFrontDoorInboxInternal(id)
@@ -145,47 +149,5 @@ class FrontDoorController internal constructor(private val host: FeatureHost, pr
         host.update { it.copy(foundingNotice = "Invite landed in your Front Door inbox.") }
         onAdded()
         loadFrontDoorInboxInternal(id)
-    }
-
-    private var lastRosterUpdatedAt = 0L
-
-    /** Who is in the family, asked of the box just now, and a time to sign it at that is newer than any before. */
-    private suspend fun freshRoles(id: Identity): Pair<List<NodeFamilyRole>, Long> {
-        val roles = withContext(Dispatchers.IO) { ties.clientAt(ties.primaryBase()).familyRoles(id) }
-        ties.keepRoles(roles)
-        lastRosterUpdatedAt = maxOf(nowSeconds(), lastRosterUpdatedAt + 1)
-        return roles to lastRosterUpdatedAt
-    }
-
-    /** Tells this family's neighborhoods who is in the family now (founder only); Retry comes here too. */
-    fun pushFamilyRoster() { host.scope.launch { pushFamilyRosterInternal() } }
-
-    /**
-     * The roles are fetched again first. If that fails nothing is signed: a
-     * neighborhood believes any newer list, so a stale one would let people
-     * in or keep them out wrongly. A failure never undoes the family change.
-     */
-    internal suspend fun pushFamilyRosterInternal() {
-        val id = host.identity() ?: return
-        val all = ties.neighborhoods()
-        if (all.isEmpty() || !ties.isFamilyFounder()) return
-        host.update { it.copy(isRosterPushing = true) }
-        val failure = try {
-            val (roles, rosterAt) = freshRoles(id)
-            val body = NeighborhoodFounding.rosterBody(id, roles, rosterAt)
-            all.mapNotNull {
-                try { withContext(Dispatchers.IO) { ties.clientAt(it.hoodBaseUrl).pushNeighborhoodRoster(id, body) } }
-                catch (e: FamilyStoreOpenException) { throw e } catch (e: kotlinx.coroutines.CancellationException) { throw e }
-                catch (e: Exception) { remoteBoxMessage(e) }
-            }.firstOrNull()
-        } catch (e: FamilyStoreOpenException) { host.storeBecameFatal(e); return } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) {
-            remoteBoxMessage(e)
-        }
-        host.update {
-            it.copy(
-                isRosterPushing = false,
-                rosterPushError = failure?.let { why -> "Your family changed, but the neighborhood roster could not be updated: $why Tap Retry to push it again." },
-            )
-        }
     }
 }

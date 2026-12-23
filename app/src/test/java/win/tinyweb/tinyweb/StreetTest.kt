@@ -35,7 +35,6 @@ class StreetTest {
         neighborhoodName = "Maple Street",
         neighborhoodFounderPubkey = nf,
         householdId = nf,
-        foundingHouseholdName = "Founders",
         foundedAt = 1,
         signature = "sig",
     )

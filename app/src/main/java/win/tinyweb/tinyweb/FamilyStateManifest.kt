@@ -15,7 +15,8 @@ import win.tinyweb.wire.TurnCredentialsCache
  * the existing persist). Game secrets (Crazy Eights salt, battleship
  * salt+fleet) live in `eights`/`battleship` prefs under owner-keyed
  * names; the photo-seen marker lives in `photos_seen` under
- * `photos.seen.v1.<familyId>`. Forget erases exactly the removed
+ * `photos.seen.v1.<familyId>`, and how far its notices were read in
+ * `notices_seen`. Forget erases exactly the removed
  * family's keys ([eraseFamilyDurableState]); `resetAll` clears the
  * files whole ([clearAllDurableState]). Legacy global
  * `salt.<gameId>`/`fleet.<gameId>` keys are adopted one-way on first
@@ -34,6 +35,7 @@ object FamilyStateManifest {
     const val EIGHTS_PREFS: String = "eights"
     const val BATTLESHIP_PREFS: String = "battleship"
     const val PHOTO_SEEN_PREFS: String = "photos_seen"
+    const val NOTICES_SEEN_PREFS: String = "notices_seen"
 
     /** Owner-keyed Crazy Eights salt key. Ids are lowercase hex. */
     fun crazySaltKey(familyId: String, gameIdHex: String): String =
@@ -60,6 +62,10 @@ object FamilyStateManifest {
 
     fun photoSeenKey(familyId: String): String =
         "photos.seen.v1.${familyId.lowercase()}"
+
+    /** Neighborhood notices come from the family's box too, so there is one per family. */
+    fun noticesSeenKey(familyId: String): String =
+        "notices.seen.v1.${familyId.lowercase()}"
 
     /** A neighborhood has its own photo wall, so its own marker under the family's. */
     fun photoSeenKey(familyId: String, hoodBaseUrl: String): String =
@@ -110,11 +116,13 @@ object FamilyStateManifest {
         photos.edit()
             .apply { photos.all.keys.filter { it == photoSeenKey(fid) || it.startsWith("${photoSeenKey(fid)}.hood.") }.forEach { remove(it) } }
             .apply()
+        context.getSharedPreferences(NOTICES_SEEN_PREFS, Context.MODE_PRIVATE)
+            .edit().remove(noticesSeenKey(fid)).apply()
     }
 
     /** Clears every manifest prefs file whole (erase-all / reset). */
     fun clearAllDurableState(context: Context) {
-        for (name in listOf(EIGHTS_PREFS, BATTLESHIP_PREFS, PHOTO_SEEN_PREFS)) {
+        for (name in listOf(EIGHTS_PREFS, BATTLESHIP_PREFS, PHOTO_SEEN_PREFS, NOTICES_SEEN_PREFS)) {
             context.getSharedPreferences(name, Context.MODE_PRIVATE).edit().clear().apply()
         }
     }

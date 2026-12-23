@@ -1,5 +1,6 @@
 package win.tinyweb.tinyweb
 
+import win.tinyweb.wire.FamilyNeighborhood
 import win.tinyweb.wire.NeighborhoodUrls
 
 /**
@@ -55,6 +56,19 @@ fun Family.joining(hoodBaseUrl: String, name: String?): Family =
 
 fun Family.leaving(hoodBaseUrl: String): Family =
     copy(neighborhoods = neighborhoods.filterNot { it.hoodBaseUrl == hoodBaseUrl })
+
+/**
+ * This family with exactly the neighborhoods its box lists. One the phone
+ * already had keeps what the phone knows about it (read marks, dismissed
+ * notes); one the box does not list is gone.
+ */
+fun Family.withNeighborhoods(boxUrl: String, listed: List<FamilyNeighborhood>): Family = copy(
+    neighborhoods = listed.distinctBy { it.dataset }.map { given ->
+        val url = NeighborhoodUrls.hoodBase(boxUrl, given.dataset)
+        val known = neighborhoods.firstOrNull { it.hoodBaseUrl == url } ?: NeighborhoodMembership(url)
+        known.copy(name = given.name.ifBlank { null } ?: known.name)
+    },
+)
 
 /** The family name to start a neighborhood under (iOS `FoundingNamePlan`). */
 sealed interface FoundingName {

@@ -4,7 +4,6 @@ import kotlinx.coroutines.CoroutineScope
 import win.tinyweb.wire.HumanError
 import win.tinyweb.wire.Identity
 import win.tinyweb.wire.NodeClient
-import win.tinyweb.wire.NodeFamilyRole
 
 /** Where a family and its neighborhoods meet: the only ways either one's code reaches the other. */
 internal interface NeighborhoodTies {
@@ -18,11 +17,7 @@ internal interface NeighborhoodTies {
 
     /** The founder by whose key neighborhoods know this family; null until its roles have loaded. */
     fun householdFounder(): String?
-    fun isFamilyFounder(): Boolean
-    fun keepRoles(roles: List<NodeFamilyRole>)
 
-    /** The neighborhoods this family is in, as saved on this phone. */
-    fun neighborhoods(): List<NeighborhoodMembership>
     /** What this phone calls the neighborhood at [url]. */
     fun savedName(url: String): String?
     fun reloadMembers(url: String)

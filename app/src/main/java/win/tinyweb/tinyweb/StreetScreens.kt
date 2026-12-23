@@ -64,7 +64,7 @@ internal fun StreetScreen(vm: AppViewModel, s: UiState) {
                             it.householdFounderPubkey.equals(visit.visitorHouseholdFounderPubkey, ignoreCase = true)
                         }
                         Text(
-                            guestHouse?.householdName ?: "A family",
+                            guestHouse?.householdName ?: win.tinyweb.wire.Neighborhood.UNKNOWN_FAMILY,
                             fontWeight = FontWeight.SemiBold,
                         )
                         Text("Waiting for you to let them in.", style = MaterialTheme.typography.bodySmall)

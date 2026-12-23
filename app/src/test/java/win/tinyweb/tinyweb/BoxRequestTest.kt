@@ -116,7 +116,7 @@ class BoxRequestTest {
         "loadMonitoringOlder", "loadMonitoringThreadInitial", "loadNeighborhoodMembers",
         "loadPeoplePermissions", "loadRemoteInviteState", "loadSyncStatus",
         "loadTelephoneDrawing", "loadTvInternal", "loadWatch",
-        "locateMonitoringTarget", "pushFamilyRosterInternal", "reconcileGroupMesh",
+        "locateMonitoringTarget", "reconcileGroupMesh",
         "reconcileTvAutoOff", "refreshGroupCallNotes",
         "refreshGroupCallNotesSuspending", "refreshHostPendingVisits", "refreshLobbyPresenceSuspending",
         "refreshMissedNotes", "refreshNow", "refreshPhotoPostsInternal", "refreshRemoteInviteStatus",

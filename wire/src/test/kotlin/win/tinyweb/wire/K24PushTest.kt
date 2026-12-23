@@ -44,4 +44,29 @@ class K24PushTest {
     fun unregisterBodyOmitsEmptyDeviceLikeIos() {
         assertEquals("""{"platform":"fcm"}""", NodeClient.pushUnregisterBody(""))
     }
+
+    @Test
+    fun noticesAreAskedForAfterTheLastOne() {
+        assertEquals("{}", NodeClient.pushNoticesBody(null))
+        assertEquals("""{"after":12}""", NodeClient.pushNoticesBody(12))
+    }
+
+    @Test
+    fun noticesAreReadInOrder() {
+        val json = """{"latest":9,"notices":[""" +
+            """{"created_at":1,"id":7,"text":"New message from \"Kim\"","title":"The \"latest\": 3 Finches"},""" +
+            """{"created_at":2,"id":9,"text":"It's your turn","title":"Maple Street"}]}"""
+        assertEquals(
+            PushNotices(
+                listOf(
+                    PushNotice(7, "The \"latest\": 3 Finches", "New message from \"Kim\""),
+                    PushNotice(9, "Maple Street", "It's your turn"),
+                ),
+                9,
+            ),
+            NodeClient.parsePushNotices(json),
+        )
+        assertEquals(PushNotices(emptyList(), 4), NodeClient.parsePushNotices("""{"latest":4,"notices":[]}"""))
+        assertEquals(null, NodeClient.parsePushNotices("""{"error":"Store error"}"""))
+    }
 }

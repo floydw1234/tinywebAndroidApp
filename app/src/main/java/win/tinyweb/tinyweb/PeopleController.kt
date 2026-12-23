@@ -22,8 +22,6 @@ internal interface BesideThePeople {
     fun keepRoles(roles: List<NodeFamilyRole>)
     /** The visibility settings this person may read. */
     fun visibilityReply(client: NodeClient, id: Identity): FamilyVisibilityResponse
-    /** Tells the neighborhoods who is in the family now. */
-    suspend fun pushRoster()
     suspend fun loadFlagCounts(id: Identity)
 }
 
@@ -130,7 +128,6 @@ class PeopleController internal constructor(private val host: FeatureHost, priva
         ) { id ->
             withContext(Dispatchers.IO) { host.client().setFamilyRole(id, memberHex, role, sponsorHex) }
             loadPeoplePermissions()
-            beside.pushRoster()
         }
     }
 
@@ -148,7 +145,6 @@ class PeopleController internal constructor(private val host: FeatureHost, priva
             withContext(Dispatchers.IO) { host.client().removeFamilyMember(id, memberHex) }
             host.update { it.copy(screen = Screen.SETTINGS) }
             loadPeoplePermissions()
-            beside.pushRoster()
         }
     }
 

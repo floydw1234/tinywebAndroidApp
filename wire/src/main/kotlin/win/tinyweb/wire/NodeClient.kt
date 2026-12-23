@@ -669,6 +669,22 @@ class NodeClient(
             append("}")
         }
 
+        /** POST /push/notices body: [after] is the `latest` of this phone's previous answer, null the first time. */
+        fun pushNoticesBody(after: Long?): String = if (after == null) "{}" else "{\"after\":$after}"
+
+        /** Parse POST /push/notices. An answer without its number is not one: null. */
+        fun parsePushNotices(json: String): PushNotices? {
+            val latest = extractJsonLong(json, "latest") ?: return null
+            val notices = extractJsonObjects(json, "notices").mapNotNull { obj ->
+                PushNotice(
+                    id = extractJsonLong(obj, "id") ?: return@mapNotNull null,
+                    title = extractJsonString(obj, "title") ?: return@mapNotNull null,
+                    text = extractJsonString(obj, "text") ?: return@mapNotNull null,
+                )
+            }
+            return PushNotices(notices, latest)
+        }
+
         /** Generic string array under [key] (values may contain ':' '/' etc, unlike hex arrays). */
         fun extractJsonStringArrayGeneric(json: String, key: String): List<String> {
             val needle = "\"$key\""
@@ -1425,6 +1441,16 @@ class NodeClient(
         if (!(code in 200..299)) throw httpFailure("push unregister", bytes, code)
     }
 
+    /** POST /push/notices (signed): what happened for this person since [after], in the words to show. */
+    fun pushNotices(identity: Identity, after: Long?): PushNotices {
+        val (code, bytes) = openConnection(
+            "POST", "/push/notices", "", identity,
+            pushNoticesBody(after).toByteArray(Charsets.UTF_8), "application/json",
+        )
+        if (code != 200) throw httpFailure("push notices", bytes, code)
+        return parsePushNotices(String(bytes, Charsets.UTF_8)) ?: throw java.io.IOException("push notices: unreadable answer")
+    }
+
     fun contentRecent(identity: Identity, forHex: String, contentType: Int, limit: Int = 100): List<FetchedEnvelope> {
         val q = "for=$forHex&content_type=$contentType&limit=$limit"
         val (code, bytes) = openConnection("GET", "/content/recent", q, identity, null, null)
@@ -1609,6 +1635,13 @@ class NodeClient(
         val (code, bytes) = openConnection("GET", "/family/roles", "", identity, null, null)
         if (!(code == 200)) throw httpFailure("family roles", bytes, code)
         return parseFamilyRoles(String(bytes, Charsets.UTF_8))
+    }
+
+    /** GET /family/neighborhoods (signed). The neighborhoods this member's family is in, on the family's own box. */
+    fun familyNeighborhoods(identity: Identity): List<FamilyNeighborhood> {
+        val (code, bytes) = openConnection("GET", "/family/neighborhoods", "", identity, null, null)
+        if (!(code == 200)) throw httpFailure("family neighborhoods", bytes, code)
+        return FamilyNeighborhood.parseList(String(bytes, Charsets.UTF_8))
     }
 
     /**
@@ -2029,10 +2062,6 @@ class NodeClient(
     /** POST /neighborhood/withdraw (signed). */
     fun withdrawFromNeighborhood(identity: Identity, body: String): String? =
         extractJsonString(postJson(identity, "/neighborhood/withdraw", body, "neighborhood withdraw"), "error")
-
-    /** POST /neighborhood/roster (signed). */
-    fun pushNeighborhoodRoster(identity: Identity, body: String): String? =
-        extractJsonString(postJson(identity, "/neighborhood/roster", body, "neighborhood roster"), "error")
 
     /** GET /frontdoor/inbox (signed; family founders only). */
     fun frontDoorInbox(identity: Identity): FrontDoorInbox {

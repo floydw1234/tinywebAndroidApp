@@ -16,7 +16,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -47,10 +46,6 @@ internal fun PeoplePermissionsSection(vm: AppViewModel, s: UiState) {
             Text("People & permissions", fontWeight = FontWeight.SemiBold)
             s.familyVisibilityError?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
             s.familyPermissionsError?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
-            s.rosterPushError?.let {
-                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-                OutlinedButton(onClick = { vm.frontDoor.pushFamilyRoster() }, enabled = !s.isRosterPushing) { Text("Retry") }
-            }
             if (Capability.USE in s.monitoringCan) {
                 if (s.familyRoles.isEmpty()) {
                     Text("No one is in this household yet.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
