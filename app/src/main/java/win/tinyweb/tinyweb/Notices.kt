@@ -34,7 +34,7 @@ object Notices {
     /** A notification to post: from [familyId], or from a family that could not be asked (null). */
     data class Shown(val familyId: String?, val notice: PushNotice)
 
-    /** Posted when a push came and the box it came from could not be asked. */
+    /** Posted when a push came and a box it may have come from could not be asked. */
     val UNKNOWN = PushNotice(0, "TinyWeb", "Something new in TinyWeb")
 
     /** How far each family has been read on this phone. Null is never. */
@@ -53,20 +53,19 @@ object Notices {
      */
     fun check(families: List<String>, onScreen: String?, seen: Seen, ask: (String, Long?) -> PushNotices?): List<Shown> {
         var unanswered = false
-        var news = false
         val shown = mutableListOf<Shown>()
         for (id in families) {
             val answer = ask(id, seen.after(id))
             if (answer == null) {
-                unanswered = true
+                if (id != onScreen) unanswered = true
                 continue
             }
             seen.set(id, answer.latest)
-            if (answer.notices.isNotEmpty()) news = true
             if (id != onScreen) answer.notices.mapTo(shown) { Shown(id, it) }
         }
-        // The push was about someone. If it was nobody who answered, it was the one who did not.
-        return if (unanswered && !news && onScreen == null) listOf(Shown(null, UNKNOWN)) else shown
+        // The push may have been about the one who did not answer, whatever the others say.
+        if (unanswered) shown += Shown(null, UNKNOWN)
+        return shown
     }
 
     @Volatile private var familyOnScreen: String? = null
@@ -77,6 +76,8 @@ object Notices {
         val families = enrolled(context) ?: return
         val shown = read(context, families)
         Log.i(PUSH_LOG_TAG, "push: notice checked with ${families.size} family box(es), ${shown.size} to show")
+        // Everyone answered: an earlier one from nobody in particular is explained now.
+        if (shown.none { it.familyId == null }) clear(context, "")
         shown.forEach { post(context, it) }
     }
 

@@ -53,11 +53,18 @@ class NoticesTest {
     fun aBoxThatDoesNotAnswerIsAskedAgain() {
         box["a"] = null
         assertEquals(listOf(Notices.Shown(null, Notices.UNKNOWN)), check())
-        assertEquals("not over the app", emptyList<Notices.Shown>(), check(onScreen = "a"))
-        // Another family's news explains the push.
-        box["b"] = listOf(notice(4))
-        assertEquals(listOf(Notices.Shown("b", notice(4))), check())
+        assertEquals("its own screen says so", emptyList<Notices.Shown>(), check(onScreen = "a"))
         box["a"] = listOf(notice(1))
         assertEquals(listOf(Notices.Shown("a", notice(1))), check())
+    }
+
+    @Test
+    fun oneFamilysNewsDoesNotHideAnotherWhoseBoxIsOff() {
+        val unknown = Notices.Shown(null, Notices.UNKNOWN)
+        box["a"] = null
+        box["b"] = listOf(notice(4))
+        assertEquals(listOf(Notices.Shown("b", notice(4)), unknown), check())
+        assertEquals("nor does having B on screen", listOf(unknown), check(onScreen = "b"))
+        assertEquals("A on screen shows its own", emptyList<Notices.Shown>(), check(onScreen = "a"))
     }
 }
