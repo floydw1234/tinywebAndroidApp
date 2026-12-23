@@ -156,11 +156,12 @@ object NeighborhoodFounding {
     fun foundDigest(neighborhoodFounder: ByteArray, householdId: String, neighborhoodName: String, foundedAt: Long): ByteArray =
         Crypto.sha256(domain("TWCLANFOUND"), neighborhoodFounder, hashed(householdId), hashed(neighborhoodName), Digests.u64leBytes(foundedAt))
 
-    fun admitDigest(neighborhoodFounder: ByteArray, householdFounder: ByteArray, householdName: String, admittedAt: Long): ByteArray =
-        Crypto.sha256(domain("TWNBHADMIT"), neighborhoodFounder, householdFounder, Digests.u64leBytes(admittedAt), hashed(householdName))
+    /** Approvals name families by key, never by name: a family may change its name. */
+    fun admitDigest(neighborhoodFounder: ByteArray, householdFounder: ByteArray, admittedAt: Long): ByteArray =
+        Crypto.sha256(domain("TWNBHADMIT"), neighborhoodFounder, householdFounder, Digests.u64leBytes(admittedAt))
 
-    fun acceptDigest(neighborhoodFounder: ByteArray, householdFounder: ByteArray, householdName: String, acceptedAt: Long): ByteArray =
-        Crypto.sha256(domain("TWNBHACCEPT"), neighborhoodFounder, householdFounder, Digests.u64leBytes(acceptedAt), hashed(householdName))
+    fun acceptDigest(neighborhoodFounder: ByteArray, householdFounder: ByteArray, acceptedAt: Long): ByteArray =
+        Crypto.sha256(domain("TWNBHACCEPT"), neighborhoodFounder, householdFounder, Digests.u64leBytes(acceptedAt))
 
     fun removeDigest(neighborhoodFounder: ByteArray, householdFounder: ByteArray, removedAt: Long): ByteArray =
         Crypto.sha256(domain("TWNBHREMOVE"), neighborhoodFounder, householdFounder, Digests.u64leBytes(removedAt))
@@ -190,20 +191,19 @@ object NeighborhoodFounding {
         "founding_household_name" to householdName,
         "founded_at" to foundedAt,
         "signature" to sign(foundDigest(founder.memberPubkey, founder.memberHex(), neighborhoodName, foundedAt), founder),
-        "admit_signature" to sign(admitDigest(founder.memberPubkey, founder.memberPubkey, householdName, foundedAt), founder),
-        "accept_signature" to sign(acceptDigest(founder.memberPubkey, founder.memberPubkey, householdName, foundedAt), founder),
+        "admit_signature" to sign(admitDigest(founder.memberPubkey, founder.memberPubkey, foundedAt), founder),
+        "accept_signature" to sign(acceptDigest(founder.memberPubkey, founder.memberPubkey, foundedAt), founder),
     )
 
     /**
-     * `POST /frontdoor/inbox/accept`, signing the household name the
-     * invitation gives. It carries the family's signed roster, so the
-     * neighborhood knows who lives there from the start.
+     * `POST /frontdoor/inbox/accept`. It carries the family's signed
+     * roster, so the neighborhood knows who lives there from the start.
      */
     fun acceptBody(founder: Identity, invite: FrontDoorInvite, acceptedAt: Long, roles: List<NodeFamilyRole>, rosterUpdatedAt: Long): String = json(
         "invite_id" to invite.inviteId,
         "accepted_at" to acceptedAt,
         "accept_signature" to sign(
-            acceptDigest(key(invite.neighborhoodFounderPubkey), founder.memberPubkey, invite.invitedHouseholdName.orEmpty(), acceptedAt), founder,
+            acceptDigest(key(invite.neighborhoodFounderPubkey), founder.memberPubkey, acceptedAt), founder,
         ),
         "family_roster" to signedRoster(founder, roles, rosterUpdatedAt),
     )
@@ -406,7 +406,7 @@ object NeighborhoodFounding {
         "household_founder_pubkey" to householdFounderHex,
         "household_name" to householdName,
         "admitted_at" to admittedAt,
-        "admit_signature" to sign(admitDigest(founder.memberPubkey, key(householdFounderHex), householdName, admittedAt), founder),
+        "admit_signature" to sign(admitDigest(founder.memberPubkey, key(householdFounderHex), admittedAt), founder),
     )
 
     /**

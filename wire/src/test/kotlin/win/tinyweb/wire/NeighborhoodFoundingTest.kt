@@ -19,8 +19,11 @@ class NeighborhoodFoundingTest {
     fun digestsMatchTheIphoneAndTheBox() {
         fun check(expected: String, digest: ByteArray) = assertEquals(expected, Hex.encode(digest))
         check("35f5ac9ecfc2fe02e2ca70011f9e73bde27084d2fc7a76f631b85d419e451998", NeighborhoodFounding.foundDigest(nf, "household-test", "Maple Clan", 1_700_086_400))
-        check("7bd2c45071732b679e68b6b50cc33aba6efb06287f3b9a62ae94680fb4cafef3", NeighborhoodFounding.acceptDigest(nf, hf, "Household B", 1_700_086_401))
-        check("56066f3c9ad29c57defe8eb8a56afefe6603d78e9902089a80e13c3a0b3cfdf5", NeighborhoodFounding.admitDigest(nf, hf, "Household B", 1_700_086_402))
+        check("ad5344a424995f39ec2c2cf47ce031194ca8a9e39dfdf50e39649a45fa33d0fd", NeighborhoodFounding.acceptDigest(nf, hf, 1_700_086_401))
+        check("354c31facdd0e910478f420faa9064c73b0c8d0922b32860432f6cad7d7c042d", NeighborhoodFounding.admitDigest(nf, hf, 1_700_086_402))
+        // The box pins these two.
+        check("29a8f3673a564b080a27f84052fdec73d22a7119bffd4312a08553db003d2f4a", NeighborhoodFounding.admitDigest(k(0x11), k(0x22), 1_800_000_000))
+        check("dfea226adc626f80370741a1b9ced31e081da310f1758d098d23989ae3d79a9b", NeighborhoodFounding.acceptDigest(k(0x11), k(0x22), 1_800_000_000))
         check("6f76114d8583b0112f568c0c3936c4f1d46f29e5e7db57de229c87e01dd1e972", NeighborhoodFounding.removeDigest(nf, hf, 1_700_086_403))
         check("fd2549017c5de3406c32cc7187d81e35612a44b5b930240f0888e9b7a0904db5", NeighborhoodFounding.withdrawDigest(nf, hf, 1_700_086_404))
         check("fd4bd80bc03bf1f1bc279181a41064f88535e8dca3a0f65a559652e2c7d188ee", NeighborhoodFounding.declineDigest(nf, hf, "0123456789abcdef0123456789abcdef", 1_700_086_405))
