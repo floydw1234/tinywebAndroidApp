@@ -9,7 +9,7 @@ package win.tinyweb.wire
 data class ClanConfig(
     val neighborhoodName: String,
     val neighborhoodFounderPubkey: String,
-    val householdId: String,
+    val neighborhoodId: String,
     val foundedAt: Long,
     val signature: String,
 )
@@ -69,13 +69,13 @@ object Neighborhood {
     fun parseClanConfig(obj: String): ClanConfig? {
         val name = NodeClient.extractJsonString(obj, "neighborhood_name") ?: return null
         val founder = NodeClient.extractJsonString(obj, "neighborhood_founder_pubkey") ?: return null
-        val householdId = NodeClient.extractJsonString(obj, "household_id") ?: return null
+        val neighborhoodId = NodeClient.extractJsonString(obj, "neighborhood_id") ?: return null
         val foundedAt = NodeClient.extractJsonLong(obj, "founded_at") ?: return null
         val sig = NodeClient.extractJsonString(obj, "signature") ?: return null
         return ClanConfig(
             neighborhoodName = name,
             neighborhoodFounderPubkey = founder,
-            householdId = householdId,
+            neighborhoodId = neighborhoodId,
             foundedAt = foundedAt,
             signature = sig,
         )

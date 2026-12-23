@@ -34,7 +34,7 @@ class StreetTest {
     private fun config() = ClanConfig(
         neighborhoodName = "Maple Street",
         neighborhoodFounderPubkey = nf,
-        householdId = nf,
+        neighborhoodId = "44".repeat(32),
         foundedAt = 1,
         signature = "sig",
     )

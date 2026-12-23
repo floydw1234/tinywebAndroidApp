@@ -64,7 +64,7 @@ class NeighborhoodWireTest {
 
         val configJson = """
             {"neighborhood_name":"Maple Street","neighborhood_founder_pubkey":"$nf",
-            "household_id":"$nf","founded_at":1,"signature":"sig"}
+            "neighborhood_id":"${"44".repeat(32)}","founded_at":1,"signature":"sig"}
         """.trimIndent()
         val cfg = Neighborhood.parseClanConfig(configJson)!!
         assertEquals("Maple Street", cfg.neighborhoodName)
@@ -74,9 +74,10 @@ class NeighborhoodWireTest {
     @Test
     fun clanAndMembersResponsesParse() {
         val clan = Neighborhood.parseClanResponse(
-            """{"clan_config":{"neighborhood_name":"Maple","neighborhood_founder_pubkey":"$nf","household_id":"$nf","founded_at":1,"signature":"s"},"members":[],"count":0}""",
+            """{"clan_config":{"neighborhood_name":"Maple","neighborhood_founder_pubkey":"$nf","neighborhood_id":"${"44".repeat(32)}","founded_at":1,"signature":"s"},"members":[],"count":0}""",
         )
         assertEquals("Maple", clan.clanConfig?.neighborhoodName)
+        assertEquals("44".repeat(32), clan.clanConfig?.neighborhoodId)
         assertTrue(clan.members.isEmpty())
 
         val members = Neighborhood.parseMembersResponse(

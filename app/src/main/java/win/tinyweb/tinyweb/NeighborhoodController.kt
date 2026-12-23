@@ -5,6 +5,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import win.tinyweb.wire.Capability
+import win.tinyweb.wire.ClanConfig
 import win.tinyweb.wire.NeighborhoodFounding
 import win.tinyweb.wire.NeighborhoodMemberFamily
 import win.tinyweb.wire.NeighborhoodMemberRow
@@ -227,9 +228,9 @@ class NeighborhoodController internal constructor(private val host: FeatureHost,
      * row. Re-issuing is safe: the endpoint refreshes a still-pending
      * row (mirrors iOS `admitHousehold`).
      */
-    private suspend fun admitHousehold(id: Identity, householdFounderHex: String) {
+    private suspend fun admitHousehold(id: Identity, neighborhoodId: String, householdFounderHex: String) {
         refuseIf(withContext(Dispatchers.IO) {
-            host.client().admitNeighborhoodMember(id, NeighborhoodFounding.admitBody(id, householdFounderHex, nowSeconds()))
+            host.client().admitNeighborhoodMember(id, NeighborhoodFounding.admitBody(id, neighborhoodId, householdFounderHex, nowSeconds()))
         })
     }
 
@@ -259,7 +260,7 @@ class NeighborhoodController internal constructor(private val host: FeatureHost,
             if (invite.status != "delivered" && !(invite.awaitsFounder && invite.transport == "direct")) continue
             if (members.any { it.householdFounderPubkey.equals(founderHex, ignoreCase = true) }) continue
             try {
-                admitHousehold(id, founderHex)
+                admitHousehold(id, invite.neighborhoodId, founderHex)
                 admittedAny = true
             } catch (e: Exception) {
                 host.update {
@@ -296,7 +297,7 @@ class NeighborhoodController internal constructor(private val host: FeatureHost,
         val (built, reply) = withContext(Dispatchers.IO) {
             val members = clan.members.ifEmpty { host.client().neighborhoodMembers(id).members }
             val built = NeighborhoodFounding.buildInvite(
-                id, config.neighborhoodName, NeighborhoodUrls.datasetOf(hoodBase) ?: NeighborhoodUrls.DEFAULT_DATASET,
+                id, config.neighborhoodName, config.neighborhoodId, NeighborhoodUrls.datasetOf(hoodBase) ?: NeighborhoodUrls.DEFAULT_DATASET,
                 foundingBoxUrl = ties.primaryBase(), targetBoxUrl = target,
                 memberFamilies = members.filter { it.isCurrent }.map { NeighborhoodMemberFamily(it.householdFounderPubkey, it.householdName) },
                 nowSeconds = nowSeconds(),
@@ -315,7 +316,7 @@ class NeighborhoodController internal constructor(private val host: FeatureHost,
         val invitedFounder = reply.invitedHouseholdFounderPubkey?.trim()?.ifEmpty { null }
         if (invitedFounder != null) {
             try {
-                admitHousehold(id, invitedFounder)
+                admitHousehold(id, config.neighborhoodId, invitedFounder)
             } catch (e: Exception) {
                 throw BoxRefusal("The invite was sent to $target, but the admission did not complete, so that family is not in yet. ${e.message ?: remoteBoxMessage(e)}")
             }
@@ -332,8 +333,9 @@ class NeighborhoodController internal constructor(private val host: FeatureHost,
 
     fun removeNeighborhoodFamily(row: NeighborhoodMemberRow) = actions.run({ copy(neighborhoodMembersError = it) }) { id ->
         val peerNode = withContext(Dispatchers.IO) { peerNodePubkey(id, row) }
+        val hood = loadedNeighborhood()
         refuseIf(withContext(Dispatchers.IO) {
-            host.client().removeNeighborhoodFamily(id, NeighborhoodFounding.removeBody(id, row.householdFounderPubkey, nowSeconds(), peerNode))
+            host.client().removeNeighborhoodFamily(id, NeighborhoodFounding.removeBody(id, hood.neighborhoodId, row.householdFounderPubkey, nowSeconds(), peerNode))
         })
         if (peerNode == null) host.update {
             it.copy(neighborhoodMembersNotice = "Removed ${row.householdName}. This phone does not know that family’s box node key, so the founding box could not unpair it directly; the removal still applies and the removed box drops itself when it sees it.")
@@ -352,13 +354,14 @@ class NeighborhoodController internal constructor(private val host: FeatureHost,
         null
     }
 
-    private fun neighborhoodFounderHex(): String? = state.cachedClanConfig?.neighborhoodFounderPubkey
-        ?: state.neighborhoodMembers.firstOrNull()?.neighborhoodFounderPubkey
+    /** Which neighborhood this is: what leaving it or removing a family is signed for. */
+    private fun loadedNeighborhood(): ClanConfig = state.cachedClanConfig
+        ?: refuse("The neighborhood's details are still loading. Try again in a moment.")
 
     fun withdrawFromNeighborhood() = actions.run({ copy(neighborhoodMembersError = it) }) { id ->
-        val founder = neighborhoodFounderHex() ?: refuse("The neighborhood's details are still loading. Try again in a moment.")
+        val hood = loadedNeighborhood()
         refuseIf(withContext(Dispatchers.IO) {
-            host.client().withdrawFromNeighborhood(id, NeighborhoodFounding.withdrawBody(id, founder, nowSeconds()))
+            host.client().withdrawFromNeighborhood(id, NeighborhoodFounding.withdrawBody(id, hood.neighborhoodFounderPubkey, hood.neighborhoodId, nowSeconds()))
         })
         host.update { it.copy(neighborhoodMembersNotice = "Your family withdrew from the neighborhood.") }
         loadNeighborhoodMembers()
@@ -373,11 +376,11 @@ class NeighborhoodController internal constructor(private val host: FeatureHost,
         val id = host.identity() ?: return
         val named = (state.cachedClanConfig?.neighborhoodName ?: ties.savedName(url))
             ?.let { "“$it”" } ?: "The neighborhood"
-        val founder = neighborhoodFounderHex()
+        val hood = state.cachedClanConfig
         val box = try { host.client() } catch (e: Exception) { null }
         ties.forgetHere(url, "$named has been removed from this phone. You can start a new neighborhood or join one again from the Front Door.")
-        if (founder != null && box != null) ties.phoneScope.launch(Dispatchers.IO) {
-            try { box.withdrawFromNeighborhood(id, NeighborhoodFounding.withdrawBody(id, founder, nowSeconds())) }
+        if (hood != null && box != null) ties.phoneScope.launch(Dispatchers.IO) {
+            try { box.withdrawFromNeighborhood(id, NeighborhoodFounding.withdrawBody(id, hood.neighborhoodFounderPubkey, hood.neighborhoodId, nowSeconds())) }
             catch (e: Exception) { android.util.Log.w("TinyWeb", "neighborhood: the box was not told it was forgotten: ${HumanError.detail(e)}") }
         }
     }

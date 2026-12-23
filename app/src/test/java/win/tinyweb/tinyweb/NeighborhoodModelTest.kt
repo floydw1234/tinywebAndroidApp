@@ -27,6 +27,8 @@ import java.util.concurrent.CountDownLatch
  */
 class NeighborhoodModelTest {
 
+    private val HOOD_ID = "44".repeat(32)
+
     private class Saved(var families: List<Family>) : FamilyStorage {
         override fun loadAll() = families
         override fun activeIndex() = 0
@@ -55,7 +57,7 @@ class NeighborhoodModelTest {
     private fun roles(vararg rows: Pair<String, String>) =
         """{"members":[${rows.joinToString(",") { """{"member_pubkey":"${it.first}","role":"${it.second}","membership_kind":"resident"}""" }}]}"""
     private fun clan(founder: String, mayInvite: Boolean = false) =
-        """{"capabilities":{"can_approve_families":$mayInvite},"clan_config":{"neighborhood_name":"Maple","neighborhood_founder_pubkey":"$founder","household_id":"$founder","founded_at":1,"signature":"aa"},"members":[]}"""
+        """{"capabilities":{"can_approve_families":$mayInvite},"clan_config":{"neighborhood_name":"Maple","neighborhood_founder_pubkey":"$founder","neighborhood_id":"$HOOD_ID","founded_at":1,"signature":"aa"},"members":[]}"""
     private fun members(vararg hexes: String) =
         """{"members":[${hexes.joinToString(",") { """{"household_founder_pubkey":"$it","household_name":"N","neighborhood_founder_pubkey":"$it","status":"active","admitted_at":1,"admit_signature":"aa"}""" }}],"count":${hexes.size}}"""
 
@@ -203,8 +205,8 @@ class NeighborhoodModelTest {
         assertEquals(a.id, field(body, "neighborhood_founder_pubkey"))
         assertEquals(invited, field(body, "household_founder_pubkey"))
         assertNull(field(body, "household_name"))
-        assertNotNull(NodeClient.extractJsonLong(body, "admitted_at"))
-        assertEquals(128, field(body, "admit_signature")!!.length)
+        val at = NodeClient.extractJsonLong(body, "admitted_at")!!
+        assertEquals("signed for this neighborhood", NeighborhoodFounding.admitBody(a.identity, HOOD_ID, invited, at), body)
         assertNull(hoodModel.state.value.foundingError)
 
         // A reply naming no household (words transport) admits nobody.
@@ -220,7 +222,7 @@ class NeighborhoodModelTest {
         val a = family("Ay", "a"); val b = family("Bee", "b")
         val saved = Saved(listOf(a, b))
         answers["/a/family/roles"] = roles(a.id to "founder")
-        answers["/a/frontdoor/inbox"] = """{"incoming":[{"invite_id":"${"11".repeat(16)}","neighborhood_name":"Maple","neighborhood_dataset":"elm","neighborhood_founder_pubkey":"${"ee".repeat(32)}","invited_household_name":"The Ays","status":"pending"}],"outgoing":[]}"""
+        answers["/a/frontdoor/inbox"] = """{"incoming":[{"invite_id":"${"11".repeat(16)}","neighborhood_name":"Maple","neighborhood_dataset":"elm","neighborhood_founder_pubkey":"${"ee".repeat(32)}","neighborhood_id":"$HOOD_ID","invited_household_name":"The Ays","status":"pending"}],"outgoing":[]}"""
         // This box already has a neighborhood called `elm`, so it picked another name.
         answers["/a/frontdoor/inbox/accept"] = """{"status":"accepted","neighborhood_dataset":"hood-1","synced":false}"""
         answers["/a/household/config"] = """{"capabilities":{"can_edit":true,"can_represent_family":true},"enabled_apps":[]}"""
@@ -246,7 +248,7 @@ class NeighborhoodModelTest {
         answers["/a/family/roles"] = roles(a.id to "founder")
         answers["/a/frontdoor/inbox"] = """{"incoming":[],"outgoing":[]}"""
         val model = home(phone(saved), a.id)
-        val invite = FrontDoorInvite("11".repeat(16), "Maple", "ee".repeat(32), neighborhoodDataset = "elm", invitedHouseholdName = "The Ays")
+        val invite = FrontDoorInvite("11".repeat(16), "Maple", "ee".repeat(32), HOOD_ID, neighborhoodDataset = "elm", invitedHouseholdName = "The Ays")
 
         answers["/a/frontdoor/inbox/accept"] = """{"status":"accepted"}"""
         model.frontDoor.acceptFrontDoorInvite(invite)
@@ -275,7 +277,7 @@ class NeighborhoodModelTest {
         answers["/a/frontdoor/inbox"] = """{"incoming":[],"outgoing":[]}"""
         answers["/a/frontdoor/inbox/accept"] = """{"status":"awaiting_founder","neighborhood_dataset":"hood-1","synced":false}"""
         val model = home(phone(saved), a.id)
-        val invite = FrontDoorInvite("11".repeat(16), "Maple", "ee".repeat(32), neighborhoodDataset = "elm", invitedHouseholdName = "The Ays")
+        val invite = FrontDoorInvite("11".repeat(16), "Maple", "ee".repeat(32), HOOD_ID, neighborhoodDataset = "elm", invitedHouseholdName = "The Ays")
         model.frontDoor.acceptFrontDoorInvite(invite)
         model.settled()
         assertEquals("You accepted “Maple”. It opens once its founder approves your family.", model.state.value.foundingNotice)
@@ -303,7 +305,7 @@ class NeighborhoodModelTest {
         val direct = "bb".repeat(32); val byLink = "cc".repeat(32); val elsewhere = "dd".repeat(32)
         fun founderSees(vararg families: String) = members(*families).dropLast(1) + ""","capabilities":{"can_approve_families":true}}"""
         fun sent(id: String, dataset: String, transport: String, family: String, status: String) =
-            """{"invite_id":"${id.repeat(16)}","neighborhood_name":"Maple","neighborhood_dataset":"$dataset","neighborhood_founder_pubkey":"${a.id}","invited_household_founder_pubkey":"$family","invited_household_name":"Joneses","transport":"$transport","status":"$status"}"""
+            """{"invite_id":"${id.repeat(16)}","neighborhood_name":"Maple","neighborhood_dataset":"$dataset","neighborhood_founder_pubkey":"${a.id}","neighborhood_id":"$HOOD_ID","invited_household_founder_pubkey":"$family","invited_household_name":"Joneses","transport":"$transport","status":"$status"}"""
         answers["/a/family/roles"] = roles(a.id to "founder")
         answers["/a/frontdoor/inbox"] = """{"incoming":[],"outgoing":[${sent("11", "hood", "direct", direct, "awaiting_founder")},${sent("22", "hood", "words", byLink, "awaiting_founder")},${sent("33", "elm", "direct", elsewhere, "delivered")}]}"""
         answers["/a/d/hood/neighborhood/clan"] = clan(a.id, mayInvite = true)
@@ -450,6 +452,9 @@ class NeighborhoodModelTest {
         assertTrue(saved.families.single().neighborhoods.isEmpty())
         assertNull(home.openNeighborhood.value)
         eventually("the box was told") { server.asked.contains("POST /a/d/hood/neighborhood/withdraw") }
+        val told = sentTo("/a/d/hood/neighborhood/withdraw").single()
+        val at = NodeClient.extractJsonLong(told, "removed_at")!!
+        assertEquals("signed for this neighborhood", NeighborhoodFounding.withdrawBody(a.identity, a.id, HOOD_ID, at), told)
         // A late change from the neighborhood that left cannot reach the family or bring it back.
         open.intercom.dismissHouseAnnouncement(win.tinyweb.wire.NodeAnnouncement("", "", announcementId = "late"))
         assertTrue(saved.families.single().neighborhoods.isEmpty())

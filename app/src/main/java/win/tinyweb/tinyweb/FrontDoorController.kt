@@ -114,7 +114,7 @@ class FrontDoorController internal constructor(private val host: FeatureHost, pr
         if (family == null || name == null) refuse("The box does not say which family accepted, so it cannot be approved.")
         val hoodBase = NeighborhoodUrls.hoodBase(ties.primaryBase(), invite.foundingDataset)
         refuseIf(withContext(Dispatchers.IO) {
-            ties.clientAt(hoodBase).admitNeighborhoodMember(id, NeighborhoodFounding.admitBody(id, family, nowSeconds()))
+            ties.clientAt(hoodBase).admitNeighborhoodMember(id, NeighborhoodFounding.admitBody(id, invite.neighborhoodId, family, nowSeconds()))
         })
         host.update { it.copy(foundingNotice = "You approved $name for “${invite.neighborhoodName}”.") }
         loadFrontDoorInboxInternal(id)
