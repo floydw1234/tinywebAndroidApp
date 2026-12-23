@@ -161,7 +161,7 @@ private fun FrontDoorInboxCard(vm: AppViewModel, s: UiState, showsMessages: Bool
             if (showsMessages) FoundingMessages(s)
             if (incoming.isEmpty() && outgoing.isEmpty()) Text("No invitations yet.", color = MaterialTheme.colorScheme.onSurfaceVariant)
             incoming.forEach { invite ->
-                val answers = InviteAnswers.of(invite, vm.neighborhoods())
+                val answers = InviteAnswers.of(invite)
                 FrontDoorInviteRow(invite, received = true)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     answers.accept?.let { Button(onClick = { vm.frontDoor.acceptFrontDoorInvite(invite) }, enabled = !s.isFoundingBusy) { Text(it) } }
@@ -198,8 +198,8 @@ private fun FrontDoorInviteRow(invite: win.tinyweb.wire.FrontDoorInvite, receive
 
 /**
  * Read-only member list for the neighborhood home: who is in the
- * neighborhood, and nothing to manage. Invite, remove, withdraw and
- * dissolve/forget live at the Front Door ([NeighborhoodMembersCard]);
+ * neighborhood, and nothing to manage. Invite, remove and withdraw
+ * live at the Front Door ([NeighborhoodMembersCard]);
  * the gates are owned by [NeighborhoodMembersViewState], not here.
  */
 @Composable
@@ -223,14 +223,14 @@ internal fun NeighborhoodMemberListCard(vm: AppViewModel, s: UiState) {
 
 /**
  * Member-family management at the Front Door: the same member list,
- * plus invite, remove, withdraw and dissolve/forget wired to the
+ * plus invite, remove and withdraw wired to the
  * existing [NeighborhoodController] actions. Which controls appear
  * comes from [NeighborhoodMembersViewState] for the Front Door
  * surface — no gate is re-implemented here.
  */
 @Composable
 private fun NeighborhoodMembersCard(vm: AppViewModel, s: UiState) {
-    var askForget by remember { mutableStateOf(false) }
+    var askWithdraw by remember { mutableStateOf(false) }
     val viewState = vm.hood.membersViewState(NeighborhoodMembersSurface.FRONT_DOOR)
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -250,23 +250,17 @@ private fun NeighborhoodMembersCard(vm: AppViewModel, s: UiState) {
                 }
             }
             if (viewState.canWithdraw) {
-                OutlinedButton(onClick = { vm.hood.withdrawFromNeighborhood() }, enabled = !s.isFoundingBusy, modifier = Modifier.fillMaxWidth()) { Text("Withdraw our family") }
-            }
-            // Always offered at the Front Door, whatever the box says:
-            // it needs no answer from it. The state carries no title
-            // when this neighborhood is not on this phone.
-            viewState.forgetButtonTitle?.let { forget ->
-                OutlinedButton(onClick = { askForget = true }, modifier = Modifier.fillMaxWidth()) {
-                    Text(forget, color = MaterialTheme.colorScheme.error)
+                OutlinedButton(onClick = { askWithdraw = true }, enabled = !s.isFoundingBusy, modifier = Modifier.fillMaxWidth()) {
+                    Text("Withdraw our family", color = MaterialTheme.colorScheme.error)
                 }
-                if (askForget) androidx.compose.material3.AlertDialog(
-                    onDismissRequest = { askForget = false },
-                    title = { Text(forget) },
-                    text = { Text("This removes the neighborhood from this phone only. Other families keep their neighborhood, and you can join again if you are invited.") },
-                    confirmButton = { TextButton(onClick = { askForget = false; vm.hood.forgetNeighborhoodLocally() }) { Text(forget, color = MaterialTheme.colorScheme.error) } },
-                    dismissButton = { TextButton(onClick = { askForget = false }) { Text("Cancel") } },
-                )
             }
+            if (askWithdraw) androidx.compose.material3.AlertDialog(
+                onDismissRequest = { askWithdraw = false },
+                title = { Text("Withdraw our family") },
+                text = { Text("Your whole family leaves this neighborhood. Other families keep it, and you can join again if you are invited.") },
+                confirmButton = { TextButton(onClick = { askWithdraw = false; vm.hood.withdrawFromNeighborhood() }) { Text("Withdraw our family", color = MaterialTheme.colorScheme.error) } },
+                dismissButton = { TextButton(onClick = { askWithdraw = false }) { Text("Cancel") } },
+            )
             if (viewState.canInvite) { HorizontalDivider(); NeighborhoodInvite(vm, s) }
         }
     }

@@ -57,10 +57,6 @@ class JoiningController internal constructor(private val host: FeatureHost, priv
      */
     private fun scannedBoxUrl(): String? = state.entryRoute?.nodeUrl
 
-    /** The neighborhood the scanned code was for, if it was a neighborhood's. */
-    private fun scannedNeighborhood(): List<NeighborhoodMembership> =
-        listOfNotNull(state.entryRoute?.neighborhoodUrl?.let { NeighborhoodMembership(NeighborhoodUrls.normalize(it)) })
-
     fun setupFounder(name: String) = host.run {
         val trimmed = name.trim(); require(trimmed.isNotEmpty()) { "Enter your name first." }
         require(displayNameRefusal(trimmed) == null) { DISPLAY_NAME_SEPARATOR_MESSAGE }
@@ -79,7 +75,7 @@ class JoiningController internal constructor(private val host: FeatureHost, priv
         pin = c.tlsPinFromResponse(null) ?: pin
         val fam = Family(
             id.copy(enrolled = true, nodeBaseUrl = nodeUrl), Hex.encode(recoverySec), tlsCertSha256 = pin,
-            kind = FamilyKind.fromNodeBase(nodeUrl), neighborhoods = scannedNeighborhood(),
+            kind = FamilyKind.fromNodeBase(nodeUrl),
         )
         fam.lastEntered["__init__"] = System.currentTimeMillis() / 1000
         phone.addFamily(fam, notice = "Founder setup complete. You are the first member.")
@@ -110,7 +106,6 @@ class JoiningController internal constructor(private val host: FeatureHost, priv
             pairingCertHex = result.certHex,
             tlsCertSha256 = pin,
             kind = FamilyKind.fromNodeBase(nodeUrl),
-            neighborhoods = scannedNeighborhood(),
         )
         fam.lastEntered["__init__"] = System.currentTimeMillis() / 1000
         android.util.Log.i(BLE_LOG_TAG, "join flow: enroll begin finished, showing pending waiting screen and starting pending poll (every 2 seconds)")

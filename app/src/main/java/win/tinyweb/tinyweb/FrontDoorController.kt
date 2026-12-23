@@ -36,8 +36,8 @@ class FrontDoorController internal constructor(private val host: FeatureHost, pr
         refuseIf(founded.error)
         val dataset = founded.dataset ?: refuse("The box did not confirm the neighborhood was created.")
         val hoodBase = NeighborhoodUrls.hoodBase(ties.primaryBase(), dataset)
-        host.updateFamily { it.joining(hoodBase, name) }
         host.update { it.copy(foundingNotice = "“$name” is ready.") }
+        ties.reloadNeighborhoods()
         ties.reloadMembers(hoodBase)
     }
 
@@ -80,7 +80,6 @@ class FrontDoorController internal constructor(private val host: FeatureHost, pr
         // This box's own name for it; the invite carries the founding box's.
         val dataset = joined.dataset ?: refuse("The box did not confirm where the neighborhood is.")
         val hoodBase = NeighborhoodUrls.hoodBase(ties.primaryBase(), dataset)
-        host.updateFamily { it.joining(hoodBase, invite.neighborhoodName) }
         val notice = when {
             joined.awaitsFounder -> "You accepted “${invite.neighborhoodName}”. It opens once its founder approves your family."
             joined.synced -> "You joined “${invite.neighborhoodName}”."
@@ -88,6 +87,7 @@ class FrontDoorController internal constructor(private val host: FeatureHost, pr
         }
         host.update { it.copy(foundingNotice = notice) }
         loadFrontDoorInboxInternal(id)
+        ties.reloadNeighborhoods()
         if (joined.synced) ties.reloadMembers(hoodBase)
     }
 
@@ -97,9 +97,9 @@ class FrontDoorController internal constructor(private val host: FeatureHost, pr
             ties.clientAt(ties.primaryBase()).declineFrontDoorInvite(id, NeighborhoodFounding.declineBody(id, invite, nowSeconds()))
         }
         refuseIf(declined.error)
-        declined.dataset?.let { given -> host.updateFamily { it.leaving(NeighborhoodUrls.hoodBase(ties.primaryBase(), given)) } }
         host.update { it.copy(foundingNotice = "Declined the invitation to “${invite.neighborhoodName}”.") }
         loadFrontDoorInboxInternal(id)
+        ties.reloadNeighborhoods()
     }
 
     /**

@@ -109,7 +109,7 @@ class BoxRequestTest {
     private val stillQuiet = setOf(
         "connectGroupPair", "decryptMonitoringText", "ensureCallMachine",
         "fetchRelayServers", "fetchTelephoneDrawing", "fetchWallPhotoImage",
-        "forgetNeighborhoodLocally", "handleCallWake", "loadAnnouncements",
+        "handleCallWake", "loadAnnouncements",
         "loadBackupKeyStatus", "loadChatInternal", "loadChores",
         "loadEvents", "loadFeedComments", "loadFrontDoorInbox",
         "loadHouseInternal", "loadLocationsThrowing", "loadMonitoringMember",

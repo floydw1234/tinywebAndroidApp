@@ -104,6 +104,7 @@ class NeighborhoodModelTest {
 
         answers["/a/neighborhoods/create"] = """{"neighborhood_dataset":"elm"}"""
         answers["/a/d/elm/neighborhood/clan"] = clan(a.id)
+        answers["/a/family/neighborhoods"] = listed("elm" to "Maple")
         model.frontDoor.foundNeighborhood(" Maple ", null)
         eventually("saved") { saved.families.single().neighborhoods.isNotEmpty() }
         val body = sentTo("/a/neighborhoods/create").last()
@@ -231,6 +232,7 @@ class NeighborhoodModelTest {
         eventually("may answer") { Capability.REPRESENT_FAMILY in model.state.value.houseCan }
         model.frontDoor.loadFrontDoorInbox()
         eventually("inbox") { model.state.value.frontDoorInbox != null }
+        answers["/a/family/neighborhoods"] = listed("hood-1" to "Maple")
         held["/a/frontdoor/inbox/accept"] = CountDownLatch(1)
         model.frontDoor.acceptFrontDoorInvite(model.state.value.frontDoorInbox!!.incoming.single())
         eventually("asked") { server.asked.contains("POST /a/frontdoor/inbox/accept") }
@@ -256,6 +258,7 @@ class NeighborhoodModelTest {
         assertEquals("The box did not confirm where the neighborhood is.", model.state.value.foundingError)
         assertTrue("never guessed", saved.families.single().neighborhoods.isEmpty())
 
+        answers["/a/family/neighborhoods"] = listed("hood-1" to "Maple")
         answers["/a/frontdoor/inbox/accept"] = """{"status":"accepted","neighborhood_dataset":"hood-1","synced":false}"""
         model.frontDoor.acceptFrontDoorInvite(invite)
         model.settled()
@@ -276,14 +279,14 @@ class NeighborhoodModelTest {
         answers["/a/family/roles"] = roles(a.id to "founder")
         answers["/a/frontdoor/inbox"] = """{"incoming":[],"outgoing":[]}"""
         answers["/a/frontdoor/inbox/accept"] = """{"status":"awaiting_founder","neighborhood_dataset":"hood-1","synced":false}"""
+        answers["/a/family/neighborhoods"] = listed("hood-1" to "Maple")
         val model = home(phone(saved), a.id)
         val invite = FrontDoorInvite("11".repeat(16), "Maple", "ee".repeat(32), HOOD_ID, neighborhoodDataset = "elm", invitedHouseholdName = "The Ays")
         model.frontDoor.acceptFrontDoorInvite(invite)
         model.settled()
         assertEquals("You accepted “Maple”. It opens once its founder approves your family.", model.state.value.foundingNotice)
         val waiting = invite.copy(status = "awaiting_founder")
-        assertEquals(InviteAnswers(null, "Take back"), InviteAnswers.of(waiting, saved.families.single().neighborhoods))
-        assertEquals("the reply was lost", InviteAnswers("Add to this phone", "Take back"), InviteAnswers.of(waiting, emptyList()))
+        assertEquals(InviteAnswers(null, "Take back"), InviteAnswers.of(waiting))
 
         answers["/a/frontdoor/inbox/decline"] = """{"error":"Try again"}"""
         model.frontDoor.declineFrontDoorInvite(waiting)
@@ -291,7 +294,7 @@ class NeighborhoodModelTest {
         assertEquals("Try again", model.state.value.foundingError)
         assertEquals("still theirs", 1, saved.families.single().neighborhoods.size)
 
-        // Named as this box names it, not as the invite does.
+        answers["/a/family/neighborhoods"] = listed()
         answers["/a/frontdoor/inbox/decline"] = """{"status":"declined","neighborhood_dataset":"hood-1"}"""
         model.frontDoor.declineFrontDoorInvite(waiting)
         model.settled()
@@ -347,13 +350,23 @@ class NeighborhoodModelTest {
         eventually("still in") { open.state.value.neighborhoodMembers.isNotEmpty() }
         assertEquals(2, saved.families.single().neighborhoods.size)
 
+        // The neighborhood does not show them, but the family's own box says they are in.
         answers["/a/d/hood/neighborhood/members"] = members("ee".repeat(32))
+        answers["/a/family/neighborhoods"] = listed("hood" to "hood", "elm" to "elm")
+        fun listings() = server.asked.count { it == "GET /a/family/neighborhoods" }
+        val before = listings()
+        open.hood.loadNeighborhoodMembers()
+        eventually("shown") { open.state.value.neighborhoodMembers.singleOrNull()?.householdFounderPubkey == "ee".repeat(32) }
+        assertTrue("its box was asked", listings() > before)
+        assertEquals(2, saved.families.single().neighborhoods.size)
+
+        answers["/a/family/neighborhoods"] = listed("elm" to "elm")
         open.hood.loadNeighborhoodMembers()
         eventually("gone") { saved.families.single().neighborhoods.size == 1 }
         assertNull(home.openNeighborhood.value)
         assertNull(home.neighborhoodModel(hood))
         assertNotNull(home.neighborhoodModel(elm))
-        assertTrue(home.state.value.notice!!.contains("no longer on your box"))
+        assertTrue(home.state.value.notice!!.contains("no longer in that neighborhood"))
     }
 
     private fun listed(vararg rows: Pair<String, String>) =
@@ -428,31 +441,43 @@ class NeighborhoodModelTest {
         val before = server.asked.count { it == "GET /a/family/neighborhoods" }
         phone.refreshPermissions()
         eventually("asked") { server.asked.count { it == "GET /a/family/neighborhoods" } > before }
+        held.remove("/a/family/neighborhoods")
+        answers["/a/family/neighborhoods"] = listed("elm" to "Elm")
         model.frontDoor.foundNeighborhood("Elm", null)
         eventually("founded") { saved.families.single().neighborhoods.isNotEmpty() }
         val chores = server.asked.count { it == "GET /a/chores" }
-        held.remove("/a/family/neighborhoods")
+        // What the first question gets is still the list from before.
+        answers["/a/family/neighborhoods"] = listed()
         hold.countDown()
         eventually("the old answer was handled") { server.asked.count { it == "GET /a/chores" } > chores }
         assertEquals(listOf(elm), saved.families.single().neighborhoods.map { it.hoodBaseUrl })
     }
 
     @Test
-    fun forgettingOnThePhoneNeedsNoAnswerFromTheBox() {
+    fun leavingTakesTheNeighborhoodOffOnlyOnceTheBoxAgrees() {
         val a = family("Ay", "a", hood)
         val saved = Saved(listOf(a))
+        answers["/a/family/roles"] = roles(a.id to "founder")
+        answers["/a/family/neighborhoods"] = listed("hood" to "Maple")
         answers["/a/d/hood/neighborhood/clan"] = clan(a.id)
         answers["/a/d/hood/neighborhood/members"] = members(a.id)
-        val phone = phone(saved)
-        val home = phone.current.value
+        val home = home(phone(saved), a.id)
         home.openNeighborhood(hood)
         val open = home.openNeighborhood.value!!
         eventually("loaded") { open.state.value.neighborhoodMembers.isNotEmpty() }
-        open.hood.forgetNeighborhoodLocally()
-        assertTrue(saved.families.single().neighborhoods.isEmpty())
+        answers["/a/d/hood/neighborhood/withdraw"] = """{"error":"Not now"}"""
+        open.hood.withdrawFromNeighborhood()
+        open.settled()
+        assertEquals("Not now", open.state.value.neighborhoodMembersError)
+        assertEquals(listOf(hood), saved.families.single().neighborhoods.map { it.hoodBaseUrl })
+
+        answers["/a/d/hood/neighborhood/withdraw"] = "{}"
+        answers["/a/family/neighborhoods"] = listed()
+        open.hood.withdrawFromNeighborhood()
+        eventually("left") { saved.families.single().neighborhoods.isEmpty() }
         assertNull(home.openNeighborhood.value)
-        eventually("the box was told") { server.asked.contains("POST /a/d/hood/neighborhood/withdraw") }
-        val told = sentTo("/a/d/hood/neighborhood/withdraw").single()
+        eventually("said so") { home.state.value.notice == "Your family withdrew from the neighborhood." }
+        val told = sentTo("/a/d/hood/neighborhood/withdraw").last()
         val at = NodeClient.extractJsonLong(told, "removed_at")!!
         assertEquals("signed for this neighborhood", NeighborhoodFounding.withdrawBody(a.identity, a.id, HOOD_ID, at), told)
         // A late change from the neighborhood that left cannot reach the family or bring it back.
@@ -592,7 +617,6 @@ class NeighborhoodModelTest {
         assertTrue(homeState.removableMembers.isEmpty())
         assertFalse(homeState.canInvite)
         assertFalse(homeState.canWithdraw)
-        assertNull(homeState.forgetButtonTitle)
         for (row in homeState.members) assertFalse(homeState.canRemove(row))
 
         val doorState = open.hood.membersViewState(NeighborhoodMembersSurface.FRONT_DOOR)
@@ -603,7 +627,6 @@ class NeighborhoodModelTest {
         assertFalse(doorState.canRemove(doorState.members.first()))
         assertTrue(doorState.canInvite)
         assertTrue(doorState.canWithdraw)
-        assertEquals("Dissolve neighborhood", doorState.forgetButtonTitle)
     }
 
     @Test

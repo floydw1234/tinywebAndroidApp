@@ -46,17 +46,6 @@ fun Family.updatedInNeighborhood(hoodBaseUrl: String, transform: (Family) -> Fam
     )
 }
 
-/** This family with [hoodBaseUrl] among its neighborhoods; a known one only learns its new [name]. */
-fun Family.joining(hoodBaseUrl: String, name: String?): Family =
-    if (neighborhoods.any { it.hoodBaseUrl == hoodBaseUrl }) {
-        copy(neighborhoods = neighborhoods.map { if (it.hoodBaseUrl == hoodBaseUrl) it.copy(name = name ?: it.name) else it })
-    } else {
-        copy(neighborhoods = neighborhoods + NeighborhoodMembership(hoodBaseUrl, name))
-    }
-
-fun Family.leaving(hoodBaseUrl: String): Family =
-    copy(neighborhoods = neighborhoods.filterNot { it.hoodBaseUrl == hoodBaseUrl })
-
 /**
  * This family with exactly the neighborhoods its box lists. One the phone
  * already had keeps what the phone knows about it (read marks, dismissed

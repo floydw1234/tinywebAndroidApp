@@ -134,7 +134,7 @@ internal fun HouseScreen(vm: AppViewModel, s: UiState) {
                 }
             }
             // Read-only: who is in the neighborhood. Management
-            // (invite, remove, withdraw, dissolve) lives at the
+            // (invite, remove, withdraw) lives at the
             // Front Door, below.
             NeighborhoodMemberListCard(vm, s)
         }

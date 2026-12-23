@@ -46,8 +46,6 @@ class NeighborhoodMembersViewStateTest {
             neighborhoodCan = Capabilities(setOf(Capability.APPROVE_FAMILIES)),
             myPubkeyHex = me,
             canWithdraw = true,
-            forgetButtonTitle = "Dissolve neighborhood",
-            hasLocalNeighborhood = true,
             surface = NeighborhoodMembersSurface.NEIGHBORHOOD_HOME,
         )
         assertEquals(members.filter { it.status != "removed" }, home.members)
@@ -55,7 +53,6 @@ class NeighborhoodMembersViewStateTest {
         assertTrue(home.removableMembers.isEmpty())
         assertFalse(home.canInvite)
         assertFalse(home.canWithdraw)
-        assertNull(home.forgetButtonTitle)
         for (row in home.members) assertFalse(home.canRemove(row))
     }
 
@@ -66,8 +63,6 @@ class NeighborhoodMembersViewStateTest {
             neighborhoodCan = Capabilities(setOf(Capability.APPROVE_FAMILIES)),
             myPubkeyHex = me,
             canWithdraw = true,
-            forgetButtonTitle = "Dissolve neighborhood",
-            hasLocalNeighborhood = true,
             surface = NeighborhoodMembersSurface.FRONT_DOOR,
         )
         assertEquals(members.filter { it.status != "removed" }, door.members)
@@ -80,20 +75,16 @@ class NeighborhoodMembersViewStateTest {
         assertFalse(door.canRemove(members[2]))
         assertTrue(door.canInvite)
         assertTrue(door.canWithdraw)
-        assertEquals("Dissolve neighborhood", door.forgetButtonTitle)
 
         val noInvite = NeighborhoodMembersViewState.make(
             members = members,
             neighborhoodCan = Capabilities.NONE,
             myPubkeyHex = me,
             canWithdraw = false,
-            forgetButtonTitle = "Delete this neighborhood from this phone",
-            hasLocalNeighborhood = true,
             surface = NeighborhoodMembersSurface.FRONT_DOOR,
         )
         assertFalse(noInvite.canInvite)
         assertFalse(noInvite.canWithdraw)
-        assertEquals("Delete this neighborhood from this phone", noInvite.forgetButtonTitle)
     }
 
     @Test
@@ -109,29 +100,12 @@ class NeighborhoodMembersViewStateTest {
                 neighborhoodCan = Capabilities(setOf(Capability.APPROVE_FAMILIES)),
                 myPubkeyHex = me,
                 canWithdraw = true,
-                forgetButtonTitle = "Dissolve neighborhood",
-                hasLocalNeighborhood = true,
                 surface = surface,
             )
             assertEquals(listOf("Active", "Pending"), state.members.map { it.householdName })
             assertTrue(state.members.none { it.status == "removed" })
             assertTrue(state.removableMembers.none { it.status == "removed" })
         }
-    }
-
-    @Test
-    fun forgetNeedsTheNeighborhoodOnThisPhone() {
-        val door = NeighborhoodMembersViewState.make(
-            members = members,
-            neighborhoodCan = Capabilities(setOf(Capability.APPROVE_FAMILIES)),
-            myPubkeyHex = me,
-            canWithdraw = true,
-            forgetButtonTitle = "Dissolve neighborhood",
-            hasLocalNeighborhood = false,
-            surface = NeighborhoodMembersSurface.FRONT_DOOR,
-        )
-        assertNull(door.forgetButtonTitle)
-        assertTrue(door.canInvite)
     }
 
     @Test

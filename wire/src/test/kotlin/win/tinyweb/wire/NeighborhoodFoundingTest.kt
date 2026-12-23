@@ -115,11 +115,11 @@ class NeighborhoodFoundingTest {
     fun neighborhoodCodesNameTheBoxAndTheNeighborhood() {
         val node = java.net.URLEncoder.encode("https://box.test:8443/api/d/hood", "UTF-8")
         assertEquals(
-            EntryRoute.Setup("https://box.test:8443/api", "https://box.test:8443/api/d/hood"),
+            EntryRoute.Setup("https://box.test:8443/api"),
             EntryCode.parse("tinyweb://v1/clan-setup?node=$node"),
         )
         assertEquals(
-            EntryRoute.Invite("https://box.test:8443/api", "ab".repeat(16), "https://box.test:8443/api/d/hood"),
+            EntryRoute.Invite("https://box.test:8443/api", "ab".repeat(16)),
             EntryCode.parse("tinyweb://v1/clan-invite?node=$node&inv=${"ab".repeat(16)}"),
         )
         assertEquals("https://box.test/api/d/hood", NeighborhoodUrls.hoodBase("https://box.test/api/", "hood"))

@@ -28,16 +28,11 @@ class NeighborhoodController internal constructor(private val host: FeatureHost,
     fun canWithdrawFromNeighborhood(): Boolean =
         state.neighborhoodMembers.any { it.status == "active" && Capability.WITHDRAW in it.can }
 
-    /** Local-forget wording: the neighborhood founder sees the dissolve wording; the behavior is identical. */
-    fun forgetNeighborhoodButtonTitle(): String =
-        if (Capability.APPROVE_FAMILIES in state.neighborhoodCan) "Dissolve neighborhood"
-        else "Delete this neighborhood from this phone"
-
     /**
      * What one surface may show or do with the member families. The
      * neighborhood home only shows who is in the neighborhood; the
      * Front Door carries the management. The single owner of every
-     * display gate (invite, remove, withdraw, dissolve/forget) is
+     * display gate (invite, remove, withdraw) is
      * [NeighborhoodMembersViewState.make]; views read it and
      * re-implement nothing.
      */
@@ -47,8 +42,6 @@ class NeighborhoodController internal constructor(private val host: FeatureHost,
             neighborhoodCan = state.neighborhoodCan,
             myPubkeyHex = state.identity?.memberHex(),
             canWithdraw = canWithdrawFromNeighborhood(),
-            forgetButtonTitle = forgetNeighborhoodButtonTitle(),
-            hasLocalNeighborhood = host.neighborhoodUrl != null,
             surface = surface,
         )
 
@@ -76,15 +69,11 @@ class NeighborhoodController internal constructor(private val host: FeatureHost,
             try {
                 val membersReply = withContext(Dispatchers.IO) { host.client().neighborhoodMembers(id) }
                 val clanReply = withContext(Dispatchers.IO) { host.client().neighborhoodClan(id) }
-                // Both lists count: either one showing this family proves it is still in.
+                // Neither list shows this family, so it may be out: its own box says.
                 val url = host.neighborhoodUrl
-                if (url != null && NeighborhoodFounding.isGone(clanReply.clanConfig, membersReply.members + clanReply.members, ties.householdFounder())) {
-                    ties.forgetHere(
-                        url,
-                        "That neighborhood is no longer on your box, so it has been removed from this phone. You can start a new neighborhood or join one again from the Front Door.",
-                    )
-                    return@launch
-                }
+                if (url != null && NeighborhoodFounding.isGone(clanReply.clanConfig, membersReply.members + clanReply.members, ties.householdFounder()) &&
+                    ties.askIfLeft(url, "Your family is no longer in that neighborhood. You can start a new neighborhood or join one again from the Front Door.")
+                ) return@launch
                 val members = if (membersReply.members.isEmpty()) {
                     clanReply.members.ifEmpty { membersReply.members }
                 } else {
@@ -363,26 +352,10 @@ class NeighborhoodController internal constructor(private val host: FeatureHost,
         refuseIf(withContext(Dispatchers.IO) {
             host.client().withdrawFromNeighborhood(id, NeighborhoodFounding.withdrawBody(id, hood.neighborhoodFounderPubkey, hood.neighborhoodId, nowSeconds()))
         })
-        host.update { it.copy(neighborhoodMembersNotice = "Your family withdrew from the neighborhood.") }
-        loadNeighborhoodMembers()
-    }
-
-    /**
-     * Takes this neighborhood off this phone, box or no box. The box is
-     * told afterwards if it can be; its answer changes nothing here.
-     */
-    fun forgetNeighborhoodLocally() {
-        val url = host.neighborhoodUrl ?: return
-        val id = host.identity() ?: return
-        val named = (state.cachedClanConfig?.neighborhoodName ?: ties.savedName(url))
-            ?.let { "“$it”" } ?: "The neighborhood"
-        val hood = state.cachedClanConfig
-        val box = try { host.client() } catch (e: Exception) { null }
-        ties.forgetHere(url, "$named has been removed from this phone. You can start a new neighborhood or join one again from the Front Door.")
-        if (hood != null && box != null) ties.phoneScope.launch(Dispatchers.IO) {
-            try { box.withdrawFromNeighborhood(id, NeighborhoodFounding.withdrawBody(id, hood.neighborhoodFounderPubkey, hood.neighborhoodId, nowSeconds())) }
-            catch (e: Exception) { android.util.Log.w("TinyWeb", "neighborhood: the box was not told it was forgotten: ${HumanError.detail(e)}") }
-        }
+        val notice = "Your family withdrew from the neighborhood."
+        host.update { it.copy(neighborhoodMembersNotice = notice) }
+        val url = host.neighborhoodUrl
+        if (url == null || !ties.askIfLeft(url, notice)) loadNeighborhoodMembers()
     }
 }
 
@@ -396,11 +369,11 @@ enum class NeighborhoodMembersSurface {
  * What one surface may show or do with the member families (mirrors
  * iOS `NeighborhoodMembersViewState`). Pure and total: the gates that
  * used to live inline in the Front Door view body (per-row remove,
- * withdraw, invite, dissolve/forget title) live here, owned by the
+ * withdraw, invite) live here, owned by the
  * neighborhood model surface, so the home and the Front Door cannot
  * drift apart. The actions themselves stay on [NeighborhoodController]
  * (`inviteFamilyToNeighborhood`, `removeNeighborhoodFamily`,
- * `withdrawFromNeighborhood`, `forgetNeighborhoodLocally`) — this
+ * `withdrawFromNeighborhood`) — this
  * state only decides which controls a surface exposes. Hex keys are
  * compared case-insensitively, as everywhere else on Android.
  */
@@ -409,7 +382,6 @@ data class NeighborhoodMembersViewState(
     val removableMembers: List<NeighborhoodMemberRow>,
     val canInvite: Boolean,
     val canWithdraw: Boolean,
-    val forgetButtonTitle: String?,
     val showsManagement: Boolean,
 ) {
     fun canRemove(row: NeighborhoodMemberRow): Boolean = removableMembers.contains(row)
@@ -420,8 +392,6 @@ data class NeighborhoodMembersViewState(
             neighborhoodCan: win.tinyweb.wire.Capabilities,
             myPubkeyHex: String?,
             canWithdraw: Boolean,
-            forgetButtonTitle: String,
-            hasLocalNeighborhood: Boolean,
             surface: NeighborhoodMembersSurface,
         ): NeighborhoodMembersViewState {
             // Removed families are hidden everywhere the member list is
@@ -433,7 +403,6 @@ data class NeighborhoodMembersViewState(
                     removableMembers = emptyList(),
                     canInvite = false,
                     canWithdraw = false,
-                    forgetButtonTitle = null,
                     showsManagement = false,
                 )
             }
@@ -446,7 +415,6 @@ data class NeighborhoodMembersViewState(
                 },
                 canInvite = Capability.APPROVE_FAMILIES in neighborhoodCan,
                 canWithdraw = canWithdraw,
-                forgetButtonTitle = forgetButtonTitle.takeIf { hasLocalNeighborhood },
                 showsManagement = true,
             )
         }

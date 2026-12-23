@@ -5,17 +5,11 @@ import win.tinyweb.wire.FrontDoorInvite
 /** The buttons a received invitation offers; null where there is none. */
 data class InviteAnswers(val accept: String?, val decline: String?) {
     companion object {
-        fun of(invite: FrontDoorInvite, saved: List<NeighborhoodMembership>): InviteAnswers = when {
+        fun of(invite: FrontDoorInvite): InviteAnswers = when {
             invite.isAnswerable -> InviteAnswers("Accept", "Decline")
-            // The box took the acceptance but its answer never reached this
-            // phone. Accepting again gets the same answer.
-            (invite.awaitsFounder || invite.status == "accepted") && saved.none { it.name == invite.neighborhoodName } ->
-                InviteAnswers("Add to this phone", if (invite.awaitsFounder) TAKE_BACK else null)
-            invite.awaitsFounder -> InviteAnswers(null, TAKE_BACK)
+            invite.awaitsFounder -> InviteAnswers(null, "Take back")
             else -> InviteAnswers(null, null)
         }
-
-        private const val TAKE_BACK = "Take back"
     }
 }
 

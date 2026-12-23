@@ -1,14 +1,11 @@
 package win.tinyweb.tinyweb
 
-import kotlinx.coroutines.CoroutineScope
 import win.tinyweb.wire.HumanError
 import win.tinyweb.wire.Identity
 import win.tinyweb.wire.NodeClient
 
 /** Where a family and its neighborhoods meet: the only ways either one's code reaches the other. */
 internal interface NeighborhoodTies {
-    /** For goodbyes that outlive this neighborhood's place on the phone. */
-    val phoneScope: CoroutineScope
     /** The box this family or neighborhood is on. */
     fun baseUrl(): String
     /** The family's own base on that box. */
@@ -18,12 +15,16 @@ internal interface NeighborhoodTies {
     /** The founder by whose key neighborhoods know this family; null until its roles have loaded. */
     fun householdFounder(): String?
 
-    /** What this phone calls the neighborhood at [url]. */
-    fun savedName(url: String): String?
+    /** Asks the family's box which neighborhoods the family is in, after a change here. */
+    suspend fun reloadNeighborhoods()
+    /**
+     * Asks it whether the family is still in the one at [url]. If not, that
+     * neighborhood is off this phone, the family's own screen shows
+     * [notice], and the answer is true.
+     */
+    suspend fun askIfLeft(url: String, notice: String): Boolean
     fun reloadMembers(url: String)
     fun reloadFrontDoor()
-    /** Takes the neighborhood at [url] off this phone; nothing happens on a family's own model. */
-    fun forgetHere(url: String, notice: String)
 }
 
 /** Plain words for this screen, from this phone's own checks or the box's answer. */

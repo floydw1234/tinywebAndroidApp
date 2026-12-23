@@ -1028,15 +1028,14 @@ class AppViewModel(
     }
 
     private inner class Ties : NeighborhoodTies {
-        override val phoneScope get() = phone.scope
         override fun baseUrl() = boxUrl()
         override fun primaryBase() = NeighborhoodUrls.primaryBase(baseUrl())
         override fun clientAt(base: String) = this@AppViewModel.clientAt(base)
         override fun householdFounder() = this@AppViewModel.householdFounder()
-        override fun savedName(url: String) = home?.neighborhoods()?.firstOrNull { it.hoodBaseUrl == url }?.name
         override fun reloadMembers(url: String) { neighborhoodModel(url)?.hood?.loadNeighborhoodMembers() }
         override fun reloadFrontDoor() = (home ?: this@AppViewModel).frontDoor.loadFrontDoorInbox()
-        override fun forgetHere(url: String, notice: String) { home?.forgetNeighborhood(url, notice) }
+        override suspend fun reloadNeighborhoods() = (home ?: this@AppViewModel).askNeighborhoods()
+        override suspend fun askIfLeft(url: String, notice: String) = (home ?: this@AppViewModel).askIfLeft(url, notice)
     }
 
     /** Where every action's failure is caught. */
@@ -1087,8 +1086,9 @@ class AppViewModel(
                 return@launch
             }
             reread("roles") { it.familyRoles(id) }?.let { read -> _state.update { it.copy(familyRoles = read) } }
-            val before = neighborhoods()
-            reread("neighborhoods") { it.familyNeighborhoods(id) }?.let { keepNeighborhoods(before, it) }
+            try { askNeighborhoods() } catch (e: FamilyStoreOpenException) { enterStoreFatal(e) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) {
+                android.util.Log.w("TinyWeb", "permissions: neighborhoods not read again: ${HumanError.detail(e)}")
+            }
             reread("chores") { it.chores(id) }?.let { read -> _state.update { it.copy(chores = read.rows, choresCan = read.can) } }
             reread("house settings") { it.householdConfigFull(id) }?.let { read -> _state.update { it.copy(houseCan = read.can) } }
             reread("remote invites") { it.remoteAdd(id) }?.let { read -> _state.update { it.copy(remoteAddEnabled = read.enabled, remoteAddCan = read.can) } }
@@ -1123,17 +1123,34 @@ class AppViewModel(
         if (before != null && (before.role != now?.role || before.membershipKind != now.membershipKind)) refreshPermissions()
     }
 
+    private val neighborhoodAnswers = Any()
+    private var neighborhoodsAsked = 0
+    private var neighborhoodsTaken = 0
+
     /**
-     * The neighborhoods the family's box just listed replace the ones saved
-     * here. If this phone founded, joined or left one while the box was
-     * being asked, the answer is already old and is dropped; the next
-     * refresh asks again.
+     * Asks the family's box which neighborhoods the family is in. Its answer
+     * is the only thing that changes the ones on this phone; until it comes,
+     * the last answer stays. One that arrives after the answer to a later
+     * question is old and is dropped.
      */
-    private fun keepNeighborhoods(before: List<NeighborhoodMembership>, listed: List<FamilyNeighborhood>) {
-        fun urls(all: List<NeighborhoodMembership>) = all.map { it.hoodBaseUrl }
+    private suspend fun askNeighborhoods() {
+        val id = signedIn()
+        val ask = synchronized(neighborhoodAnswers) { ++neighborhoodsAsked }
+        val listed = withContext(Dispatchers.IO) { client().familyNeighborhoods(id) }
         val box = boxUrl()
-        if (family()?.let { it.withNeighborhoods(box, listed) == it } != false) return
-        updateFamily { if (urls(it.neighborhoods) == urls(before)) it.withNeighborhoods(box, listed) else it }
+        synchronized(neighborhoodAnswers) {
+            if (ask < neighborhoodsTaken) return
+            neighborhoodsTaken = ask
+            if (family()?.let { it.withNeighborhoods(box, listed) != it } == true) updateFamily { it.withNeighborhoods(box, listed) }
+        }
+    }
+
+    /** Asks whether the family is still in the neighborhood at [url]. If not, it is gone from here, [notice] says so, and the answer is true. */
+    private suspend fun askIfLeft(url: String, notice: String): Boolean {
+        askNeighborhoods()
+        if (neighborhoods().any { it.hoodBaseUrl == url }) return false
+        _state.update { it.copy(foundingError = null, foundingNotice = null, notice = notice) }
+        return true
     }
 
     private fun surface(e: Exception) {
@@ -1255,16 +1272,7 @@ class AppViewModel(
                     )
                 }
             },
-            HouseStep("Neighborhoods", idempotent = true) neighborhoods@{
-                if (home == null) {
-                    val before = neighborhoods()
-                    val listed = try { c.familyNeighborhoods(id) } catch (e: NodeHttpException) {
-                        // A box from before it kept this list: the phone's own stays.
-                        if (e.statusCode == 404) return@neighborhoods else throw e
-                    }
-                    keepNeighborhoods(before, listed)
-                }
-            },
+            HouseStep("Neighborhoods", idempotent = true) { if (home == null) askNeighborhoods() },
             HouseStep("Bulletin", idempotent = true) {
                 val effGroups = groups ?: _state.value.groups
                 val b = bulletinGroup(effGroups)
@@ -1475,12 +1483,6 @@ class AppViewModel(
 
     /** Nobody listens for calls on a neighborhood, so none can be placed from one. */
     val canCall: Boolean get() = neighborhoodUrl == null
-
-    /** The one place a neighborhood leaves this phone; the family's own data was never in it. */
-    private fun forgetNeighborhood(hoodBaseUrl: String, notice: String) {
-        updateFamily { it.leaving(hoodBaseUrl) }
-        _state.update { it.copy(foundingError = null, foundingNotice = null, notice = notice) }
-    }
 
     // -- Joiner remote redeem --
 

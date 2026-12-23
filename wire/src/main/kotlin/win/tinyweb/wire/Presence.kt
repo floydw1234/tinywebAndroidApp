@@ -186,19 +186,17 @@ enum class PresenceBluetoothState {
 // ---- First-scan entry codes (mirror of iOS QRPayload.swift) ------
 
 sealed class EntryRoute {
-    /** The box the scanned code names: the only one this entry may talk to. */
+    /**
+     * The box the scanned code names: the only one this entry may talk to.
+     * A neighborhood's code (`clan-setup`, `clan-invite`) names the box the
+     * neighborhood is on. Which neighborhoods the family is in, the box
+     * says once the family is there.
+     */
     abstract val nodeUrl: String
 
-    /**
-     * Set when the code is a neighborhood's (`clan-setup`, `clan-invite`):
-     * the family is set up or joined on the box itself and belongs to this
-     * neighborhood from the start.
-     */
-    open val neighborhoodUrl: String? get() = null
-
-    data class Setup(override val nodeUrl: String, override val neighborhoodUrl: String? = null) : EntryRoute()
+    data class Setup(override val nodeUrl: String) : EntryRoute()
     data class Join(override val nodeUrl: String, val inviteCode: String) : EntryRoute()
-    data class Invite(override val nodeUrl: String, val inviteId: String, override val neighborhoodUrl: String? = null) : EntryRoute()
+    data class Invite(override val nodeUrl: String, val inviteId: String) : EntryRoute()
 }
 
 enum class EntryCodeError(val plainMessage: String) {
@@ -283,14 +281,13 @@ object EntryCode {
         val nodeText = items["node"]?.takeIf { it.isNotEmpty() }
             ?: throw EntryCodeException(EntryCodeError.MISSING_NODE)
         if (!isValidNodeUrl(nodeText)) throw EntryCodeException(EntryCodeError.BAD_NODE)
-        val neighborhood = nodeText.takeIf { isNeighborhood }
         val box = if (isNeighborhood) NeighborhoodUrls.primaryBase(nodeText) else nodeText
-        if (isSetup) return EntryRoute.Setup(box, neighborhood)
+        if (isSetup) return EntryRoute.Setup(box)
         if (isInvite) {
             val inv = items["inv"]?.takeIf { it.isNotEmpty() }
                 ?: throw EntryCodeException(EntryCodeError.MISSING_INVITE_ID)
             if (!isValidInviteId(inv)) throw EntryCodeException(EntryCodeError.BAD_INVITE_ID)
-            return EntryRoute.Invite(box, inv, neighborhood)
+            return EntryRoute.Invite(box, inv)
         }
         val code = items["code"]?.takeIf { it.isNotEmpty() }
             ?: throw EntryCodeException(EntryCodeError.MISSING_INVITE_CODE)
