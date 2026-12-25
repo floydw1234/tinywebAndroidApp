@@ -8,6 +8,9 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Done
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.TextButton
@@ -97,7 +100,8 @@ private fun EditEventDialog(vm: AppViewModel, s: UiState, event: NodeClient.Even
         onDismissRequest = onDismiss,
         title = { Text("Edit event") },
         text = {
-            Column {
+            // The dialog's form scrolls and makes room for the keyboard too (bug 5).
+            Column(Modifier.imePadding().verticalScroll(rememberScrollState())) {
                 EventFormFields(title, { title = it }, start, { start = it }, end, { end = it })
                 if (tried) s.error?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
             }
