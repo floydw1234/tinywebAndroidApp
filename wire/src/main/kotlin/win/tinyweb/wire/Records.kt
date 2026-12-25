@@ -128,6 +128,27 @@ class GroupSessions(private val me: Identity) {
 
     fun ownSession(groupIdHex: String): SenderSession? = own[groupIdHex.lowercase()]
 
+    /**
+     * Forgets this phone's own session for a group, so the next send starts
+     * a fresh one shared with every device the box lists (iOS
+     * `markGroupSessionStale`). For when the box answers [isSessionRetired].
+     */
+    fun dropOwn(groupIdHex: String) {
+        own.remove(groupIdHex.lowercase()); ownRoot.remove(groupIdHex.lowercase())
+    }
+
+    companion object {
+        /**
+         * The box refused a group message because its session is retired: a
+         * membership change, or a session that does not reach every device
+         * in the group. The sender rotates and sends again (iOS
+         * `GroupSessionError.sessionRetired`: 403 and the word "retired").
+         */
+        fun isSessionRetired(e: Throwable): Boolean =
+            e is NodeHttpException && e.statusCode == 403 &&
+                (e.serverError ?: e.responseBody).contains("retired", ignoreCase = true)
+    }
+
     fun createOwn(groupId: ByteArray): Pair<SenderSession, ByteArray> {
         val key = Hex.encode(groupId)
         own[key]?.let { return it to ownRoot[key]!! }

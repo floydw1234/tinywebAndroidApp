@@ -2,6 +2,8 @@ package win.tinyweb.wire
 
 import com.sun.net.httpserver.HttpServer
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.net.InetSocketAddress
@@ -119,6 +121,27 @@ class MessagingGapsTest {
         assertEquals(1700000999L, opened?.replyToTimestamp)
         assertEquals(groupId.toList(), opened?.groupId?.toList())
         assertEquals("photo attached", bobSessions.decrypt(msg))
+    }
+
+    /** Dec 25, bug 2: a retired session is dropped so the next send rotates. */
+    @Test fun aRetiredSessionIsRecognisedAndDroppedSoTheNextSendRotates() {
+        val alice = Identity.generate("Alice")
+        val groupId = ByteArray(16) { 0x33 }
+        val sessions = GroupSessions(alice)
+        val (first, _) = sessions.createOwn(groupId)
+        val retired = NodeHttpException("message submit", 403,
+            """{"error":"Session retired: it does not reach every device in the group; rotate the session"}""")
+        assertTrue(GroupSessions.isSessionRetired(retired))
+        assertTrue(GroupSessions.isSessionRetired(NodeHttpException("message submit", 403,
+            """{"error":"Session retired by a membership change; rotate the session"}""")))
+        assertFalse(GroupSessions.isSessionRetired(NodeHttpException("message submit", 403, """{"error":"Sender is not a group member"}""")))
+        assertFalse(GroupSessions.isSessionRetired(NodeHttpException("message submit", 500, """{"error":"retired"}""")))
+        assertFalse(GroupSessions.isSessionRetired(IllegalStateException("retired")))
+
+        sessions.dropOwn(Hex.encode(groupId).uppercase())
+        assertNull(sessions.ownSession(Hex.encode(groupId)))
+        val (second, _) = sessions.createOwn(groupId)
+        assertFalse(first.sessionId.contentEquals(second.sessionId))
     }
 
     @Test fun groupCallNoteField10ParsesAndSurvivesEnvelopeRoundTrip() {

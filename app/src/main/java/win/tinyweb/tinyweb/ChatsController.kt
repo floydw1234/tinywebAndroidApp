@@ -14,6 +14,7 @@ import win.tinyweb.wire.GroupSessions
 import win.tinyweb.wire.Hex
 import win.tinyweb.wire.Identity
 import win.tinyweb.wire.NodeClient
+import win.tinyweb.wire.NodeHttpException
 import win.tinyweb.wire.HumanError
 import win.tinyweb.wire.NodeGroup
 import win.tinyweb.wire.NodeUser
@@ -219,6 +220,24 @@ class ChatsController internal constructor(private val host: FeatureHost, privat
         return created
     }
 
+    /**
+     * Sends one group message. When the box answers that its session is
+     * retired, this phone's session for the group is dropped, so pressing
+     * Send again starts one shared with every device; the message is not
+     * resent on its own and the composer keeps its text (iOS wording).
+     */
+    private fun submitGroupMessage(gs: GroupSessions, c: NodeClient, id: Identity, groupIdHex: String, msg: TinyMessage) {
+        try {
+            c.submitMessage(id, msg)
+        } catch (e: NodeHttpException) {
+            if (!GroupSessions.isSessionRetired(e)) throw e
+            gs.dropOwn(groupIdHex)
+            android.util.Log.i("TinyWeb", "group send: the box retired this phone's session for ${groupIdHex.take(8)}; it rotates on the next send (${e.serverError})")
+            // No cause attached: the screen shows these words, not the 403 under them.
+            throw IllegalStateException(GROUP_KEYS_ROTATED)
+        }
+    }
+
     /** [onSent] runs once the box has the message, so the composer keeps its text on failure. */
     fun sendMessage(text: String, onSent: () -> Unit = {}) {
         val trimmed = text.trim(); if (trimmed.isEmpty()) return
@@ -238,7 +257,7 @@ class ChatsController internal constructor(private val host: FeatureHost, privat
                 )
                 gs.rememberPayload(msg, GroupMessagePayload(trimmed, groupIdBytes, replyToTimestamp = replyTs))
                 host.family()?.ownTexts?.put(ThreadIds.itemId(msg), trimmed)
-                c.submitMessage(id, msg)
+                submitGroupMessage(gs, c, id, group.groupIdHex, msg)
                 onSent()
                 beside.save()
             } else {
@@ -390,7 +409,7 @@ class ChatsController internal constructor(private val host: FeatureHost, privat
                     msg, GroupMessagePayload(trimmed, groupIdBytes, encrypted.blobId, replyTs),
                 )
                 host.family()?.ownTexts?.put(ThreadIds.itemId(msg), trimmed)
-                c.submitMessage(id, msg)
+                submitGroupMessage(gs, c, id, group.groupIdHex, msg)
                 beside.save()
             }
             host.update { it.copy(replyTo = null) }
@@ -506,3 +525,6 @@ class ChatsController internal constructor(private val host: FeatureHost, privat
         }
     }
 }
+
+/** What the composer says when the box retired this phone's group session (iOS wording). */
+internal const val GROUP_KEYS_ROTATED = "Group keys rotated. Press Send again."
