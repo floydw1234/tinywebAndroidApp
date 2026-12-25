@@ -14,9 +14,6 @@ object Records {
         return Envelope(header, ByteArray(24), actor.devicePubkey, payload, emptyList(), envSig)
     }
 
-    fun verifyReaction(record: MessageReaction): Boolean =
-        Crypto.ed25519Verify(record.signature, Digests.reactionDigest(record), record.actorDevicePubkey)
-
     fun buildEventEnvelope(actor: Identity, event: CalendarEvent): Envelope {
         val filled = event.copy(
             createdBy = if (event.createdBy.isEmpty()) actor.memberPubkey else event.createdBy,
@@ -29,9 +26,6 @@ object Records {
         val envSig = Crypto.ed25519Sign(Digests.envelopeDigest(header, payload), actor.deviceSecret)
         return Envelope(header, ByteArray(24), actor.devicePubkey, payload, emptyList(), envSig)
     }
-
-    fun verifyEvent(record: CalendarEvent): Boolean =
-        Crypto.ed25519Verify(record.signature, Digests.calendarEventDigest(record), record.actorDevicePubkey)
 
     /** The stored record an update/tombstone builds on, from a GET /events row (iOS NodeEvent.existingRecord). */
     fun existingRecord(event: NodeClient.EventRow): CalendarEvent = CalendarEvent(

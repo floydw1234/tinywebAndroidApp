@@ -209,22 +209,12 @@ object Tv {
         return recordEnvelope(actor, ContentTypes.TV_STATE, record.updatedAt, record.serialize())
     }
 
-    fun verifyTvState(record: TvState): Boolean {
-        if (record.actorMemberPubkey.size != 32 || record.actorDevicePubkey.size != 32) return false
-        return Crypto.ed25519Verify(record.signature, Digests.tvStateDigest(record), record.actorDevicePubkey)
-    }
-
     /** Seat envelope; header timestamp is the seat's updated_at. A member seats only themselves. */
     fun buildCouchSeatEnvelope(actor: Identity, sessionId: ByteArray, seated: Boolean, updatedAt: Long): Envelope {
         val unsigned = CouchSeat(sessionId, seated, updatedAt, actor.memberPubkey, actor.devicePubkey)
         val sig = Crypto.ed25519Sign(Digests.couchSeatDigest(unsigned), actor.deviceSecret)
         val record = unsigned.copy(signature = sig)
         return recordEnvelope(actor, ContentTypes.COUCH_SEAT, record.updatedAt, record.serialize())
-    }
-
-    fun verifyCouchSeat(record: CouchSeat): Boolean {
-        if (record.actorMemberPubkey.size != 32 || record.actorDevicePubkey.size != 32) return false
-        return Crypto.ed25519Verify(record.signature, Digests.couchSeatDigest(record), record.actorDevicePubkey)
     }
 
     /** Chat envelope; header timestamp is the line's created_at. The box says how long a line may be. */
@@ -235,10 +225,6 @@ object Tv {
         return recordEnvelope(actor, ContentTypes.COUCH_CHAT, record.createdAt, record.serialize())
     }
 
-    fun verifyCouchChat(record: CouchChat): Boolean {
-        if (record.actorMemberPubkey.size != 32 || record.actorDevicePubkey.size != 32) return false
-        return Crypto.ed25519Verify(record.signature, Digests.couchChatDigest(record), record.actorDevicePubkey)
-    }
 }
 
 /** Live-position, authority and drift math (pure, JVM-testable). */

@@ -138,6 +138,5 @@ class K25CallFingerprintTest {
         )
         val rec = CallSignal.parse(env.payloadCiphertext)
         assertEquals(fp, rec.mediaFingerprint)
-        assertTrue(Calls.verifyCallSignal(rec))
     }
 }

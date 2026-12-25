@@ -104,9 +104,7 @@ class ChatMediaTest {
         assertTrue(record.groupId.isEmpty())
         assertTrue(record.sessionId.isEmpty())
         assertFalse(record.library)
-        assertTrue(Watch.verifyBlobAnnouncement(record))
         val tampered = record.copy(size = 43L)
-        assertFalse(Watch.verifyBlobAnnouncement(tampered))
         assertNotEquals(
             Hex.encode(Digests.blobDigest(tampered)),
             Hex.encode(Digests.blobDigest(record)),

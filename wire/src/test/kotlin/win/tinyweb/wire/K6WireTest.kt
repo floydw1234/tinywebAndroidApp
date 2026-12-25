@@ -74,11 +74,9 @@ class K6WireTest {
         val env = Tv.buildTvStateEnvelope(alice, fast)
         val rec = TvState.parse(env.payloadCiphertext)
         assertEquals(1.5, rec.playbackRate, 0.0)
-        assertTrue(Tv.verifyTvState(rec))
         val defaultEnv = Tv.buildTvStateEnvelope(alice, sampleTv())
         val defaultRec = TvState.parse(defaultEnv.payloadCiphertext)
         assertEquals(0.0, defaultRec.playbackRate, 0.0)
-        assertTrue(Tv.verifyTvState(defaultRec))
         try {
             Tv.buildTvStateEnvelope(alice, sampleTv().copy(playbackRate = 0.1))
             throw AssertionError("out-of-range rate must be refused")
@@ -133,11 +131,8 @@ class K6WireTest {
         assertEquals("playing", rec.status); assertEquals(42L, rec.positionSeconds)
         assertArrayEquals(alice.memberPubkey, rec.remoteMemberPubkey)
         assertArrayEquals(alice.devicePubkey, rec.remoteDevicePubkey)
-        assertTrue(Tv.verifyTvState(rec))
         assertTrue(Crypto.ed25519Verify(env.signature, Digests.envelopeDigest(env.header, env.payloadCiphertext), alice.devicePubkey))
         assertArrayEquals(rec.serialize(), TvState.parse(Envelope.parse(env.serialize()).payloadCiphertext).serialize())
-        assertFalse(Tv.verifyTvState(rec.copy(status = "paused")))
-        assertFalse(Tv.verifyTvState(rec.copy(signature = ByteArray(64) { 1 })))
     }
 
     @Test fun couchSeatEnvelopeRoundTrip() {
@@ -149,8 +144,6 @@ class K6WireTest {
         assertTrue(env.keywraps.isEmpty())
         val rec = CouchSeat.parse(env.payloadCiphertext)
         assertTrue(rec.seated); assertArrayEquals(alice.memberPubkey, rec.actorMemberPubkey)
-        assertTrue(Tv.verifyCouchSeat(rec))
-        assertFalse(Tv.verifyCouchSeat(rec.copy(seated = false)))
     }
 
     @Test fun couchChatEnvelopeRoundTrip() {
@@ -161,8 +154,6 @@ class K6WireTest {
         assertEquals(1700000300L, env.header.timestamp) // header ts = created_at, not a version clock
         val rec = CouchChat.parse(env.payloadCiphertext)
         assertEquals("remote_request", rec.kind); assertEquals("remote please", rec.text)
-        assertTrue(Tv.verifyCouchChat(rec))
-        assertFalse(Tv.verifyCouchChat(rec.copy(text = "forged")))
         // A long line goes out whole: the box says whether it is too long.
         val long = "x".repeat(5000)
         val sent = Tv.buildCouchChatEnvelope(alice, ByteArray(16) { 9 }, ByteArray(16) { 4 }, "text", long, 1700000301L)

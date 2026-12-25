@@ -33,16 +33,14 @@ class WireTest {
     }
 
     @Test
-    fun deviceCertificateSignAndVerify() {
+    fun deviceCertificateRoundTrips() {
         val identity = Identity.generate("Alice")
         val cert = identity.deviceCertificate(1700000000L)
-        assertTrue(Identity.verifyDeviceCertificate(cert))
         val bytes = cert.serialize()
         val parsed = DeviceCertificate.parse(bytes)
         assertArrayEquals(identity.memberPubkey, parsed.memberPubkey)
         assertArrayEquals(identity.devicePubkey, parsed.devicePubkey)
         assertEquals(identity.deviceLabel, parsed.label)
-        assertTrue(Identity.verifyDeviceCertificate(parsed))
     }
 
     @Test

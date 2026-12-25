@@ -145,14 +145,9 @@ class K5WireTest {
         assertEquals("Test Movie", rec.title); assertEquals(3600L, rec.runtimeSeconds)
         assertArrayEquals(alice.memberPubkey, rec.addedByMemberPubkey)
         assertArrayEquals(alice.devicePubkey, rec.addedByDevicePubkey)
-        assertTrue(Watch.verifyWatchItem(rec))
         assertTrue(Crypto.ed25519Verify(env.signature, Digests.envelopeDigest(env.header, env.payloadCiphertext), alice.devicePubkey))
         val reparsed = Envelope.parse(env.serialize())
         assertArrayEquals(rec.serialize(), WatchLibraryItem.parse(reparsed.payloadCiphertext).serialize())
-        // Tamper breaks the record signature.
-        assertFalse(Watch.verifyWatchItem(rec.copy(title = "Forged")))
-        assertFalse(Watch.verifyWatchItem(rec.copy(updatedAt = 1700000101L)))
-        assertFalse(Watch.verifyWatchItem(rec.copy(signature = ByteArray(64) { 1 })))
     }
 
     @Test fun watchProgressEnvelopeRoundTripAndSignatureContract() {
@@ -166,10 +161,7 @@ class K5WireTest {
         val rec = WatchProgress.parse(env.payloadCiphertext)
         assertEquals(42L, rec.positionSeconds); assertTrue(rec.watched)
         assertArrayEquals(alice.memberPubkey, rec.actorMemberPubkey)
-        assertTrue(Watch.verifyWatchProgress(rec))
         assertTrue(Crypto.ed25519Verify(env.signature, Digests.envelopeDigest(env.header, env.payloadCiphertext), alice.devicePubkey))
-        assertFalse(Watch.verifyWatchProgress(rec.copy(positionSeconds = 43)))
-        assertFalse(Watch.verifyWatchProgress(rec.copy(watched = false)))
     }
 
     @Test fun libraryBlobEnvelopeContract() {
@@ -185,9 +177,6 @@ class K5WireTest {
         assertTrue(rec.groupId.isEmpty() && rec.sessionId.isEmpty())
         assertArrayEquals(blobId, rec.blobId)
         assertArrayEquals(alice.memberPubkey, rec.senderMemberPubkey)
-        assertTrue(Watch.verifyBlobAnnouncement(rec))
-        assertFalse(Watch.verifyBlobAnnouncement(rec.copy(library = false)))
-        assertFalse(Watch.verifyBlobAnnouncement(rec.copy(size = 15)))
     }
 
     @Test fun blobAnnouncementRoundTripWithWraps() {

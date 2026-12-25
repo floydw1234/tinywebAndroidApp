@@ -146,32 +146,6 @@ object Photos {
     fun photoPostPayloadInEnvelope(envelope: Envelope): PhotoPostPayload =
         decodePhotoPostPayload(envelope.payloadCiphertext)
 
-    /** True when the envelope's device signature over TWENVELOPE verifies against its header sender. */
-    fun verifyPhotoPostEnvelope(envelope: Envelope): Boolean {
-        if (envelope.header.senderPubkey.size != 32 || envelope.signature.size != 64) return false
-        return Crypto.ed25519Verify(
-            envelope.signature,
-            Digests.envelopeDigest(envelope.header, envelope.payloadCiphertext),
-            envelope.header.senderPubkey,
-        )
-    }
-
-    /** True when the payload's TWPOST signature verifies and post_id matches the derived id for blob_id. */
-    fun verifyPhotoPostPayload(payload: PhotoPostPayload): Boolean {
-        return try {
-            val blobId = Hex.decode(payload.blobId)
-            val postId = Hex.decode(payload.postId)
-            val member = Hex.decode(payload.posterMemberPubkey)
-            val device = Hex.decode(payload.posterDevicePubkey)
-            val signature = Hex.decode(payload.signature)
-            if (blobId.size != 32 || postId.size != 16 || member.size != 32 || device.size != 32 || signature.size != 64) return false
-            if (!postId.contentEquals(Digests.derivedPhotoPostId(blobId))) return false
-            Crypto.ed25519Verify(signature, Digests.photoPostDigest(blobId, postId, member, device, payload.createdAt, payload.caption), device)
-        } catch (e: Exception) {
-            false
-        }
-    }
-
     // ---- Type 176: photo comments ----
 
     /** Canonical JSON bytes for a comment payload (sorted keys), signing TWPHOTO with the DEVICE key. [commentId] is 16 random bytes supplied by the caller. */
@@ -239,21 +213,6 @@ object Photos {
             Digests.envelopeDigest(envelope.header, envelope.payloadCiphertext),
             envelope.header.senderPubkey,
         )
-    }
-
-    /** True when the payload's TWPHOTO signature verifies against its actor device key. */
-    fun verifyPhotoCommentPayload(payload: PhotoCommentPayload): Boolean {
-        return try {
-            val photo = Hex.decode(payload.photo)
-            val commentId = Hex.decode(payload.commentId)
-            val member = Hex.decode(payload.actorMemberPubkey)
-            val device = Hex.decode(payload.actorDevicePubkey)
-            val signature = Hex.decode(payload.signature)
-            if (photo.size != 32 || commentId.size != 16 || member.size != 32 || device.size != 32 || signature.size != 64) return false
-            Crypto.ed25519Verify(signature, Digests.photoCommentDigest(photo, commentId, member, device, payload.createdAt, payload.text), device)
-        } catch (e: Exception) {
-            false
-        }
     }
 
     // ---- GET reply decoding (tolerant, hand-rolled like Chores) ----

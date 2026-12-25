@@ -64,7 +64,6 @@ class GroupEventMgmtTest {
         assertEquals("America/Denver", record.timezone)
         assertEquals("FREQ=WEEKLY", record.rrule)
         assertEquals(false, record.deleted)
-        assertTrue(Records.verifyEvent(record))
     }
 
     @Test fun updateWithLaterNowUsesNow() {
@@ -85,7 +84,6 @@ class GroupEventMgmtTest {
         assertEquals(existing.createdAt, record.createdAt)
         assertTrue(record.updatedAt > existing.updatedAt)
         assertEquals(existing.title, record.title)
-        assertTrue(Records.verifyEvent(record))
     }
 
     @Test fun existingRecordRebuildsFromEventRow() {

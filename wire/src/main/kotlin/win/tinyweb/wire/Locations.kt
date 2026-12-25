@@ -34,10 +34,6 @@ object Locations {
     fun buildTombstoneEnvelope(actor: Identity, updatedAt: Long): Envelope =
         buildLocationEnvelope(actor, 0.0, 0.0, 0.0, updatedAt, sharingOff = true)
 
-    fun verifyLocation(record: MemberLocation): Boolean {
-        if (record.actorMemberPubkey.size != 32 || record.actorDevicePubkey.size != 32) return false
-        return Crypto.ed25519Verify(record.signature, Digests.locationDigest(record), record.actorDevicePubkey)
-    }
 }
 
 /** Approximate rounding to a ~1 km grid, done on device before signing. */

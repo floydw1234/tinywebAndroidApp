@@ -47,12 +47,5 @@ data class Identity(
             return Identity(memberPub, memberSec, devicePub, deviceSec, displayName, deviceLabel)
         }
 
-        fun verifyDeviceCertificate(cert: DeviceCertificate): Boolean {
-            if (cert.memberPubkey.size != 32 || cert.devicePubkey.size != 32 || cert.signature.size != 64) return false
-            val digest = Digests.deviceCertDigest(
-                cert.memberPubkey, cert.devicePubkey, cert.label, cert.issuedAt, cert.expiresAt,
-            )
-            return Crypto.ed25519Verify(cert.signature, digest, cert.memberPubkey)
-        }
     }
 }

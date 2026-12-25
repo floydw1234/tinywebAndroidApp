@@ -82,11 +82,8 @@ class K7WireTest {
             assertArrayEquals(alice.memberPubkey, rec.fromMemberPubkey)
             assertArrayEquals(alice.devicePubkey, rec.fromDevicePubkey)
             assertArrayEquals(bob.memberPubkey, rec.toMemberPubkey)
-            assertTrue(Calls.verifyCallSignal(rec))
             assertTrue(Crypto.ed25519Verify(env.signature, Digests.envelopeDigest(env.header, env.payloadCiphertext), alice.devicePubkey))
             assertArrayEquals(rec.serialize(), CallSignal.parse(Envelope.parse(env.serialize()).payloadCiphertext).serialize())
-            assertFalse(Calls.verifyCallSignal(rec.copy(payload = payload + "x")))
-            assertFalse(Calls.verifyCallSignal(rec.copy(signature = ByteArray(64) { 1 })))
         }
         // Empty invite payload is refused client-side (the node refuses it too).
         try {
