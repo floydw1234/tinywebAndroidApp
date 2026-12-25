@@ -264,7 +264,7 @@ class NeighborhoodModelTest {
         val a = family("Ay", "a"); val b = family("Bee", "b")
         val saved = Saved(listOf(a, b))
         answers["/a/family/roles"] = roles(a.id to "founder")
-        answers["/a/frontdoor/inbox"] = """{"incoming":[{"invite_id":"${"11".repeat(16)}","neighborhood_name":"Maple","neighborhood_dataset":"elm","neighborhood_founder_pubkey":"${"ee".repeat(32)}","neighborhood_id":"$HOOD_ID","invited_household_name":"The Ays","status":"pending"}],"outgoing":[]}"""
+        answers["/a/frontdoor/inbox"] = """{"incoming":[{"invite_id":"${"11".repeat(16)}","neighborhood_name":"Maple","neighborhood_dataset":"elm","neighborhood_founder_pubkey":"${"ee".repeat(32)}","neighborhood_id":"$HOOD_ID","invited_household_name":"The Ays","status":"delivered"}],"outgoing":[]}"""
         // This box already has a neighborhood called `elm`, so it picked another name.
         answers["/a/frontdoor/inbox/accept"] = """{"status":"accepted","neighborhood_dataset":"hood-1","synced":false}"""
         answers["/a/household/config"] = """{"capabilities":{"can_edit":true,"can_represent_family":true},"enabled_apps":[]}"""
