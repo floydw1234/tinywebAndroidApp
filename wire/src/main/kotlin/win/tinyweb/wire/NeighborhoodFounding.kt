@@ -77,6 +77,8 @@ data class FrontDoorInvite(
     val foundingBoxUrl: String? = null,
     val targetBoxUrl: String? = null,
     val invitedHouseholdFounderPubkey: String? = null,
+    /** The invited family's id, as its own box said: what the founder admits. */
+    val invitedFamilyId: String? = null,
     val invitedHouseholdName: String? = null,
     val memberFamilies: List<NeighborhoodMemberFamily> = emptyList(),
     val expiresAt: Long? = null,
@@ -120,6 +122,7 @@ data class NeighborhoodInviteReply(
     val error: String?,
     val invitedHouseholdFounderPubkey: String? = null,
     val invitedHouseholdName: String? = null,
+    val invitedFamilyId: String? = null,
 )
 
 /**
@@ -183,19 +186,31 @@ object NeighborhoodFounding {
     /** A neighborhood's id is [ID_BYTE_COUNT] random bytes, picked by the phone that founds it. */
     const val ID_BYTE_COUNT = 32
 
-    fun foundDigest(neighborhoodFounder: ByteArray, neighborhoodId: ByteArray, neighborhoodName: String, foundedAt: Long): ByteArray =
-        Crypto.sha256(domain("TWCLANFOUND"), neighborhoodFounder, neighborhoodId, hashed(neighborhoodName), Digests.u64leBytes(foundedAt))
+    /** A family's id is [FAMILY_ID_BYTE_COUNT] random bytes, picked once by its founder's phone. */
+    const val FAMILY_ID_BYTE_COUNT = 32
 
-    /** Approvals name the family by key and the neighborhood by id, never by name: names may change. */
-    fun admitDigest(neighborhoodFounder: ByteArray, neighborhoodId: ByteArray, householdFounder: ByteArray, admittedAt: Long): ByteArray =
-        Crypto.sha256(domain("TWNBHADMIT"), neighborhoodFounder, neighborhoodId, householdFounder, Digests.u64leBytes(admittedAt))
+    /** The family's founder vouches for the family's id (`identity::family_id_digest`). */
+    fun familyIdDigest(householdFounder: ByteArray, familyId: ByteArray, createdAt: Long): ByteArray =
+        Crypto.sha256(domain("TWFAMILYID"), householdFounder, familyId, Digests.u64leBytes(createdAt))
+
+    /** The name is not signed: it may change, and the id says which neighborhood this is. */
+    fun foundDigest(neighborhoodFounder: ByteArray, neighborhoodId: ByteArray, foundedAt: Long): ByteArray =
+        Crypto.sha256(domain("TWCLANFOUND"), neighborhoodFounder, neighborhoodId, Digests.u64leBytes(foundedAt))
+
+    /**
+     * Approvals name the neighborhood and the family by their ids, never
+     * by name: names may change. The family's founder key says who speaks
+     * for it.
+     */
+    fun admitDigest(neighborhoodFounder: ByteArray, neighborhoodId: ByteArray, householdFounder: ByteArray, familyId: ByteArray, admittedAt: Long): ByteArray =
+        Crypto.sha256(domain("TWNBHADMIT"), neighborhoodFounder, neighborhoodId, householdFounder, familyId, Digests.u64leBytes(admittedAt))
 
     /**
      * Also names the box the family lives on, so every other box of the
      * neighborhood can check which one speaks for this family.
      */
-    fun acceptDigest(neighborhoodFounder: ByteArray, neighborhoodId: ByteArray, householdFounder: ByteArray, boxNode: ByteArray, acceptedAt: Long): ByteArray =
-        Crypto.sha256(domain("TWNBHACCEPT"), neighborhoodFounder, neighborhoodId, householdFounder, boxNode, Digests.u64leBytes(acceptedAt))
+    fun acceptDigest(neighborhoodFounder: ByteArray, neighborhoodId: ByteArray, householdFounder: ByteArray, familyId: ByteArray, boxNode: ByteArray, acceptedAt: Long): ByteArray =
+        Crypto.sha256(domain("TWNBHACCEPT"), neighborhoodFounder, neighborhoodId, householdFounder, familyId, boxNode, Digests.u64leBytes(acceptedAt))
 
     fun removeDigest(neighborhoodFounder: ByteArray, neighborhoodId: ByteArray, householdFounder: ByteArray, removedAt: Long): ByteArray =
         Crypto.sha256(domain("TWNBHREMOVE"), neighborhoodFounder, neighborhoodId, householdFounder, Digests.u64leBytes(removedAt))
@@ -209,30 +224,54 @@ object NeighborhoodFounding {
     // ---- Signed request bodies ----
 
     /**
-     * `POST /neighborhoods/create`: the founding family founds, admits and
-     * accepts itself in one. [boxNodeHex] is this family's own box.
+     * `POST /family/id`, by the family's founder, once: the family's own
+     * id, which neighborhood approvals sign.
      */
-    fun foundBody(
-        founder: Identity, neighborhoodName: String, boxNodeHex: String, foundedAt: Long,
-        neighborhoodId: ByteArray = Crypto.randomBytes(ID_BYTE_COUNT),
-    ): String = json(
-        "neighborhood_name" to neighborhoodName,
-        "neighborhood_id" to Hex.encode(neighborhoodId),
-        "founded_at" to foundedAt,
-        "signature" to sign(foundDigest(founder.memberPubkey, neighborhoodId, neighborhoodName, foundedAt), founder),
-        "admit_signature" to sign(admitDigest(founder.memberPubkey, neighborhoodId, founder.memberPubkey, foundedAt), founder),
-        "accept_signature" to sign(acceptDigest(founder.memberPubkey, neighborhoodId, founder.memberPubkey, key(boxNodeHex), foundedAt), founder),
+    fun familyIdBody(founder: Identity, createdAt: Long, familyId: ByteArray = Crypto.randomBytes(FAMILY_ID_BYTE_COUNT)): String = json(
+        "family_id" to Hex.encode(familyId),
+        "created_at" to createdAt,
+        "signature" to sign(familyIdDigest(founder.memberPubkey, familyId, createdAt), founder),
     )
 
     /**
-     * `POST /frontdoor/inbox/accept`. [boxNodeHex] is this family's own
-     * box: the neighborhood asks it who lives there.
+     * This family's id, from its own [box]. A family with none yet gets
+     * one now, made and signed by its [founder]'s phone: only the founder
+     * may give it, once, and the box keeps the first it is given.
      */
-    fun acceptBody(founder: Identity, invite: FrontDoorInvite, boxNodeHex: String, acceptedAt: Long): String = json(
+    fun familyId(box: NodeClient, founder: Identity, nowSeconds: Long): String =
+        box.familyId(founder) ?: box.setFamilyId(founder, familyIdBody(founder, nowSeconds))
+            ?: error("Your box did not keep your family's id. Try again.")
+
+    /**
+     * `POST /neighborhoods/create`: the founding family founds, admits and
+     * accepts itself in one. [familyIdHex] is this family's id and
+     * [boxNodeHex] its own box.
+     */
+    fun foundBody(
+        founder: Identity, neighborhoodName: String, familyIdHex: String, boxNodeHex: String, foundedAt: Long,
+        neighborhoodId: ByteArray = Crypto.randomBytes(ID_BYTE_COUNT),
+    ): String {
+        val family = key(familyIdHex)
+        return json(
+            "neighborhood_name" to neighborhoodName,
+            "neighborhood_id" to Hex.encode(neighborhoodId),
+            "founded_at" to foundedAt,
+            "signature" to sign(foundDigest(founder.memberPubkey, neighborhoodId, foundedAt), founder),
+            "admit_signature" to sign(admitDigest(founder.memberPubkey, neighborhoodId, founder.memberPubkey, family, foundedAt), founder),
+            "accept_signature" to sign(acceptDigest(founder.memberPubkey, neighborhoodId, founder.memberPubkey, family, key(boxNodeHex), foundedAt), founder),
+        )
+    }
+
+    /**
+     * `POST /frontdoor/inbox/accept`. [boxNodeHex] is this family's own
+     * box: the neighborhood asks it who lives there. [familyIdHex] is
+     * this family's id: the box checks it is the one it holds.
+     */
+    fun acceptBody(founder: Identity, invite: FrontDoorInvite, familyIdHex: String, boxNodeHex: String, acceptedAt: Long): String = json(
         "invite_id" to invite.inviteId,
         "accepted_at" to acceptedAt,
         "accept_signature" to sign(
-            acceptDigest(key(invite.neighborhoodFounderPubkey), key(invite.neighborhoodId), founder.memberPubkey, key(boxNodeHex), acceptedAt), founder,
+            acceptDigest(key(invite.neighborhoodFounderPubkey), key(invite.neighborhoodId), founder.memberPubkey, key(familyIdHex), key(boxNodeHex), acceptedAt), founder,
         ),
     )
 
@@ -375,6 +414,7 @@ object NeighborhoodFounding {
             neighborhoodDataset = text("neighborhood_dataset")?.ifEmpty { null },
             foundingBoxUrl = text("founding_box_url"), targetBoxUrl = text("target_box_url"),
             invitedHouseholdFounderPubkey = text("invited_household_founder_pubkey"),
+            invitedFamilyId = text("invited_family_id")?.ifEmpty { null },
             invitedHouseholdName = text("invited_household_name"), memberFamilies = parseFamilies(obj),
             expiresAt = NodeClient.extractJsonLong(obj, "expires_at"), status = text("status"),
             sealedPayload = text("sealed_payload"), signature = text("signature"),
@@ -400,6 +440,7 @@ object NeighborhoodFounding {
         NodeClient.extractJsonString(json, "error"),
         NodeClient.extractJsonString(json, "invited_household_founder_pubkey")?.ifEmpty { null },
         NodeClient.extractJsonString(json, "invited_household_name")?.ifEmpty { null },
+        NodeClient.extractJsonString(json, "invited_family_id")?.ifEmpty { null },
     )
 
     /**
@@ -408,11 +449,14 @@ object NeighborhoodFounding {
      * the same admit digest and signing path as the founding
      * self-admission in [foundBody], over another household.
      */
-    fun admitBody(founder: Identity, neighborhoodIdHex: String, householdFounderHex: String, admittedAt: Long): String = json(
+    fun admitBody(founder: Identity, neighborhoodIdHex: String, householdFounderHex: String, familyIdHex: String, admittedAt: Long): String = json(
         "neighborhood_founder_pubkey" to founder.memberHex(),
         "household_founder_pubkey" to householdFounderHex,
+        "family_id" to familyIdHex,
         "admitted_at" to admittedAt,
-        "admit_signature" to sign(admitDigest(founder.memberPubkey, key(neighborhoodIdHex), key(householdFounderHex), admittedAt), founder),
+        "admit_signature" to sign(
+            admitDigest(founder.memberPubkey, key(neighborhoodIdHex), key(householdFounderHex), key(familyIdHex), admittedAt), founder,
+        ),
     )
 
     /**

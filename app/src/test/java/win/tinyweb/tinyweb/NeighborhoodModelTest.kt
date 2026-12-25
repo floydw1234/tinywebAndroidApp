@@ -12,6 +12,8 @@ import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import win.tinyweb.wire.Capability
+import win.tinyweb.wire.Crypto
+import win.tinyweb.wire.Hex
 import win.tinyweb.wire.FrontDoorInvite
 import win.tinyweb.wire.Identity
 import win.tinyweb.wire.NeighborhoodFounding
@@ -38,7 +40,15 @@ class NeighborhoodModelTest {
 
     private val answers = ConcurrentHashMap<String, String>()
     private val held = ConcurrentHashMap<String, CountDownLatch>()
-    private val server = LocalBox { path -> held[path]?.await(); answers[path] ?: """{"node_pubkey":"${"33".repeat(32)}"}""".takeIf { path.endsWith("/node/info") } }
+    private val FAMILY_ID = "55".repeat(32)
+    private val server = LocalBox { path ->
+        held[path]?.await()
+        answers[path] ?: when {
+            path.endsWith("/node/info") -> """{"node_pubkey":"${"33".repeat(32)}"}"""
+            path.endsWith("/family/id") -> """{"family_id":"$FAMILY_ID"}"""
+            else -> null
+        }
+    }
     @After fun stop() { held.values.forEach { it.countDown() }; server.stop() }
 
     private val prefs = mutableMapOf<String, SharedPreferences>()
@@ -112,6 +122,36 @@ class NeighborhoodModelTest {
         assertFalse("the box asks the family its name", body.contains("household_name"))
         assertEquals("the box says where it is", listOf(elm to "Maple"), saved.families.single().neighborhoods.map { it.hoodBaseUrl to it.name })
         assertEquals("${server.url}/a", saved.families.single().identity.nodeBaseUrl)
+    }
+
+    /** A family made before families had ids gets one from its founder's phone when it next connects; nobody else's phone tries. */
+    @Test
+    fun theFoundersPhoneGivesAFamilyWithNoIdItsId() {
+        val a = family("Ay", "a")
+        answers["/a/family/roles"] = roles(a.id to "founder")
+        answers["/a/family/id"] = """{"family_id":null}"""
+        answers["/a/household/config"] = """{"capabilities":{"can_edit":true,"can_represent_family":true},"enabled_apps":[]}"""
+        home(phone(Saved(listOf(a))), a.id)
+        eventually("given") { sentTo("/a/family/id").isNotEmpty() }
+        val body = sentTo("/a/family/id").first()
+        val id = Hex.decode(field(body, "family_id")!!)
+        assertEquals(32, id.size)
+        val at = NodeClient.extractJsonLong(body, "created_at")!!
+        assertTrue(
+            "signed by the founder",
+            Crypto.ed25519Verify(Hex.decode(field(body, "signature")!!), NeighborhoodFounding.familyIdDigest(a.identity.memberPubkey, id, at), a.identity.memberPubkey),
+        )
+    }
+
+    @Test
+    fun aPhoneThatDoesNotSpeakForTheFamilyGivesItNoId() {
+        val a = family("Ay", "a")
+        answers["/a/family/roles"] = roles("ff".repeat(32) to "founder", a.id to "user")
+        answers["/a/family/id"] = """{"family_id":null}"""
+        answers["/a/household/config"] = """{"capabilities":{"can_edit":false,"can_represent_family":false},"enabled_apps":[]}"""
+        val model = phone(Saved(listOf(a))).current.value
+        eventually("house loaded") { server.asked.contains("GET /a/household/config") && !model.state.value.busy }
+        assertTrue(sentTo("/a/family/id").isEmpty())
     }
 
     @Test
@@ -195,7 +235,7 @@ class NeighborhoodModelTest {
         answers["/a/d/hood/neighborhood/admit"] = """{"status":"pending"}"""
         answers["/a/frontdoor/inbox"] = """{"incoming":[],"outgoing":[]}"""
         answers["/a/neighborhood/invite"] =
-            """{"transport":"direct","delivered":true,"invited_household_founder_pubkey":"$invited","invited_household_name":"Joneses"}"""
+            """{"transport":"direct","delivered":true,"invited_household_founder_pubkey":"$invited","invited_family_id":"$FAMILY_ID","invited_household_name":"Joneses"}"""
         val hoodModel = phone(Saved(listOf(a))).current.value.neighborhoodModel(hood)!!
         hoodModel.hood.inviteFamilyToNeighborhood("https://other.test/api")
         eventually("admission sent") { sentTo("/a/d/hood/neighborhood/admit").isNotEmpty() }
@@ -205,9 +245,10 @@ class NeighborhoodModelTest {
         val body = admits.single()
         assertEquals(a.id, field(body, "neighborhood_founder_pubkey"))
         assertEquals(invited, field(body, "household_founder_pubkey"))
+        assertEquals(FAMILY_ID, field(body, "family_id"))
         assertNull(field(body, "household_name"))
         val at = NodeClient.extractJsonLong(body, "admitted_at")!!
-        assertEquals("signed for this neighborhood", NeighborhoodFounding.admitBody(a.identity, HOOD_ID, invited, at), body)
+        assertEquals("signed for this neighborhood", NeighborhoodFounding.admitBody(a.identity, HOOD_ID, invited, FAMILY_ID, at), body)
         assertNull(hoodModel.state.value.foundingError)
 
         // A reply naming no household (words transport) admits nobody.
@@ -308,7 +349,7 @@ class NeighborhoodModelTest {
         val direct = "bb".repeat(32); val byLink = "cc".repeat(32); val elsewhere = "dd".repeat(32)
         fun founderSees(vararg families: String) = members(*families).dropLast(1) + ""","capabilities":{"can_approve_families":true}}"""
         fun sent(id: String, dataset: String, transport: String, family: String, status: String) =
-            """{"invite_id":"${id.repeat(16)}","neighborhood_name":"Maple","neighborhood_dataset":"$dataset","neighborhood_founder_pubkey":"${a.id}","neighborhood_id":"$HOOD_ID","invited_household_founder_pubkey":"$family","invited_household_name":"Joneses","transport":"$transport","status":"$status"}"""
+            """{"invite_id":"${id.repeat(16)}","neighborhood_name":"Maple","neighborhood_dataset":"$dataset","neighborhood_founder_pubkey":"${a.id}","neighborhood_id":"$HOOD_ID","invited_household_founder_pubkey":"$family","invited_family_id":"$FAMILY_ID","invited_household_name":"Joneses","transport":"$transport","status":"$status"}"""
         answers["/a/family/roles"] = roles(a.id to "founder")
         answers["/a/frontdoor/inbox"] = """{"incoming":[],"outgoing":[${sent("11", "hood", "direct", direct, "awaiting_founder")},${sent("22", "hood", "words", byLink, "awaiting_founder")},${sent("33", "elm", "direct", elsewhere, "delivered")}]}"""
         answers["/a/d/hood/neighborhood/clan"] = clan(a.id, mayInvite = true)

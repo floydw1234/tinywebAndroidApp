@@ -11,6 +11,7 @@ import kotlinx.coroutines.withContext
 import win.tinyweb.wire.BuiltNeighborhoodInvite
 import win.tinyweb.wire.Capabilities
 import win.tinyweb.wire.Capability
+import win.tinyweb.wire.NeighborhoodFounding
 import win.tinyweb.wire.Chat
 import win.tinyweb.wire.ChatMedia
 import win.tinyweb.wire.ChatMediaError
@@ -1271,6 +1272,14 @@ class AppViewModel(
                 }
             },
             HouseStep("Neighborhoods", idempotent = true) { if (home == null) askNeighborhoods() },
+            // A family made before families had ids gets one the next time
+            // its founder's phone connects (every family needs one to join
+            // a neighborhood).
+            HouseStep("Family id", idempotent = true) {
+                if (home == null && Capability.REPRESENT_FAMILY in _state.value.houseCan) {
+                    withContext(Dispatchers.IO) { NeighborhoodFounding.familyId(c, id, nowSeconds()) }
+                }
+            },
             HouseStep("Bulletin", idempotent = true) {
                 val effGroups = groups ?: _state.value.groups
                 val b = bulletinGroup(effGroups)

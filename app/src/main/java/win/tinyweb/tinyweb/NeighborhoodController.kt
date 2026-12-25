@@ -217,9 +217,9 @@ class NeighborhoodController internal constructor(private val host: FeatureHost,
      * row. Re-issuing is safe: the endpoint refreshes a still-pending
      * row (mirrors iOS `admitHousehold`).
      */
-    private suspend fun admitHousehold(id: Identity, neighborhoodId: String, householdFounderHex: String) {
+    private suspend fun admitHousehold(id: Identity, neighborhoodId: String, householdFounderHex: String, familyIdHex: String) {
         refuseIf(withContext(Dispatchers.IO) {
-            host.client().admitNeighborhoodMember(id, NeighborhoodFounding.admitBody(id, neighborhoodId, householdFounderHex, nowSeconds()))
+            host.client().admitNeighborhoodMember(id, NeighborhoodFounding.admitBody(id, neighborhoodId, householdFounderHex, familyIdHex, nowSeconds()))
         })
     }
 
@@ -245,11 +245,12 @@ class NeighborhoodController internal constructor(private val host: FeatureHost,
             // A founder may have several neighborhoods, and all their invites are in one list.
             if (invite.foundingDataset != here) continue
             val founderHex = invite.invitedHouseholdFounderPubkey?.trim()?.ifEmpty { null } ?: continue
+            val familyId = invite.invitedFamilyId?.trim()?.ifEmpty { null } ?: continue
             val name = invite.invitedHouseholdName?.trim()?.ifEmpty { null } ?: continue
             if (invite.status != "delivered" && !(invite.awaitsFounder && invite.transport == "direct")) continue
             if (members.any { it.householdFounderPubkey.equals(founderHex, ignoreCase = true) }) continue
             try {
-                admitHousehold(id, invite.neighborhoodId, founderHex)
+                admitHousehold(id, invite.neighborhoodId, founderHex, familyId)
                 admittedAny = true
             } catch (e: Exception) {
                 host.update {
@@ -303,9 +304,10 @@ class NeighborhoodController internal constructor(private val host: FeatureHost,
         // below stands unchanged. A failed admission after a sent
         // invite is an honest error, never the success notice.
         val invitedFounder = reply.invitedHouseholdFounderPubkey?.trim()?.ifEmpty { null }
-        if (invitedFounder != null) {
+        val invitedFamily = reply.invitedFamilyId?.trim()?.ifEmpty { null }
+        if (invitedFounder != null && invitedFamily != null) {
             try {
-                admitHousehold(id, config.neighborhoodId, invitedFounder)
+                admitHousehold(id, config.neighborhoodId, invitedFounder, invitedFamily)
             } catch (e: Exception) {
                 throw BoxRefusal("The invite was sent to $target, but the admission did not complete, so that family is not in yet. ${e.message ?: remoteBoxMessage(e)}")
             }

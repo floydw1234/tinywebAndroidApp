@@ -2038,6 +2038,17 @@ class NodeClient(
         return Neighborhood.parseMembersResponse(String(bytes, Charsets.UTF_8))
     }
 
+    /** GET /family/id (signed): this family's id, or null until its founder gives it one. */
+    fun familyId(identity: Identity): String? {
+        val (code, bytes) = openConnection("GET", "/family/id", "", identity, null, null)
+        if (code != 200) throw httpFailure("family id", bytes, code)
+        return extractJsonString(String(bytes, Charsets.UTF_8), "family_id")?.ifEmpty { null }
+    }
+
+    /** POST /family/id (signed; the family's founder, once). Returns the id the box keeps. */
+    fun setFamilyId(identity: Identity, body: String): String? =
+        extractJsonString(postJson(identity, "/family/id", body, "family id"), "family_id")?.ifEmpty { null }
+
     /** POST /neighborhoods/create (signed) on the founding family's own box. */
     fun foundNeighborhood(identity: Identity, body: String): NeighborhoodPlace =
         NeighborhoodFounding.parsePlace(postJson(identity, "/neighborhoods/create", body, "found neighborhood"))
