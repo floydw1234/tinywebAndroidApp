@@ -2,6 +2,7 @@ package win.tinyweb.tinyweb
 
 import kotlinx.coroutines.runBlocking
 import org.junit.After
+import org.junit.Before
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -21,6 +22,8 @@ class FindWaitingCallTest {
     )
     private val families = listOf("Ay", "Bee").map { Family(Identity.generate(it), null) }
 
+    /** Another test may have left a call with the same id ringing or over. */
+    @Before fun fresh() = ActiveCallRegistry.clear()
     @After fun tidy() = ActiveCallRegistry.clear()
 
     @Test

@@ -162,7 +162,11 @@ class CallsController internal constructor(private val host: FeatureHost, privat
                 // goes away as soon as the call is answered or ends.
                 // Only this family's own call: another family may be ringing.
                 if (snapshot.phase == CallPhase.IDLE) {
-                    presentedCallIdHex?.let { CallWakeNotifier.cancel(host.app, it); ActiveCallRegistry.clear(it) }
+                    presentedCallIdHex?.let {
+                        CallWakeNotifier.cancel(host.app, it)
+                        ActiveCallRegistry.clear(it)
+                        ActiveCallRegistry.markOver(it, System.currentTimeMillis() / 1000)
+                    }
                     presentedCallIdHex = null
                 } else {
                     presentedCallIdHex = snapshot.callIdHex

@@ -54,6 +54,34 @@ class PushWakeTest {
     }
 
     @Test
+    fun aCallThisPhoneAlreadyFinishedNeverRingsAgain() {
+        // This phone answered and hung up: its accept and end went to the
+        // caller, so its own list still holds only the invite. A text that
+        // wakes it seconds later must not ring that call again.
+        val row = invite()
+        assertEquals(
+            CallWake.Decision.NoLiveInvite,
+            CallWake.decide(listOf(row), now, activeCallIdHex = null, overCallIds = setOf(row.callIdHex)),
+        )
+        val other = invite(callId = "dd".repeat(16))
+        assertEquals(
+            CallWake.Decision.Ring(other),
+            CallWake.decide(listOf(row, other), now, activeCallIdHex = null, overCallIds = setOf(row.callIdHex)),
+        )
+    }
+
+    @Test
+    fun theRegistryRemembersFinishedCallsForAWhile() {
+        val id = "AB".repeat(16)
+        ActiveCallRegistry.markOver(id, now)
+        assertTrue(id.lowercase() in ActiveCallRegistry.overCalls(now + 60))
+        assertFalse(id.lowercase() in ActiveCallRegistry.overCalls(now + 3_600))
+        ActiveCallRegistry.markOver(id, now)
+        ActiveCallRegistry.clear()
+        assertTrue(ActiveCallRegistry.overCalls(now).isEmpty())
+    }
+
+    @Test
     fun staleInviteNeverRings() {
         // Past the 30 s ring window the invite counts as missed, not live.
         val stale = invite(createdAt = now - 31)

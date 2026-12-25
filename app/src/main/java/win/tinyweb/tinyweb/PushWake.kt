@@ -76,14 +76,23 @@ object CallWake {
         }
     }
 
+    /**
+     * [overCallIds] are calls this phone already answered, turned down or
+     * hung up. This phone's own accept, decline or end goes to the caller,
+     * never into its own list, so without them a call it has just finished
+     * still looks like it is ringing, and any wake in the next half minute
+     * (a text, say) rang it again.
+     */
     fun decide(
         signals: List<CallSignalRow>,
         nowSeconds: Long,
         activeCallIdHex: String?,
+        overCallIds: Set<String> = emptySet(),
     ): Decision {
         val terminators = terminatorsOf(signals)
         val live = signals
             .filter { isLiveInvite(it, terminators, nowSeconds) }
+            .filter { it.callIdHex.lowercase() !in overCallIds }
             .maxByOrNull { it.createdAt }
             ?: return Decision.NoLiveInvite
         val active = activeCallIdHex?.takeIf { it.isNotBlank() }
@@ -160,7 +169,12 @@ suspend fun findWaitingCall(
     for (family in families) asking.launch {
         answers.send(
             try {
-                ask(family)?.let { WakeAnswer(family, it, CallWake.decide(it, nowSeconds, ActiveCallRegistry.activeCall(nowSeconds))) }
+                ask(family)?.let {
+                    val decision = CallWake.decide(
+                        it, nowSeconds, ActiveCallRegistry.activeCall(nowSeconds), ActiveCallRegistry.overCalls(nowSeconds),
+                    )
+                    WakeAnswer(family, it, decision)
+                }
             } catch (e: Exception) { null },
         )
     }
@@ -203,8 +217,32 @@ object ActiveCallRegistry {
         if (callIdHex.isNotBlank()) { this.callIdHex = callIdHex; until = nowSeconds + CallStateMachine.RING_TIMEOUT_SECONDS }
     }
 
+    /** Calls that were presented here and are over, lowercase id to when. */
+    private val over = mutableMapOf<String, Long>()
+
+    /**
+     * [callIdHex] was presented here and is over: answered and hung up, or
+     * turned down. It is never rung again, for as long as its invite could
+     * still look live.
+     */
+    @Synchronized
+    fun markOver(callIdHex: String, nowSeconds: Long) {
+        if (callIdHex.isBlank()) return
+        over.entries.removeAll { nowSeconds - it.value > OVER_KEPT_SECONDS }
+        over[callIdHex.lowercase()] = nowSeconds
+    }
+
+    @Synchronized
+    fun overCalls(nowSeconds: Long): Set<String> =
+        over.filterValues { nowSeconds - it <= OVER_KEPT_SECONDS }.keys.toSet()
+
+    /** Longer than any invite stays live, with room for a phone clock that is behind. */
+    private const val OVER_KEPT_SECONDS = 10 * 60L
+
+    /** Forget [callIdHex], or with none everything, finished calls too (the phone is reset). */
     @Synchronized
     fun clear(callIdHex: String? = null) {
+        if (callIdHex == null) over.clear()
         if (callIdHex == null || this.callIdHex.equals(callIdHex, ignoreCase = true)) this.callIdHex = null
     }
 }
