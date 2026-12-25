@@ -61,16 +61,10 @@ class K4WireTest {
         assertArrayEquals(alice.memberPubkey, rec.actorMemberPubkey)
         assertArrayEquals(alice.devicePubkey, rec.actorDevicePubkey)
         assertFalse(rec.sharingOff)
-        assertTrue(Locations.verifyLocation(rec))
         assertTrue(Crypto.ed25519Verify(env.signature, Digests.envelopeDigest(env.header, env.payloadCiphertext), alice.devicePubkey))
         // Full envelope round-trip.
         val reparsed = Envelope.parse(env.serialize())
         assertArrayEquals(rec.serialize(), MemberLocation.parse(reparsed.payloadCiphertext).serialize())
-        // Tamper: coordinate, clock, and tombstone flips all break the record signature.
-        assertFalse(Locations.verifyLocation(rec.copy(latitude = 39.8)))
-        assertFalse(Locations.verifyLocation(rec.copy(updatedAt = 1700000101L)))
-        assertFalse(Locations.verifyLocation(rec.copy(sharingOff = true)))
-        assertFalse(Locations.verifyLocation(rec.copy(signature = ByteArray(64) { 1 })))
     }
 
     @Test fun tombstoneEnvelopeContract() {
@@ -78,7 +72,6 @@ class K4WireTest {
         val env = Locations.buildTombstoneEnvelope(alice, 1700000300L)
         val rec = MemberLocation.parse(env.payloadCiphertext)
         assertTrue(rec.sharingOff); assertEquals(1700000300L, rec.updatedAt)
-        assertTrue(Locations.verifyLocation(rec))
     }
 
     @Test fun approximateRoundingGridMath() {

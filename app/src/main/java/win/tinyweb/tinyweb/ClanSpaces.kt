@@ -71,10 +71,8 @@ object ClanSpaces {
     fun showsWatchTv(isClan: Boolean): Boolean = !isClan
 
     // Crossed-feature gates: every one stays available in a clan.
-    fun showsBulletin(isClan: Boolean): Boolean = true
     fun showsPhotoWall(isClan: Boolean): Boolean = true
     fun showsEvents(isClan: Boolean): Boolean = true
-    fun showsAnnouncements(isClan: Boolean): Boolean = true
 
     /** House hub title in a clan; the home wording otherwise. */
     fun houseTitle(isClan: Boolean): String = if (isClan) "Neighborhood" else "House"

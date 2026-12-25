@@ -92,12 +92,10 @@ class WatchTvCouchContractTest {
         assertEquals(1700000200L, record.updatedAt)
         assertTrue(record.actorMemberPubkey.contentEquals(alice.memberPubkey))
         assertTrue(record.actorDevicePubkey.contentEquals(alice.devicePubkey))
-        assertTrue(Tv.verifyCouchSeat(record))
-        assertFalse(Tv.verifyCouchSeat(record.copy(seated = false)))
     }
 
     @Test
-    fun tvStateEnvelopeRoundTripsAndVerifies() {
+    fun tvStateEnvelopeRoundTrips() {
         val alice = Identity.generate("Alice")
         val state = TvState(
             itemId = ByteArray(16) { 0x11 }, status = "playing", positionSeconds = 42,
@@ -108,7 +106,5 @@ class WatchTvCouchContractTest {
         val record = TvState.parse(env.payloadCiphertext)
         assertTrue(record.remoteMemberPubkey.contentEquals(alice.memberPubkey))
         assertTrue(record.remoteDevicePubkey.contentEquals(alice.devicePubkey))
-        assertTrue(Tv.verifyTvState(record))
-        assertFalse(Tv.verifyTvState(record.copy(status = "paused")))
     }
 }

@@ -41,8 +41,6 @@ class SenderSession(
         return Triple(index, ciphertext, Digests.messageNonce(messageKey))
     }
 
-    fun chainKeyHex(): String = Hex.encode(chainKey)
-
     companion object {
         fun create(groupId: ByteArray, senderMember: ByteArray): Pair<SenderSession, ByteArray> {
             val rootKey = Crypto.randomBytes(32)

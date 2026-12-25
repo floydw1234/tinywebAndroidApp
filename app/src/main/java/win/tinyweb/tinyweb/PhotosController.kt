@@ -113,11 +113,6 @@ class PhotosController internal constructor(private val host: FeatureHost) {
         }
     }
 
-    fun wallPhotoFailed(blobIdHex: String): Boolean = state.wallPhotoFailedIds.contains(blobIdHex.lowercase())
-
-    fun feedCommentsFor(blobIdHex: String): List<NodePhotoComment> =
-        state.feedComments[blobIdHex.trim().lowercase()] ?: emptyList()
-
     fun loadFeedComments(blobIdHex: String) {
         val idHex = blobIdHex.trim().lowercase()
         val id = host.identity() ?: return

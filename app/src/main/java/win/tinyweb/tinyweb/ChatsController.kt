@@ -68,10 +68,6 @@ class ChatsController internal constructor(private val host: FeatureHost, privat
         beside.groupOpened()
     }
 
-    /** Live copy of a group from the refreshed list (iOS currentGroup), falling back to the copy held. */
-    fun currentGroup(group: NodeGroup): NodeGroup =
-        state.groups.firstOrNull { it.groupIdHex.equals(group.groupIdHex, ignoreCase = true) } ?: group
-
     /**
      * Adds an enrolled member to a group (any member may; the box is the
      * gate). Refreshes the group list and the open conversation the way
@@ -258,9 +254,6 @@ class ChatsController internal constructor(private val host: FeatureHost, privat
     /** Decrypted chat-media bytes in memory only, keyed by owning
      *  family id + blob id hex (FamilyStateManifest.chatMediaCacheKey). */
     private val chatMediaCache = mutableMapOf<String, ByteArray>()
-
-    fun chatMediaResolution(blobIdHex: String): ChatMediaResolutionUi =
-        state.chatMediaByBlob[blobIdHex.lowercase()] ?: ChatMediaResolutionUi(ChatMediaState.PENDING)
 
     /** A pick that could not even be loaded: visible, and nothing was sent (iOS wording). */
     fun noteChatAttachmentLoadFailed() {

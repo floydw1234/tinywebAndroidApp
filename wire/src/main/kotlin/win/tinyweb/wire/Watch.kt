@@ -309,11 +309,6 @@ object Watch {
         return Envelope(header, ByteArray(24), actor.devicePubkey, record.serialize(), emptyList(), envSig)
     }
 
-    fun verifyBlobAnnouncement(record: BlobAnnouncement): Boolean {
-        if (record.actorMemberPubkey.size != 32 || record.actorDevicePubkey.size != 32) return false
-        return Crypto.ed25519Verify(record.signature, Digests.blobDigest(record), record.actorDevicePubkey)
-    }
-
     /** Item envelope; added_by defaults to the actor on first issue. */
     fun buildWatchItemEnvelope(actor: Identity, item: WatchLibraryItem): Envelope {
         val filled = item.copy(
@@ -326,21 +321,11 @@ object Watch {
         return recordEnvelope(actor, ContentTypes.WATCH_LIBRARY_ITEM, record.updatedAt, record.serialize())
     }
 
-    fun verifyWatchItem(record: WatchLibraryItem): Boolean {
-        if (record.actorMemberPubkey.size != 32 || record.actorDevicePubkey.size != 32) return false
-        return Crypto.ed25519Verify(record.signature, Digests.watchItemDigest(record), record.actorDevicePubkey)
-    }
-
     fun buildWatchProgressEnvelope(actor: Identity, itemId: ByteArray, positionSeconds: Long, watched: Boolean, updatedAt: Long): Envelope {
         val unsigned = WatchProgress(itemId, positionSeconds, watched, updatedAt, actor.memberPubkey, actor.devicePubkey)
         val sig = Crypto.ed25519Sign(Digests.watchProgressDigest(unsigned), actor.deviceSecret)
         val record = unsigned.copy(signature = sig)
         return recordEnvelope(actor, ContentTypes.WATCH_PROGRESS, record.updatedAt, record.serialize())
-    }
-
-    fun verifyWatchProgress(record: WatchProgress): Boolean {
-        if (record.actorMemberPubkey.size != 32 || record.actorDevicePubkey.size != 32) return false
-        return Crypto.ed25519Verify(record.signature, Digests.watchProgressDigest(record), record.actorDevicePubkey)
     }
 
     /** How often a playing viewer saves progress, matching iOS (15 s). */

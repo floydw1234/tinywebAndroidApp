@@ -187,8 +187,6 @@ data class TinyWebBackupFile(
         append("}")
     }
 
-    fun encodedBytes(): ByteArray = encoded().toByteArray(Charsets.UTF_8)
-
     private fun esc(s: String): String = NodeClient.jsonEscapeValue(s)
 
     /**

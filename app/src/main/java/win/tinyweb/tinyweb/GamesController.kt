@@ -194,11 +194,6 @@ class GamesController internal constructor(private val host: FeatureHost, privat
      *  play first once the deck is dealt. */
     fun setOutCrazyEights(opponent: NodeUser) = setOut("crazyeights", opponent)
 
-    fun postCrazyAction(game: FoldedGame, payload: ByteArray) = host.run {
-        postGameRecord(game, "move", payload)
-        refreshNow()
-    }
-
     /** Pass out the books: a telephone game seats 3–6 —
      *  me plus the picked players, in pick order. */
     fun setOutTelephone(opponents: List<NodeUser>) = runSetOut("Drawing Telephone") {
@@ -528,11 +523,6 @@ class GamesController internal constructor(private val host: FeatureHost, privat
 
     fun endBackgammonTurn(game: FoldedGame) = host.run {
         postGameRecord(game, "move", Backgammon.encodeEndTurn())
-        refreshNow()
-    }
-
-    fun postBattleshipAction(game: FoldedGame, payload: ByteArray) = host.run {
-        postGameRecord(game, "move", payload)
         refreshNow()
     }
 

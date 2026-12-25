@@ -14,9 +14,6 @@ object Records {
         return Envelope(header, ByteArray(24), actor.devicePubkey, payload, emptyList(), envSig)
     }
 
-    fun verifyReaction(record: MessageReaction): Boolean =
-        Crypto.ed25519Verify(record.signature, Digests.reactionDigest(record), record.actorDevicePubkey)
-
     fun buildEventEnvelope(actor: Identity, event: CalendarEvent): Envelope {
         val filled = event.copy(
             createdBy = if (event.createdBy.isEmpty()) actor.memberPubkey else event.createdBy,
@@ -29,9 +26,6 @@ object Records {
         val envSig = Crypto.ed25519Sign(Digests.envelopeDigest(header, payload), actor.deviceSecret)
         return Envelope(header, ByteArray(24), actor.devicePubkey, payload, emptyList(), envSig)
     }
-
-    fun verifyEvent(record: CalendarEvent): Boolean =
-        Crypto.ed25519Verify(record.signature, Digests.calendarEventDigest(record), record.actorDevicePubkey)
 
     /** The stored record an update/tombstone builds on, from a GET /events row (iOS NodeEvent.existingRecord). */
     fun existingRecord(event: NodeClient.EventRow): CalendarEvent = CalendarEvent(
@@ -130,11 +124,9 @@ class GroupSessions(private val me: Identity) {
     private val own = mutableMapOf<String, SenderSession>()
     private val ownRoot = mutableMapOf<String, ByteArray>()
     private val receivers = mutableMapOf<String, ReceiverSession>()
-    private val receivedRoot = mutableMapOf<String, Pair<ByteArray, ByteArray>>() // sessionHex -> (groupId, rootKey)
     private val cache = mutableMapOf<String, GroupMessagePayload>()
 
     fun ownSession(groupIdHex: String): SenderSession? = own[groupIdHex.lowercase()]
-    fun hasReceived(sessionIdHex: String) = receivers.containsKey(sessionIdHex.lowercase())
 
     fun createOwn(groupId: ByteArray): Pair<SenderSession, ByteArray> {
         val key = Hex.encode(groupId)
@@ -152,7 +144,6 @@ class GroupSessions(private val me: Identity) {
         val sHex = Hex.encode(sessionId)
         if (!receivers.containsKey(sHex)) {
             receivers[sHex] = ReceiverSession(share.groupId, sessionId, share.senderMemberPubkey, rootKey)
-            receivedRoot[sHex] = share.groupId to rootKey
         }
         return sHex
     }
@@ -178,22 +169,5 @@ class GroupSessions(private val me: Identity) {
             val payload = GroupMessagePayload.parse(plain)
             cache[cacheKey(msg)] = payload; payload
         } catch (e: Exception) { null }
-    }
-
-    /** Export/import own-session state so the app can persist it (hex). */
-    fun exportOwn(): Map<String, String> = own.mapValues { (_, s) -> "${Hex.encode(s.sessionId)}:${s.chainKeyHex()}:${s.nextIndex}" }
-    fun exportReceivedRoots(): Map<String, Pair<String, String>> =
-        receivedRoot.mapValues { (_, v) -> Hex.encode(v.first) to Hex.encode(v.second) }
-
-    fun importOwn(groupIdHex: String, sessionId: ByteArray, chainKey: ByteArray, nextIndex: Long) {
-        own[groupIdHex.lowercase()] = SenderSession(Hex.decode(groupIdHex), sessionId, me.memberPubkey, chainKey, nextIndex)
-    }
-
-    fun importReceived(sessionIdHex: String, groupId: ByteArray, senderMember: ByteArray, rootKey: ByteArray) {
-        val sHex = sessionIdHex.lowercase()
-        if (!receivers.containsKey(sHex)) {
-            receivers[sHex] = ReceiverSession(groupId, Hex.decode(sHex), senderMember, rootKey)
-            receivedRoot[sHex] = groupId to rootKey
-        }
     }
 }

@@ -147,20 +147,6 @@ object Games {
         return Envelope(header, ByteArray(24), actor.devicePubkey, payload, emptyList(), envSig)
     }
 
-    fun verifyRecord(record: GameRecord): Boolean {
-        if (record.gameId.size != 16) return false
-        if (record.kind !in GameRecord.KINDS) return false
-        if (record.actorMemberPubkey.size != 32 || record.actorDevicePubkey.size != 32) return false
-        if (record.signature.size != 64) return false
-        if (record.kind == "setout") {
-            if (record.seq != 0L || record.gameKind.isEmpty()) return false
-            if (record.players.size !in 2..6 || record.players.any { it.size != 32 }) return false
-        } else {
-            if (record.seq == 0L || record.players.isNotEmpty() || record.gameKind.isNotEmpty()) return false
-        }
-        return Crypto.ed25519Verify(record.signature, Digests.gameRecordDigest(record), record.actorDevicePubkey)
-    }
-
     /** Build one signed game-chat envelope; actor fields come from [actor]. */
     fun buildChatEnvelope(actor: Identity, chat: GameChat): Envelope {
         require(chat.gameId.size == 16 && chat.chatId.size == 16) { "game_id and chat_id must be 16 bytes" }
@@ -175,12 +161,5 @@ object Games {
         val header = EnvelopeHeader(1, ContentTypes.GAME_CHAT, 1, signed.createdAt, actor.devicePubkey, emptyList(), ByteArray(0))
         val envSig = Crypto.ed25519Sign(Digests.envelopeDigest(header, payload), actor.deviceSecret)
         return Envelope(header, ByteArray(24), actor.devicePubkey, payload, emptyList(), envSig)
-    }
-
-    fun verifyChat(chat: GameChat): Boolean {
-        if (chat.gameId.size != 16 || chat.chatId.size != 16) return false
-        if (chat.actorMemberPubkey.size != 32 || chat.actorDevicePubkey.size != 32) return false
-        if (chat.signature.size != 64 || chat.text.isEmpty()) return false
-        return Crypto.ed25519Verify(chat.signature, Digests.gameChatDigest(chat), chat.actorDevicePubkey)
     }
 }

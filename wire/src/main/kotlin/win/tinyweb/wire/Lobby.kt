@@ -139,8 +139,6 @@ object LobbyRecords {
         return Envelope(header, ByteArray(24), actor.devicePubkey, payload, emptyList(), envSig)
     }
 
-    fun presencePayload(bytes: ByteArray): LobbyPresencePayload = parsePresencePayload(bytes)
-
     fun parsePresencePayload(bytes: ByteArray): LobbyPresencePayload {
         val json = String(bytes, Charsets.UTF_8)
         val room = NodeClient.extractJsonString(json, "room")?.takeIf { it.isNotEmpty() }
@@ -159,8 +157,6 @@ object LobbyRecords {
         requireHex32(member, "actor_member_pubkey"); requireHex32(device, "actor_device_pubkey"); requireHex64(sig)
         return LobbyPresencePayload(room, action, ts, member.lowercase(), device.lowercase(), sig.lowercase())
     }
-
-    fun signalPayload(bytes: ByteArray): LobbySignalPayload = parseSignalPayload(bytes)
 
     fun parseSignalPayload(bytes: ByteArray): LobbySignalPayload {
         val json = String(bytes, Charsets.UTF_8)
@@ -189,27 +185,6 @@ object LobbyRecords {
 
     fun presencePayloadInEnvelope(envelope: Envelope): LobbyPresencePayload = parsePresencePayload(envelope.payloadCiphertext)
     fun signalPayloadInEnvelope(envelope: Envelope): LobbySignalPayload = parseSignalPayload(envelope.payloadCiphertext)
-
-    fun verifyPresence(payload: LobbyPresencePayload): Boolean {
-        return try {
-            val member = Hex.decode(payload.actorMemberPubkey); val device = Hex.decode(payload.actorDevicePubkey)
-            val sig = Hex.decode(payload.signature)
-            if (member.size != 32 || device.size != 32 || sig.size != 64) return false
-            if (payload.action !in Lobby.PRESENCE_ACTIONS || payload.room.isEmpty()) return false
-            Crypto.ed25519Verify(sig, Digests.lobbyPresenceDigest(payload.room, payload.action, payload.ts, member, device), device)
-        } catch (e: Exception) { false }
-    }
-
-    fun verifySignal(payload: LobbySignalPayload): Boolean {
-        return try {
-            val toDev = Hex.decode(payload.to); val toMem = Hex.decode(payload.toMemberPubkey)
-            val fromMem = Hex.decode(payload.fromMemberPubkey); val fromDev = Hex.decode(payload.fromDevicePubkey)
-            val sig = Hex.decode(payload.signature)
-            if (toDev.size != 32 || toMem.size != 32 || fromMem.size != 32 || fromDev.size != 32 || sig.size != 64) return false
-            if (payload.kind !in Lobby.SIGNAL_KINDS || payload.room.isEmpty()) return false
-            Crypto.ed25519Verify(sig, Digests.lobbySignalDigest(payload.room, toDev, toMem, payload.kind, payload.data, payload.ts, fromMem, fromDev), fromDev)
-        } catch (e: Exception) { false }
-    }
 
     /** True when a member is present under the box rule (`lobby_member_present`): latest action join/heartbeat and `now.saturating_sub(ts) < TTL`. */
     fun isPresent(action: String, ts: Long, now: Long): Boolean {

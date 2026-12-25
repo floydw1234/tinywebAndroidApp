@@ -75,13 +75,12 @@ class ClanSpacesWireTest {
     }
 
     @Test
-    fun eventEnvelopeIsType162AndVerifies() {
+    fun eventEnvelopeIsType162AndParses() {
         val creator = Identity.generate("Cousin")
         val event = Records.newEvent(creator, "Clan BBQ", 1_700_100_000L, 1_700_103_600L, 1_700_000_000L)
         val env = Records.buildEventEnvelope(creator, event)
         assertEquals(162, env.header.contentType)
         val parsed = win.tinyweb.wire.CalendarEvent.parse(env.payloadCiphertext)
-        assertTrue(Records.verifyEvent(parsed))
         assertEquals("Clan BBQ", parsed.title)
     }
 

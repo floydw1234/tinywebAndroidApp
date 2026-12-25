@@ -439,28 +439,8 @@ data class ConversationList(
     }
 }
 
-data class DirectMessagePayload(val text: String) {
-    fun serialize(): ByteArray = ProtoWriter.stringField(1, text)
-
-    companion object {
-        fun parse(bytes: ByteArray): String {
-            val r = ProtoReader(bytes)
-            var text = ""
-            while (true) {
-                val (f, wt) = r.nextTag() ?: break
-                when (f) {
-                    1 -> text = String(r.readBytes(), Charsets.UTF_8)
-                    else -> r.skip(wt)
-                }
-            }
-            return text
-        }
-    }
-}
-
 object ContentTypes {
     const val GROUP_KEY_SHARE = 25
-    const val CONVERSATION_METADATA = 35
     const val CALENDAR_EVENT = 162
     const val MESSAGE_REACTION = 163
     const val MEMBER_LOCATION = 164

@@ -121,15 +121,6 @@ object Calls {
         return Envelope(header, ByteArray(24), actor.devicePubkey, payload, emptyList(), envSig)
     }
 
-    fun verifyCallSignal(record: CallSignal): Boolean {
-        if (record.callId.size != 16) return false
-        if (record.kind !in KINDS) return false
-        if (record.fromMemberPubkey.size != 32 || record.fromDevicePubkey.size != 32) return false
-        if (record.toMemberPubkey.size != 32 || record.toDevicePubkey.size != 32) return false
-        if (record.signature.size != 64) return false
-        return Crypto.ed25519Verify(record.signature, Digests.callSignalDigest(record), record.fromDevicePubkey)
-    }
-
     fun newCallId(): ByteArray = Crypto.randomBytes(16)
 }
 

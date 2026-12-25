@@ -69,7 +69,6 @@ class LobbyTest {
             """{"action":"join","actor_device_pubkey":"$devicePubHex","actor_member_pubkey":"$memberHex","room":"game-room","signature":"9015c9506266ba5f2d06101a482a68909722f5c105e7265a0a79b44313bf0f1c060071a0b38e2bda900883270b5abd8f2d8e98e4e40125537847377be1ad2406","ts":1700000000}"""
         assertEquals(expectedJson, String(envelope.payloadCiphertext, Charsets.UTF_8))
         val parsed = LobbyRecords.presencePayloadInEnvelope(envelope)
-        assertTrue(LobbyRecords.verifyPresence(parsed))
         assertEquals(
             "6abfa8862f0e8b8b4f2216b6bdb16ad8eefc81ef152a1cec9cebf519699f429c",
             Hex.encode(Digests.lobbyPresenceDigest(parsed.room, parsed.action, parsed.ts, Hex.decode(parsed.actorMemberPubkey), Hex.decode(parsed.actorDevicePubkey))),
@@ -104,9 +103,6 @@ class LobbyTest {
         assertEquals(toMemberHex, parsed.toMemberPubkey)
         assertEquals(memberHex, parsed.fromMemberPubkey)
         assertEquals(devicePubHex, parsed.fromDevicePubkey)
-        assertTrue(LobbyRecords.verifySignal(parsed))
-        // A tampered payload no longer verifies.
-        assertFalse(LobbyRecords.verifySignal(parsed.copy(data = "tampered")))
     }
 
     @Test fun presencePayloadParsesBoxKeyOrderAndRejectsBadAction() {

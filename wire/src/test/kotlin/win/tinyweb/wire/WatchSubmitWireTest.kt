@@ -48,9 +48,6 @@ class WatchSubmitWireTest {
         assertArrayEquals(alice.memberPubkey, rec.addedByMemberPubkey)
         assertArrayEquals(alice.devicePubkey, rec.addedByDevicePubkey)
         assertArrayEquals(alice.memberPubkey, rec.actorMemberPubkey)
-        assertTrue(Watch.verifyWatchItem(rec))
-        // A forged tombstone (different adder) does not verify as Alice's.
-        assertFalse(Watch.verifyWatchItem(rec.copy(title = "Forged")))
     }
 
     @Test fun progressSaveIsDueEvery15SecondsAndAtOnceFirstTime() {

@@ -96,9 +96,8 @@ class PhotosTest {
         assertEquals(128, payload.signature.length)
         // created_at is a JSON number, not a string.
         assertTrue(json.contains("\"created_at\":$createdAt"))
-        // post_id is the derived id and the TWPOST signature verifies.
+        // post_id is the derived id.
         assertEquals(Hex.encode(Digests.derivedPhotoPostId(Hex.decode(blobHex))), payload.postId)
-        assertTrue(Photos.verifyPhotoPostPayload(payload))
     }
 
     @Test fun photoPostEnvelopeRoundTripsThroughEnvelopeEncodeParse() {
@@ -113,13 +112,11 @@ class PhotosTest {
         assertTrue(env.header.recipientsPubkey.isEmpty())
         assertTrue(env.header.groupId.isEmpty())
         assertArrayEquals(alice.devicePubkey, env.ephemeralPubkey)
-        assertTrue(Photos.verifyPhotoPostEnvelope(env))
         val reparsed = Envelope.parse(env.serialize())
         assertEquals(184, reparsed.header.contentType)
         val payload = Photos.photoPostPayloadInEnvelope(reparsed)
         assertEquals(blobHex, payload.blobId)
         assertEquals("hello wall", payload.caption)
-        assertTrue(Photos.verifyPhotoPostPayload(payload))
     }
 
     // ---- Type 176 payload ----
@@ -143,7 +140,6 @@ class PhotosTest {
         assertEquals(createdAt, payload.createdAt)
         assertEquals(128, payload.signature.length)
         assertTrue(json.contains("\"created_at\":$createdAt"))
-        assertTrue(Photos.verifyPhotoCommentPayload(payload))
     }
 
     @Test fun commentIdIsRandom16BytesSoTwoBuildsDiffer() {
@@ -172,7 +168,6 @@ class PhotosTest {
         val payload = Photos.photoCommentPayloadInEnvelope(reparsed)
         assertEquals(blobHex, payload.photo)
         assertEquals("nice photo!", payload.text)
-        assertTrue(Photos.verifyPhotoCommentPayload(payload))
     }
 
     // ---- GET reply decoding ----
@@ -291,10 +286,9 @@ class PhotosTest {
         assertEquals(32, wrap.ephemeralPubkey.size)
         assertEquals(24, wrap.keyNonce.size)
         assertTrue(wrap.wrappedKey.isNotEmpty())
-        // The fresh blob key unwraps with our device key, and both signatures verify.
+        // The fresh blob key unwraps with our device key, and the envelope signature verifies.
         val blobKey = PayloadCrypto.unwrapKey(wrap.ephemeralPubkey, RecipientKeyWrap(wrap.recipientDevicePubkey, wrap.keyNonce, wrap.wrappedKey), alice.deviceSecret)
         assertEquals(32, blobKey.size)
-        assertTrue(Watch.verifyBlobAnnouncement(record))
         assertTrue(
             Crypto.ed25519Verify(
                 env.signature,

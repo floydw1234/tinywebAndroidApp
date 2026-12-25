@@ -123,11 +123,6 @@ object Crypto {
         return pub.encoded to priv.encoded
     }
 
-    fun x25519PublicFromSecret(secret: ByteArray): ByteArray {
-        require(secret.size == 32)
-        return X25519PrivateKeyParameters(secret, 0).generatePublicKey().encoded
-    }
-
     fun x25519SharedSecret(secret: ByteArray, publicKey: ByteArray): ByteArray {
         val agreement = X25519Agreement()
         agreement.init(X25519PrivateKeyParameters(secret, 0))

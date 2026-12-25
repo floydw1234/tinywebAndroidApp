@@ -111,9 +111,6 @@ class GamesTest {
         assertEquals(175, ContentTypes.GAME_CHAT)
         val record = GameRecord.parse(env.payloadCiphertext)
         assertEquals(Hex.encode(alice.memberPubkey), Hex.encode(record.actorMemberPubkey))
-        assertTrue(Games.verifyRecord(record))
-        assertFalse(Games.verifyRecord(record.copy(payload = byteArrayOf(1))))
-        assertFalse(Games.verifyRecord(record.copy(seq = 1L)))
 
         val chatEnv = Games.buildChatEnvelope(
             bob,
@@ -126,7 +123,5 @@ class GamesTest {
         )
         assertEquals(ContentTypes.GAME_CHAT, chatEnv.header.contentType)
         val chat = GameChat.parse(chatEnv.payloadCiphertext)
-        assertTrue(Games.verifyChat(chat))
-        assertFalse(Games.verifyChat(chat.copy(text = "nice jump!")))
     }
 }
