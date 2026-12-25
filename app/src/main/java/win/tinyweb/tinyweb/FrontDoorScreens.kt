@@ -95,14 +95,14 @@ private fun FoundNeighborhoodCard(vm: AppViewModel, s: UiState) {
             Text("Start a neighborhood", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
             Text("Your family becomes the founding family of the new neighborhood.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (needsFamilyName) {
-                Text("Your family needs a name first. Give it a name here — we save it to your box, then start the neighborhood.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                OutlinedTextField(familyName, { familyName = it }, label = { Text("Your family name") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                Text("Your family has no name yet. You can give it one here, and we save it to your box. Without one, neighbors see your family as “${win.tinyweb.wire.Neighborhood.UNKNOWN_FAMILY}”.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                OutlinedTextField(familyName, { familyName = it }, label = { Text("Your family name (optional)") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
             }
             OutlinedTextField(name, { name = it }, label = { Text("Neighborhood name") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
             FoundingMessages(s)
             Button(
                 onClick = { vm.frontDoor.foundNeighborhood(name, familyName) },
-                enabled = !s.isFoundingBusy && name.isNotBlank() && (!needsFamilyName || familyName.isNotBlank()),
+                enabled = !s.isFoundingBusy && name.isNotBlank(),
                 modifier = Modifier.fillMaxWidth(),
             ) { Text("Found neighborhood") }
         }

@@ -99,10 +99,14 @@ class NeighborhoodModelTest {
         answers["/a/household/config"] = """{"enabled_apps":[],"household_name":"","dataset_kind":"home"}"""
         val model = home(phone(saved), a.id)
 
+        // No name is no refusal (Will, Dec 25: "name should not be a
+        // requirement"): the unnamed family's founding goes to the box as is.
+        answers["/a/neighborhoods/create"] = """{"error":"Not today"}"""
         model.frontDoor.foundNeighborhood("Maple", "")
         model.settled()
-        assertNotNull(model.state.value.foundingError)
-        assertTrue(sentTo("/a/neighborhoods/create").isEmpty())
+        assertEquals("Not today", model.state.value.foundingError)
+        assertEquals(1, sentTo("/a/neighborhoods/create").size)
+        assertNull(saved.families.single().householdName)
 
         answers["/a/household/config"] = """{"enabled_apps":[],"household_name":"The Ays","dataset_kind":"home"}"""
         answers["/a/neighborhoods/create"] = """{"error":"Not today"}"""
@@ -564,7 +568,9 @@ class NeighborhoodModelTest {
     fun familyNameForFoundingIsCheckedBeforeTheBoxIsAsked() {
         assertEquals(FoundingName.Saved("Ours"), FoundingName.plan(" Ours ", "Other"))
         assertEquals(FoundingName.SaveFirst("Typed"), FoundingName.plan("  ", " Typed "))
-        assertTrue(FoundingName.plan(null, " ") is FoundingName.Refused)
+        // No name is not a refusal: an unnamed family founds as it is.
+        assertEquals(FoundingName.Unnamed, FoundingName.plan(null, " "))
+        assertEquals(FoundingName.Unnamed, FoundingName.plan("  ", null))
         assertTrue(FoundingName.plan(null, "a|b") is FoundingName.Refused)
     }
 

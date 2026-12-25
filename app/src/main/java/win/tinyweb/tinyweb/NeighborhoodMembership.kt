@@ -59,10 +59,16 @@ fun Family.withNeighborhoods(boxUrl: String, listed: List<FamilyNeighborhood>): 
     },
 )
 
-/** The family name to start a neighborhood under (iOS `FoundingNamePlan`). */
+/**
+ * The family name to start a neighborhood under (iOS `FoundingNamePlan`).
+ * A name is optional: a family without one founds as [Unnamed], and the
+ * neighborhood calls it [win.tinyweb.wire.Neighborhood.UNKNOWN_FAMILY]
+ * until it names itself.
+ */
 sealed interface FoundingName {
     data class Saved(val name: String) : FoundingName
     data class SaveFirst(val name: String) : FoundingName
+    data object Unnamed : FoundingName
     data class Refused(val message: String) : FoundingName
 
     companion object {
@@ -70,7 +76,7 @@ sealed interface FoundingName {
             currentName?.trim()?.ifEmpty { null }?.let { return Saved(it) }
             val typed = typedName?.trim().orEmpty()
             return when {
-                typed.isEmpty() -> Refused("Give your family a name below, then found the neighborhood.")
+                typed.isEmpty() -> Unnamed
                 !FamilyLineCodec.isStorableText(typed) -> Refused(ENTERED_HOUSEHOLD_NAME_SEPARATOR_MESSAGE)
                 else -> SaveFirst(typed)
             }

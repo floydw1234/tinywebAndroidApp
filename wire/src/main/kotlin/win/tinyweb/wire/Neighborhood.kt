@@ -63,8 +63,15 @@ data class NeighborhoodGuestVisit(
 
 object Neighborhood {
 
-    /** A family whose own box has not said its name to this one yet. */
+    /** A family whose own box has not said its name to this one yet, or that has none. */
     const val UNKNOWN_FAMILY = "A family"
+
+    /**
+     * What to call a family: its own name, or [UNKNOWN_FAMILY] for one
+     * that has not given one. A name is never required to join, found or
+     * be approved; this is the one place an unnamed family gets a label.
+     */
+    fun familyLabel(name: String?): String = name?.trim()?.ifEmpty { null } ?: UNKNOWN_FAMILY
 
     fun parseClanConfig(obj: String): ClanConfig? {
         val name = NodeClient.extractJsonString(obj, "neighborhood_name") ?: return null
@@ -83,7 +90,7 @@ object Neighborhood {
 
     fun parseMemberRow(obj: String): NeighborhoodMemberRow? {
         val founder = NodeClient.extractJsonString(obj, "household_founder_pubkey") ?: return null
-        val name = NodeClient.extractJsonString(obj, "household_name")?.trim()?.ifEmpty { null } ?: UNKNOWN_FAMILY
+        val name = familyLabel(NodeClient.extractJsonString(obj, "household_name"))
         val nf = NodeClient.extractJsonString(obj, "neighborhood_founder_pubkey") ?: return null
         val status = NodeClient.extractJsonString(obj, "status") ?: return null
         val admittedAt = NodeClient.extractJsonLong(obj, "admitted_at") ?: return null

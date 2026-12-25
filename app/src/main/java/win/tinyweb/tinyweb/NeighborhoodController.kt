@@ -241,16 +241,10 @@ class NeighborhoodController internal constructor(private val host: FeatureHost,
         }
         val here = NeighborhoodUrls.datasetOf(ties.baseUrl()) ?: NeighborhoodUrls.DEFAULT_DATASET
         var admittedAny = false
-        for (invite in inbox.outgoing) {
-            // A founder may have several neighborhoods, and all their invites are in one list.
-            if (invite.foundingDataset != here) continue
-            val founderHex = invite.invitedHouseholdFounderPubkey?.trim()?.ifEmpty { null } ?: continue
-            val familyId = invite.invitedFamilyId?.trim()?.ifEmpty { null } ?: continue
-            val name = invite.invitedHouseholdName?.trim()?.ifEmpty { null } ?: continue
-            if (invite.status != "delivered" && !invite.awaitsFounder) continue
-            if (members.any { it.householdFounderPubkey.equals(founderHex, ignoreCase = true) }) continue
+        for (pending in PendingAdmission.of(inbox.outgoing, here, members)) {
+            val name = pending.label
             try {
-                admitHousehold(id, invite.neighborhoodId, founderHex, familyId)
+                admitHousehold(id, pending.neighborhoodId, pending.founderHex, pending.familyId)
                 admittedAny = true
             } catch (e: Exception) {
                 host.update {
