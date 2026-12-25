@@ -139,8 +139,6 @@ object LobbyRecords {
         return Envelope(header, ByteArray(24), actor.devicePubkey, payload, emptyList(), envSig)
     }
 
-    fun presencePayload(bytes: ByteArray): LobbyPresencePayload = parsePresencePayload(bytes)
-
     fun parsePresencePayload(bytes: ByteArray): LobbyPresencePayload {
         val json = String(bytes, Charsets.UTF_8)
         val room = NodeClient.extractJsonString(json, "room")?.takeIf { it.isNotEmpty() }
@@ -159,8 +157,6 @@ object LobbyRecords {
         requireHex32(member, "actor_member_pubkey"); requireHex32(device, "actor_device_pubkey"); requireHex64(sig)
         return LobbyPresencePayload(room, action, ts, member.lowercase(), device.lowercase(), sig.lowercase())
     }
-
-    fun signalPayload(bytes: ByteArray): LobbySignalPayload = parseSignalPayload(bytes)
 
     fun parseSignalPayload(bytes: ByteArray): LobbySignalPayload {
         val json = String(bytes, Charsets.UTF_8)

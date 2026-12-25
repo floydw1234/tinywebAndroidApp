@@ -130,11 +130,9 @@ class GroupSessions(private val me: Identity) {
     private val own = mutableMapOf<String, SenderSession>()
     private val ownRoot = mutableMapOf<String, ByteArray>()
     private val receivers = mutableMapOf<String, ReceiverSession>()
-    private val receivedRoot = mutableMapOf<String, Pair<ByteArray, ByteArray>>() // sessionHex -> (groupId, rootKey)
     private val cache = mutableMapOf<String, GroupMessagePayload>()
 
     fun ownSession(groupIdHex: String): SenderSession? = own[groupIdHex.lowercase()]
-    fun hasReceived(sessionIdHex: String) = receivers.containsKey(sessionIdHex.lowercase())
 
     fun createOwn(groupId: ByteArray): Pair<SenderSession, ByteArray> {
         val key = Hex.encode(groupId)
@@ -152,7 +150,6 @@ class GroupSessions(private val me: Identity) {
         val sHex = Hex.encode(sessionId)
         if (!receivers.containsKey(sHex)) {
             receivers[sHex] = ReceiverSession(share.groupId, sessionId, share.senderMemberPubkey, rootKey)
-            receivedRoot[sHex] = share.groupId to rootKey
         }
         return sHex
     }
@@ -178,22 +175,5 @@ class GroupSessions(private val me: Identity) {
             val payload = GroupMessagePayload.parse(plain)
             cache[cacheKey(msg)] = payload; payload
         } catch (e: Exception) { null }
-    }
-
-    /** Export/import own-session state so the app can persist it (hex). */
-    fun exportOwn(): Map<String, String> = own.mapValues { (_, s) -> "${Hex.encode(s.sessionId)}:${s.chainKeyHex()}:${s.nextIndex}" }
-    fun exportReceivedRoots(): Map<String, Pair<String, String>> =
-        receivedRoot.mapValues { (_, v) -> Hex.encode(v.first) to Hex.encode(v.second) }
-
-    fun importOwn(groupIdHex: String, sessionId: ByteArray, chainKey: ByteArray, nextIndex: Long) {
-        own[groupIdHex.lowercase()] = SenderSession(Hex.decode(groupIdHex), sessionId, me.memberPubkey, chainKey, nextIndex)
-    }
-
-    fun importReceived(sessionIdHex: String, groupId: ByteArray, senderMember: ByteArray, rootKey: ByteArray) {
-        val sHex = sessionIdHex.lowercase()
-        if (!receivers.containsKey(sHex)) {
-            receivers[sHex] = ReceiverSession(groupId, Hex.decode(sHex), senderMember, rootKey)
-            receivedRoot[sHex] = groupId to rootKey
-        }
     }
 }

@@ -2078,13 +2078,6 @@ class NodeClient(
         return Neighborhood.parseVisitsResponse(String(bytes, Charsets.UTF_8))
     }
 
-    fun neighborhoodVisitsByVisitor(identity: Identity, visitorMemberHex: String): List<NeighborhoodGuestVisit> {
-        val q = "visitor_member_pubkey=${URLEncoder.encode(visitorMemberHex.trim().lowercase(), "UTF-8")}"
-        val (code, bytes) = openConnection("GET", "/neighborhood/visits", q, identity, null, null)
-        if (code != 200) throw httpFailure("neighborhood visits", bytes, code)
-        return Neighborhood.parseVisitsResponse(String(bytes, Charsets.UTF_8))
-    }
-
     /** POST /neighborhood/visit/admit (signed; host approver). */
     fun neighborhoodVisitAdmit(identity: Identity, body: String): NeighborhoodGuestVisit {
         val (code, bytes) = openConnection(

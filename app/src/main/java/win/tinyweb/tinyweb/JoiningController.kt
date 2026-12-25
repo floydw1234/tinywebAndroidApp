@@ -197,8 +197,6 @@ class JoiningController internal constructor(private val host: FeatureHost, priv
         }
     }
 
-    fun handleSettingsScannedCode(raw: String) = handleScannedEntryCode(raw)
-
     fun submitScannedEntry(name: String) {
         when (val route = state.entryRoute) {
             is EntryRoute.Setup -> setupFounder(name)

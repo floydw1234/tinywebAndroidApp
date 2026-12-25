@@ -937,8 +937,6 @@ class AppViewModel(
         phone.updateFamily(id) { if (neighborhoodUrl == null) transform(it) else it.updatedInNeighborhood(neighborhoodUrl, transform) }
     }
 
-    fun setNodeUrl(url: String) = _state.update { it.copy(nodeUrl = url.trim()) }
-
     private fun run(block: suspend () -> Unit) = runWithError(block, ::surface)
 
     private fun runWithError(block: suspend () -> Unit, onError: (Exception) -> Unit) {

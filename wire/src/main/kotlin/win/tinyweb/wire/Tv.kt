@@ -279,10 +279,6 @@ object TvMath {
         state.isOn && state.remoteMemberHex.equals(memberHex, ignoreCase = true) &&
             state.remoteDeviceHex.equals(deviceHex, ignoreCase = true)
 
-    /** A publish naming a different member than the actor as remote holder is a pass. */
-    fun isPass(state: TvStateRow, actorMemberHex: String): Boolean =
-        state.isOn && !state.remoteMemberHex.equals(actorMemberHex, ignoreCase = true)
-
     /** Drift correction: seek only past the threshold, never constant micro-seeks. */
     fun shouldResync(localPositionSeconds: Long, livePositionSeconds: Long): Boolean =
         kotlin.math.abs(localPositionSeconds - livePositionSeconds) > DRIFT_THRESHOLD_SECONDS

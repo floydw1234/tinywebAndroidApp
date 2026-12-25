@@ -172,9 +172,6 @@ class PresenceAdvertiser(private val context: Context) {
     @Volatile
     private var signer: ((nonce: ByteArray, parentPubkey: ByteArray) -> ByteArray)? = null
 
-    val isAdvertising: Boolean get() = machine.state == win.tinyweb.wire.JoinerPresenceState.ADVERTISING ||
-        machine.state == win.tinyweb.wire.JoinerPresenceState.RESPONDED
-
     /** Sends one GATT response and logs whether it was actually sent. */
     private fun sendResponseLogged(device: BluetoothDevice, requestId: Int, status: Int, offset: Int, value: ByteArray?, what: String) {
         val server = gattServer

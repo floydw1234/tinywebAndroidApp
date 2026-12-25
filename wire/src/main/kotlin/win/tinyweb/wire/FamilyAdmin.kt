@@ -69,7 +69,6 @@ data class RevokeDeviceResult(
     val deviceHex: String,
 ) {
     val isAlreadyRevoked: Boolean get() = status == "already_revoked"
-    val isRevoked: Boolean get() = status == "revoked" || isAlreadyRevoked
 }
 
 /** Household config from `GET /household/config`: `{enabled_apps, household_name, dataset_kind}`. */

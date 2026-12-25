@@ -63,7 +63,6 @@ sealed class ChatMediaError(message: String) : Exception(message) {
     class NoKeyWrap : ChatMediaError("No blob key wrap names this device.")
     class BlobTooShort : ChatMediaError("Media bytes are too short to decrypt.")
     class DecryptFailed : ChatMediaError("Media could not be decrypted with the available key.")
-    class WrongKeySize : ChatMediaError("Media could not be decrypted with the available key.")
 }
 
 data class EncryptedBlob(val blobBytes: ByteArray, val blobId: ByteArray, val blobKey: ByteArray)
@@ -75,7 +74,6 @@ object ChatMedia {
     const val MAX_CHAT_PHOTO_BYTES: Int = 10 * 1024 * 1024
     const val MAX_CHAT_VIDEO_BYTES: Int = 50 * 1024 * 1024
     const val MAX_VIDEO_SECONDS: Int = 60
-    const val MAX_PHOTO_LONG_EDGE: Int = 2048
     const val BLOB_NONCE_BYTES: Int = 24
     const val SECRETBOX_MAC_BYTES: Int = 16
 

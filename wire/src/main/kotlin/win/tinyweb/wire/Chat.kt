@@ -95,11 +95,6 @@ object Chat {
         }
     }
 
-    fun verifyMessageSignature(message: TinyMessage): Boolean {
-        val digest = Digests.messageDigest(message.header, message.payloadCiphertext)
-        return Crypto.ed25519Verify(message.signature, digest, message.header.senderPubkey)
-    }
-
     /** Build one signed GroupKeyShare envelope handing [rootKey] to one recipient device. */
     fun buildShareEnvelope(
         sender: Identity,

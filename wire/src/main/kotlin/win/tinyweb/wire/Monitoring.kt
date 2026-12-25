@@ -220,10 +220,8 @@ data class FamilyVisibilityPresentation(
     companion object {
         const val dormantNote: String =
             "Household monitoring is off. These settings are saved but dormant until the founder turns it on."
-        // iOS name: storedButInactiveNote.
         const val switchOffNote: String =
             "Saved but not active — the Monitored switch is off, so nothing is shared."
-        const val storedButInactiveNote: String = switchOffNote
     }
 }
 

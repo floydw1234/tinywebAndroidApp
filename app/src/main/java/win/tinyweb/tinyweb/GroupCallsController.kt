@@ -574,20 +574,11 @@ class GroupCallsController internal constructor(private val host: FeatureHost, p
         groupPairs.values.forEach { pair -> try { pair.engine?.setCameraOn(on) } catch (e: Exception) { android.util.Log.e(CALL_LOG_TAG, "group call: setting camera on=$on failed peer=${pair.peerMemberHex}: ${e.message}", e) } }
     }
 
-    fun bindGroupCallRemoteRenderer(memberHex: String, renderer: org.webrtc.SurfaceViewRenderer?) {
-        // Non-terminal: a failed attach leaves that tile audio-only; the UI
-        // rebinds when the pair engine appears.
-        try { groupPairs[memberHex.lowercase()]?.engine?.setRemoteRenderer(renderer) } catch (e: Exception) { android.util.Log.e(CALL_LOG_TAG, "group call: binding remote renderer failed peer=${memberHex.lowercase()}: ${e.message}", e) }
-    }
-
     fun bindGroupCallLocalRenderer(renderer: org.webrtc.SurfaceViewRenderer?) {
         // One local preview, bound to the first pair engine that has local video.
         // Non-terminal: a failed attach loses only the preview; rebinds retry.
         try { groupPairs.values.firstOrNull()?.engine?.setLocalRenderer(renderer) } catch (e: Exception) { android.util.Log.e(CALL_LOG_TAG, "group call: binding local renderer failed: ${e.message}", e) }
     }
-
-    fun groupCallEglContext(): org.webrtc.EglBase.Context? =
-        groupPairs.values.firstOrNull { it.engine != null }?.engine?.eglContext
 
     fun clearGroupCallError() = host.update { it.copy(groupCallError = null) }
 

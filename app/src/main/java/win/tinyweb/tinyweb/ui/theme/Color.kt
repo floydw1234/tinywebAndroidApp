@@ -12,7 +12,6 @@ val BrandBlueLightContainer = Color(0xFFE3EEFD)
 val BrandBlueDarkContainer = Color(0xFF1B3A5F)
 
 // Light mode
-val LightBackground = Color(0xFFFFFFFF)
 val LightGroupedBackground = Color(0xFFF2F2F7)
 val LightCard = Color(0xFFFFFFFF)
 val LightElevated = Color(0xFFFFFFFF)
