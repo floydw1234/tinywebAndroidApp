@@ -83,14 +83,11 @@ data class FrontDoorInvite(
     val memberFamilies: List<NeighborhoodMemberFamily> = emptyList(),
     val expiresAt: Long? = null,
     val status: String? = null,
-    val sealedPayload: String? = null,
     val signature: String? = null,
-    /** `direct` when the invited family's own box took it; `words` when it went by link. */
-    val transport: String? = null,
 ) {
     /** The family accepted, and the neighborhood's founder has not approved it yet. */
     val awaitsFounder: Boolean get() = status == NeighborhoodPlace.AWAITING_FOUNDER
-    val isAnswerable: Boolean get() = status == null || status == "pending" || status == "delivered"
+    val isAnswerable: Boolean get() = status == null || status == "delivered"
     /** The neighborhood's name on the box that founded it. */
     val foundingDataset: String get() = neighborhoodDataset ?: NeighborhoodUrls.DEFAULT_DATASET
 }
@@ -113,11 +110,10 @@ data class NeighborhoodPlace(val dataset: String?, val synced: Boolean, val erro
     companion object { const val AWAITING_FOUNDER = "awaiting_founder" }
 }
 
-/** `POST /neighborhood/invite` reply. The household fields name the
- * invited family when the founding box learned them from the
- * delivery response; both are absent when it could not. */
+/** `POST /neighborhood/invite` reply: the invite reached the other
+ * family's box. The household fields name the invited family when that
+ * box said who it is; they are absent when it did not. */
 data class NeighborhoodInviteReply(
-    val transport: String?,
     val delivered: Boolean,
     val error: String?,
     val invitedHouseholdFounderPubkey: String? = null,
@@ -125,10 +121,7 @@ data class NeighborhoodInviteReply(
     val invitedFamilyId: String? = null,
 )
 
-/**
- * The full invitation the box reads (`parse_founding_payload`), shared by
- * sending one and by adding a received one with its three words.
- */
+/** The full invitation the box reads (`parse_founding_payload`). */
 data class FoundingInvite(
     val inviteId: String,
     val neighborhoodName: String,
@@ -141,16 +134,10 @@ data class FoundingInvite(
     val invitedHouseholdName: String? = null,
     val memberFamilies: List<NeighborhoodMemberFamily> = emptyList(),
     val expiresAt: Long,
-    val verifierHash: String,
-    val sealedPayload: String,
     val signature: String,
 ) {
-    /**
-     * An unknown invited family is left out, not sent empty: the box
-     * learns it from the target box. [wordKeyHex] is sent only when
-     * adding a received invitation.
-     */
-    fun body(wordKeyHex: String? = null): String = json(
+    /** An unknown invited family is left out, not sent empty: the box learns it from the target box. */
+    fun body(): String = json(
         "invite_id" to inviteId,
         "neighborhood_name" to neighborhoodName,
         "neighborhood_dataset" to neighborhoodDataset,
@@ -162,18 +149,9 @@ data class FoundingInvite(
         "invited_household_name" to invitedHouseholdName?.ifEmpty { null },
         "member_families" to familiesJson(memberFamilies),
         "expires_at" to expiresAt,
-        "verifier_hash" to verifierHash,
-        "sealed_payload" to sealedPayload,
         "signature" to signature,
-        "word_key" to wordKeyHex,
     )
 }
-
-/** An invitation ready to send, with the words and link to share if it cannot be delivered. */
-data class BuiltNeighborhoodInvite(val body: String, val words: List<String>, val link: String)
-
-/** A received invitation opened with its three words. */
-data class OpenedFoundingInvite(val invite: FoundingInvite, val wordKeyHex: String)
 
 object NeighborhoodFounding {
     private fun domain(name: String) = "$name\u0000".toByteArray(Charsets.UTF_8)
@@ -217,6 +195,10 @@ object NeighborhoodFounding {
 
     fun withdrawDigest(neighborhoodFounder: ByteArray, neighborhoodId: ByteArray, householdFounder: ByteArray, removedAt: Long): ByteArray =
         Crypto.sha256(domain("TWNBHWITHDR"), neighborhoodFounder, neighborhoodId, householdFounder, Digests.u64leBytes(removedAt))
+
+    /** The neighborhood's founder sends a family an invitation (`identity::neighborhood_invite_digest`). */
+    fun inviteDigest(neighborhoodFounder: ByteArray, neighborhoodId: ByteArray, inviteId: ByteArray, expiresAt: Long): ByteArray =
+        Crypto.sha256(domain("TWNBHINVITE"), neighborhoodFounder, neighborhoodId, inviteId, Digests.u64leBytes(expiresAt))
 
     fun declineDigest(neighborhoodFounder: ByteArray, householdFounder: ByteArray, inviteId: String, declinedAt: Long): ByteArray =
         Crypto.sha256(domain("TWNBHDECLIN"), neighborhoodFounder, householdFounder, hashed(inviteId), Digests.u64leBytes(declinedAt))
@@ -303,96 +285,27 @@ object NeighborhoodFounding {
 
     // ---- Invitations ----
 
+    /** How long an invitation can be answered: a day. */
+    const val INVITE_EXPIRY_SECONDS = 24L * 60 * 60
+
     /**
-     * An invitation to the family whose box is [targetBoxUrl]. Only the
-     * address is asked for: that box says who the family is.
+     * An invitation to the family whose box is [targetBoxUrl], the body of
+     * `POST /neighborhood/invite`. Only the address is asked for: that box
+     * says who the family is. It goes from box to box, or not at all.
      */
     fun buildInvite(
         founder: Identity, neighborhoodName: String, neighborhoodIdHex: String, dataset: String, foundingBoxUrl: String,
         targetBoxUrl: String, memberFamilies: List<NeighborhoodMemberFamily>, nowSeconds: Long,
-    ): BuiltNeighborhoodInvite {
-        val inviteId = Crypto.randomBytes(RemoteInvite.INVITE_BYTE_COUNT)
-        val words = RemoteInviteWords.pickThree()
-        require(words.size == 3) { "The word list is missing. Reinstall the app and try again." }
-        val wordKey = RemoteInvite.wordKey(inviteId, RemoteInviteWords.normalize(words))
-        val verifier = RemoteInvite.verifierHash(wordKey)
-        val expiresAt = nowSeconds + RemoteInvite.EXPIRY_SECONDS
-        val me = founder.memberHex()
-        val unsealed = FoundingInvite(
+        inviteId: ByteArray = Crypto.randomBytes(RemoteInvite.INVITE_BYTE_COUNT),
+    ): String {
+        val expiresAt = nowSeconds + INVITE_EXPIRY_SECONDS
+        return FoundingInvite(
             inviteId = Hex.encode(inviteId), neighborhoodName = neighborhoodName, neighborhoodDataset = dataset,
-            neighborhoodFounderPubkey = me, neighborhoodId = neighborhoodIdHex,
+            neighborhoodFounderPubkey = founder.memberHex(), neighborhoodId = neighborhoodIdHex,
             foundingBoxUrl = NeighborhoodUrls.normalize(foundingBoxUrl), targetBoxUrl = NeighborhoodUrls.normalize(targetBoxUrl),
-            memberFamilies = memberFamilies, expiresAt = expiresAt, verifierHash = Hex.encode(verifier), sealedPayload = "",
-            signature = sign(
-                RemoteInvite.founderDigest(inviteId, "user", founder.memberPubkey, "resident", neighborhoodIdHex, expiresAt, verifier), founder,
-            ),
-        )
-        val invite = unsealed.copy(sealedPayload = RemoteInvite.sealJson(sealedJson(unsealed), wordKey))
-        return BuiltNeighborhoodInvite(
-            invite.body(), words, RemoteInviteLinkCodec.buildLink(invite.foundingBoxUrl, invite.inviteId, invite.sealedPayload),
-        )
-    }
-
-    /** What the link carries: everything the invited founder's phone needs to rebuild the invitation. */
-    private fun sealedJson(i: FoundingInvite): String = json(
-        "v" to 2L,
-        "invite_id" to i.inviteId,
-        "neighborhood_id" to i.neighborhoodId,
-        "role" to "user",
-        "membership_kind" to "resident",
-        "sponsor" to i.neighborhoodFounderPubkey,
-        "issuer" to i.neighborhoodFounderPubkey,
-        "expires_at" to i.expiresAt,
-        "signature" to i.signature,
-        "neighborhood_name" to i.neighborhoodName,
-        "neighborhood_dataset" to i.neighborhoodDataset,
-        "founding_box_url" to i.foundingBoxUrl,
-        "target_box_url" to i.targetBoxUrl,
-        "member_families" to familiesJson(i.memberFamilies),
-    )
-
-    /** Opens a received link with its three words; null when they do not fit or it is not a neighborhood's. */
-    fun openLink(link: RemoteInviteLink, words: List<String>): OpenedFoundingInvite? = try {
-        val wordKey = RemoteInvite.wordKey(link.inviteId, words)
-        val sealed = RemoteInvite.unsealJson(link.sealedPayload, wordKey)
-        fun text(name: String) = requireNotNull(NodeClient.extractJsonString(sealed, name))
-        require(text("invite_id").equals(link.inviteId, ignoreCase = true))
-        OpenedFoundingInvite(
-            FoundingInvite(
-                inviteId = link.inviteId, neighborhoodName = text("neighborhood_name"),
-                neighborhoodDataset = text("neighborhood_dataset"), neighborhoodFounderPubkey = text("sponsor"),
-                neighborhoodId = text("neighborhood_id"),
-                foundingBoxUrl = NeighborhoodUrls.normalize(text("founding_box_url").ifEmpty { link.nodeBase.orEmpty() }),
-                targetBoxUrl = text("target_box_url"),
-                invitedHouseholdFounderPubkey = NodeClient.extractJsonString(sealed, "invited_household_founder_pubkey"),
-                invitedHouseholdName = NodeClient.extractJsonString(sealed, "invited_household_name"),
-                memberFamilies = parseFamilies(sealed),
-                expiresAt = requireNotNull(NodeClient.extractJsonLong(sealed, "expires_at")),
-                verifierHash = Hex.encode(RemoteInvite.verifierHash(wordKey)),
-                sealedPayload = link.sealedPayload, signature = text("signature"),
-            ),
-            Hex.encode(wordKey),
-        )
-    } catch (e: IllegalArgumentException) { null }
-
-    /** Opens an invitation already in the inbox; null when the box did not send all of it. */
-    fun openStored(stored: FrontDoorInvite, words: List<String>): OpenedFoundingInvite? {
-        val wordKey = RemoteInvite.wordKey(stored.inviteId, words)
-        return OpenedFoundingInvite(
-            FoundingInvite(
-                inviteId = stored.inviteId, neighborhoodName = stored.neighborhoodName,
-                neighborhoodDataset = stored.neighborhoodDataset ?: NeighborhoodUrls.DEFAULT_DATASET,
-                neighborhoodFounderPubkey = stored.neighborhoodFounderPubkey,
-                neighborhoodId = stored.neighborhoodId,
-                foundingBoxUrl = stored.foundingBoxUrl.orEmpty(), targetBoxUrl = stored.targetBoxUrl.orEmpty(),
-                invitedHouseholdFounderPubkey = stored.invitedHouseholdFounderPubkey,
-                invitedHouseholdName = stored.invitedHouseholdName, memberFamilies = stored.memberFamilies,
-                expiresAt = stored.expiresAt ?: return null, verifierHash = Hex.encode(RemoteInvite.verifierHash(wordKey)),
-                sealedPayload = stored.sealedPayload?.ifEmpty { null } ?: return null,
-                signature = stored.signature?.ifEmpty { null } ?: return null,
-            ),
-            Hex.encode(wordKey),
-        )
+            memberFamilies = memberFamilies, expiresAt = expiresAt,
+            signature = sign(inviteDigest(founder.memberPubkey, key(neighborhoodIdHex), inviteId, expiresAt), founder),
+        ).body()
     }
 
     // ---- Replies ----
@@ -417,8 +330,7 @@ object NeighborhoodFounding {
             invitedFamilyId = text("invited_family_id")?.ifEmpty { null },
             invitedHouseholdName = text("invited_household_name"), memberFamilies = parseFamilies(obj),
             expiresAt = NodeClient.extractJsonLong(obj, "expires_at"), status = text("status"),
-            sealedPayload = text("sealed_payload"), signature = text("signature"),
-            transport = text("transport"),
+            signature = text("signature"),
         )
     }
 
@@ -435,7 +347,6 @@ object NeighborhoodFounding {
     )
 
     fun parseInviteReply(json: String) = NeighborhoodInviteReply(
-        NodeClient.extractJsonString(json, "transport"),
         NodeClient.extractJsonBool(json, "delivered") ?: false,
         NodeClient.extractJsonString(json, "error"),
         NodeClient.extractJsonString(json, "invited_household_founder_pubkey")?.ifEmpty { null },

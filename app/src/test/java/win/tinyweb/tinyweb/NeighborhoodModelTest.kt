@@ -196,15 +196,15 @@ class NeighborhoodModelTest {
         answers["/a/family/roles"] = roles(a.id to "user")
         answers["/a/d/elm/neighborhood/clan"] = clan(a.id, mayInvite = true)
         answers["/a/d/elm/neighborhood/members"] = members(a.id)
-        answers["/a/neighborhood/invite"] = """{"transport":"words","delivered":false}"""
+        answers["/a/frontdoor/inbox"] = """{"incoming":[],"outgoing":[]}"""
+        answers["/a/neighborhood/invite"] = """{"delivered":true}"""
         val elmModel = phone(Saved(listOf(a))).current.value.neighborhoodModel(elm)!!
-        elmModel.hood.inviteFamilyToNeighborhood(" https://other.test/api/ ")
-        eventually("words to share") { elmModel.state.value.foundingInvite != null }
+        elmModel.hood.inviteFamilyToNeighborhood(" https://other.test/d/parents/ ")
+        eventually("sent") { elmModel.state.value.foundingNotice?.startsWith("Invite sent") == true }
         val body = sentTo("/a/neighborhood/invite").single()
         assertEquals("elm", field(body, "neighborhood_dataset"))
-        assertEquals("https://other.test/api", field(body, "target_box_url"))
+        assertEquals("https://other.test/d/parents", field(body, "target_box_url"))
         assertEquals("${server.url}/a", field(body, "founding_box_url"))
-        assertEquals(3, elmModel.state.value.foundingInvite!!.words.size)
 
         // Whoever did not found it is refused before anything is sent.
         elmModel.settled()
@@ -235,7 +235,7 @@ class NeighborhoodModelTest {
         answers["/a/d/hood/neighborhood/admit"] = """{"status":"pending"}"""
         answers["/a/frontdoor/inbox"] = """{"incoming":[],"outgoing":[]}"""
         answers["/a/neighborhood/invite"] =
-            """{"transport":"direct","delivered":true,"invited_household_founder_pubkey":"$invited","invited_family_id":"$FAMILY_ID","invited_household_name":"Joneses"}"""
+            """{"delivered":true,"invited_household_founder_pubkey":"$invited","invited_family_id":"$FAMILY_ID","invited_household_name":"Joneses"}"""
         val hoodModel = phone(Saved(listOf(a))).current.value.neighborhoodModel(hood)!!
         hoodModel.hood.inviteFamilyToNeighborhood("https://other.test/api")
         eventually("admission sent") { sentTo("/a/d/hood/neighborhood/admit").isNotEmpty() }
@@ -251,10 +251,10 @@ class NeighborhoodModelTest {
         assertEquals("signed for this neighborhood", NeighborhoodFounding.admitBody(a.identity, HOOD_ID, invited, FAMILY_ID, at), body)
         assertNull(hoodModel.state.value.foundingError)
 
-        // A reply naming no household (words transport) admits nobody.
-        answers["/a/neighborhood/invite"] = """{"transport":"words","delivered":false}"""
+        // A box that did not take it is an error, and admits nobody.
+        answers["/a/neighborhood/invite"] = """{"error":"The other family's box did not take the invitation: 404"}"""
         hoodModel.hood.inviteFamilyToNeighborhood("https://other2.test/api")
-        eventually("words to share") { hoodModel.state.value.foundingInvite != null }
+        eventually("not sent") { hoodModel.state.value.foundingError?.contains("did not take") == true }
         hoodModel.settled()
         assertEquals(1, sentTo("/a/d/hood/neighborhood/admit").size)
     }
@@ -342,33 +342,34 @@ class NeighborhoodModelTest {
         assertTrue(saved.families.single().neighborhoods.isEmpty())
     }
 
-    /** Only a family whose own box took the invite is let in unasked, and only into the neighborhood it was invited to. */
+    /** A family that accepted first is let in unasked, and only into the neighborhood it was invited to. */
     @Test
-    fun aFamilyThatAcceptedFirstIsApprovedOrAskedAbout() {
+    fun aFamilyThatAcceptedFirstIsApprovedInItsOwnNeighborhood() {
         val a = family("Ay", "a", hood, elm)
-        val direct = "bb".repeat(32); val byLink = "cc".repeat(32); val elsewhere = "dd".repeat(32)
+        val first = "bb".repeat(32); val second = "cc".repeat(32); val elsewhere = "dd".repeat(32)
         fun founderSees(vararg families: String) = members(*families).dropLast(1) + ""","capabilities":{"can_approve_families":true}}"""
-        fun sent(id: String, dataset: String, transport: String, family: String, status: String) =
-            """{"invite_id":"${id.repeat(16)}","neighborhood_name":"Maple","neighborhood_dataset":"$dataset","neighborhood_founder_pubkey":"${a.id}","neighborhood_id":"$HOOD_ID","invited_household_founder_pubkey":"$family","invited_family_id":"$FAMILY_ID","invited_household_name":"Joneses","transport":"$transport","status":"$status"}"""
+        fun sent(id: String, dataset: String, family: String, status: String) =
+            """{"invite_id":"${id.repeat(16)}","neighborhood_name":"Maple","neighborhood_dataset":"$dataset","neighborhood_founder_pubkey":"${a.id}","neighborhood_id":"$HOOD_ID","invited_household_founder_pubkey":"$family","invited_family_id":"$FAMILY_ID","invited_household_name":"Joneses","status":"$status"}"""
         answers["/a/family/roles"] = roles(a.id to "founder")
-        answers["/a/frontdoor/inbox"] = """{"incoming":[],"outgoing":[${sent("11", "hood", "direct", direct, "awaiting_founder")},${sent("22", "hood", "words", byLink, "awaiting_founder")},${sent("33", "elm", "direct", elsewhere, "delivered")}]}"""
+        answers["/a/frontdoor/inbox"] = """{"incoming":[],"outgoing":[${sent("11", "hood", first, "awaiting_founder")},${sent("22", "hood", second, "delivered")},${sent("33", "elm", elsewhere, "awaiting_founder")}]}"""
         answers["/a/d/hood/neighborhood/clan"] = clan(a.id, mayInvite = true)
         answers["/a/d/hood/neighborhood/members"] = founderSees(a.id)
         answers["/a/d/hood/neighborhood/admit"] = """{"status":"active"}"""
         val home = home(phone(Saved(listOf(a))), a.id)
         fun admitted() = sentTo("/a/d/hood/neighborhood/admit").map { field(it, "household_founder_pubkey") }
         home.neighborhoodModel(hood)!!.hood.loadNeighborhoodMembers()
-        eventually("the direct one") { direct in admitted() }
+        eventually("both of this neighborhood's") { first in admitted() && second in admitted() }
         eventually("read again") { server.asked.count { it == "GET /a/d/hood/neighborhood/members" } >= 2 }
-        assertEquals(setOf<String?>(direct), admitted().toSet())
-        answers["/a/d/hood/neighborhood/members"] = founderSees(a.id, direct)
+        assertEquals(listOf<String?>(first, second), admitted())
+        answers["/a/d/hood/neighborhood/members"] = founderSees(a.id, first, second)
 
-        val asked = NeighborhoodFounding.parseInbox(answers["/a/frontdoor/inbox"]!!).outgoing[1]
+        // By hand, for when that did not go through.
+        val asked = NeighborhoodFounding.parseInbox(answers["/a/frontdoor/inbox"]!!).outgoing[0]
         assertEquals("Joneses accepted. Approve them to let them in.", inviteStatusText(asked, received = false))
         home.frontDoor.approveFamily(asked)
         home.settled()
         assertEquals("You approved Joneses for “Maple”.", home.state.value.foundingNotice)
-        assertEquals("only when the founder says so", 1, admitted().count { it == byLink })
+        assertEquals(2, admitted().count { it == first })
         assertFalse(elsewhere in admitted())
     }
 

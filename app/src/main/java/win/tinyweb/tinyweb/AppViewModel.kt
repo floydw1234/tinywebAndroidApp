@@ -8,7 +8,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import win.tinyweb.wire.BuiltNeighborhoodInvite
 import win.tinyweb.wire.Capabilities
 import win.tinyweb.wire.Capability
 import win.tinyweb.wire.NeighborhoodFounding
@@ -382,8 +381,6 @@ data class UiState(
     val isFoundingBusy: Boolean = false,
     val foundingError: String? = null,
     val foundingNotice: String? = null,
-    /** An invitation that could not be delivered: its three words and link, to share by hand. */
-    val foundingInvite: BuiltNeighborhoodInvite? = null,
     val frontDoorInbox: FrontDoorInbox? = null,
     val frontDoorInboxError: String? = null,
 ) {

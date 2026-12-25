@@ -113,7 +113,6 @@ private fun FoundNeighborhoodCard(vm: AppViewModel, s: UiState) {
 @Composable
 private fun NeighborhoodInvite(vm: AppViewModel, s: UiState) {
     var target by remember { mutableStateOf("") }
-    val context = androidx.compose.ui.platform.LocalContext.current
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         val name = s.cachedClanConfig?.neighborhoodName ?: s.families.getOrNull(s.activeFamily)?.displayHouseholdName
         Text(if (name != null) "Invite a family to $name" else "Invite a family", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
@@ -125,31 +124,15 @@ private fun NeighborhoodInvite(vm: AppViewModel, s: UiState) {
             target, { target = it }, label = { Text("Their box URL") }, modifier = Modifier.fillMaxWidth(), singleLine = true,
             keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Uri),
         )
-        s.foundingInvite?.let { invite ->
-            Text("Share these three words:", fontWeight = FontWeight.SemiBold)
-            Text(invite.words.joinToString(" "), fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
-            Text("And this link:", fontWeight = FontWeight.SemiBold)
-            androidx.compose.foundation.text.selection.SelectionContainer {
-                Text(invite.link, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            OutlinedButton(onClick = {
-                val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
-                    type = "text/plain"; putExtra(android.content.Intent.EXTRA_TEXT, invite.link)
-                }
-                context.startActivity(android.content.Intent.createChooser(send, "Share invite link"))
-            }) { Text("Share link") }
-        }
         FoundingMessages(s)
         Button(onClick = { vm.hood.inviteFamilyToNeighborhood(target) }, enabled = !s.isFoundingBusy && target.isNotBlank(), modifier = Modifier.fillMaxWidth()) {
-            Text("Send invite by box address")
+            Text("Send invite")
         }
     }
 }
 
 @Composable
 private fun FrontDoorInboxCard(vm: AppViewModel, s: UiState, showsMessages: Boolean) {
-    var link by remember { mutableStateOf("") }
-    var words by remember { mutableStateOf("") }
     LaunchedEffect(Unit) { vm.frontDoor.loadFrontDoorInbox() }
     val incoming = s.frontDoorInbox?.incoming.orEmpty()
     val outgoing = s.frontDoorInbox?.outgoing.orEmpty()
@@ -174,11 +157,6 @@ private fun FrontDoorInboxCard(vm: AppViewModel, s: UiState, showsMessages: Bool
                 if (invite.awaitsFounder) {
                     Button(onClick = { vm.frontDoor.approveFamily(invite) }, enabled = !s.isFoundingBusy) { Text("Approve ${invite.invitedHouseholdName ?: "this family"}") }
                 }
-            }
-            OutlinedTextField(link, { link = it }, label = { Text("Received founding invite link") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-            OutlinedTextField(words, { words = it }, label = { Text("Three words from the invite") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-            OutlinedButton(onClick = { vm.frontDoor.redeemFoundingInvite(link, words) { link = ""; words = "" } }, enabled = !s.isFoundingBusy, modifier = Modifier.fillMaxWidth()) {
-                Text("Add invite to inbox")
             }
         }
     }

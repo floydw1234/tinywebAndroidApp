@@ -30,6 +30,7 @@ class NeighborhoodFoundingTest {
         check("ba60a4cf508d5f24b0e5a9cd1a40bc9f2aa564137d7115b6a5926b101d10ea3a", NeighborhoodFounding.acceptDigest(nf, hood, hf, family, node, at))
         check("68df8271c8a47753a43d5447e75fcff0340f69e7a4ad9bf8dd56d8364231cab4", NeighborhoodFounding.removeDigest(nf, hood, hf, at))
         check("e6bedaff6d5bb4897bc6f7069e0a14f9f5c2674d40469f5ab5fb0be2f99d1854", NeighborhoodFounding.withdrawDigest(nf, hood, hf, at))
+        check("c9f23d4cb47a72fb105dcede2f9b693ff45fb343babbec84441bf51ea3110881", NeighborhoodFounding.inviteDigest(nf, hood, ByteArray(16) { 0x66 }, at))
     }
 
     @Test
@@ -42,28 +43,24 @@ class NeighborhoodFoundingTest {
     private fun keysOf(body: String): Set<String> = Regex("\"([a-z_]+)\":").findAll(body).map { it.groupValues[1] }.toSet()
 
     @Test
-    fun inviteAsksOnlyForTheBoxAndItsLinkRebuildsIt() {
-        val built = NeighborhoodFounding.buildInvite(
-            founder, "Maple \"Clan\"", hoodId, "hood", "https://founding.test/api/", " https://target.test/api ",
-            listOf(NeighborhoodMemberFamily(founder.memberHex(), "Founding Household")), 1_700_000_000,
+    fun anInviteAsksOnlyForTheBoxAndIsSignedByTheFounder() {
+        val inviteId = ByteArray(16) { 0x66 }
+        val body = NeighborhoodFounding.buildInvite(
+            founder, "Maple \"Clan\"", hoodId, "hood", "https://founding.test/api/", " https://target.test/d/parents ",
+            listOf(NeighborhoodMemberFamily(founder.memberHex(), "Founding Household")), 1_700_000_000, inviteId,
         )
         val expected = setOf(
             "invite_id", "neighborhood_name", "neighborhood_dataset", "neighborhood_founder_pubkey", "neighborhood_id",
             "founding_box_url", "target_box_url", "member_families", "household_founder_pubkey", "household_name",
-            "expires_at", "verifier_hash", "sealed_payload", "signature",
+            "expires_at", "signature",
         )
-        assertEquals(expected, keysOf(built.body))
-        assertTrue(built.body.contains("\"target_box_url\":\"https://target.test/api\""))
-
-        val link = RemoteInviteLinkCodec.parse(built.link)
-        val opened = NeighborhoodFounding.openLink(link, built.words.map { it.uppercase() })!!
-        assertEquals("Maple \"Clan\"", opened.invite.neighborhoodName)
-        assertEquals(built.body, opened.invite.body())
-        assertEquals(expected + "word_key", keysOf(opened.invite.body(opened.wordKeyHex)))
-        assertNull(NeighborhoodFounding.openLink(link, listOf("not", "the", "words")))
-        // A family's own remote invite is a link of the same shape, but not a neighborhood's.
-        val family = RemoteInvite.prepareInvite(founder, "user", "resident", null, "house", "https://founding.test/api", 1_700_000_000)
-        assertNull(NeighborhoodFounding.openLink(RemoteInviteLinkCodec.parse(family.link), family.words))
+        assertEquals(expected, keysOf(body))
+        assertTrue(body.contains("\"target_box_url\":\"https://target.test/d/parents\""))
+        assertTrue(body.contains("\"neighborhood_name\":\"Maple \\\"Clan\\\"\""))
+        val expiresAt = NodeClient.extractJsonLong(body, "expires_at")!!
+        assertEquals(1_700_000_000 + NeighborhoodFounding.INVITE_EXPIRY_SECONDS, expiresAt)
+        val signed = NeighborhoodFounding.inviteDigest(founder.memberPubkey, hood, inviteId, expiresAt)
+        assertArrayEquals(Crypto.ed25519Sign(signed, founder.memberSecret), Hex.decode(NodeClient.extractJsonString(body, "signature")!!))
     }
 
     @Test
@@ -112,7 +109,7 @@ class NeighborhoodFoundingTest {
     @Test
     fun inboxReadsWhatTheBoxSends() {
         val inbox = NeighborhoodFounding.parseInbox(
-            """{"incoming":[{"invite_id":"${"11".repeat(16)}","direction":"incoming","neighborhood_name":"Maple","neighborhood_dataset":"hood","neighborhood_founder_pubkey":"${"aa".repeat(32)}","neighborhood_id":"$hoodId","founding_box_url":"https://f.test","founding_tls_cert_sha256":null,"invited_household_founder_pubkey":null,"invited_family_id":"${"55".repeat(32)}","invited_household_name":"Ours","member_families":[{"household_founder_pubkey":"${"aa".repeat(32)}","household_name":"Theirs"}],"target_box_url":"https://t.test","transport":"direct","status":"pending","sealed_payload":"abc","signature":"dd","created_at":1,"expires_at":2,"resolved_at":null}],"outgoing":[]}""",
+            """{"incoming":[{"invite_id":"${"11".repeat(16)}","direction":"incoming","neighborhood_name":"Maple","neighborhood_dataset":"hood","neighborhood_founder_pubkey":"${"aa".repeat(32)}","neighborhood_id":"$hoodId","founding_box_url":"https://f.test","founding_tls_cert_sha256":null,"invited_household_founder_pubkey":null,"invited_family_id":"${"55".repeat(32)}","invited_household_name":"Ours","member_families":[{"household_founder_pubkey":"${"aa".repeat(32)}","household_name":"Theirs"}],"target_box_url":"https://t.test","status":"delivered","signature":"dd","created_at":1,"expires_at":2,"resolved_at":null}],"outgoing":[]}""",
         )
         val invite = inbox.incoming.single()
         assertTrue(inbox.outgoing.isEmpty())
@@ -121,10 +118,8 @@ class NeighborhoodFoundingTest {
         assertEquals("55".repeat(32), invite.invitedFamilyId)
         assertEquals(listOf("Theirs"), invite.memberFamilies.map { it.householdName })
         assertEquals(hoodId, invite.neighborhoodId)
-        assertEquals("pending", invite.status)
-        assertEquals("direct", invite.transport)
-        assertNotNull(NeighborhoodFounding.openStored(invite, listOf("a", "b", "c")))
-        assertNull(NeighborhoodFounding.openStored(invite.copy(sealedPayload = null), listOf("a", "b", "c")))
+        assertEquals("delivered", invite.status)
+        assertTrue(invite.isAnswerable)
     }
 
     @Test

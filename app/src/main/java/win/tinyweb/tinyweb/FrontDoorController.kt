@@ -10,7 +10,6 @@ import win.tinyweb.wire.NeighborhoodFounding
 import win.tinyweb.wire.NeighborhoodUrls
 import win.tinyweb.wire.Identity
 import win.tinyweb.wire.NodeClient
-import win.tinyweb.wire.RemoteInviteLinkCodec
 
 /** The family's front door onto neighborhoods: starting one, and invitations. */
 class FrontDoorController internal constructor(private val host: FeatureHost, private val ties: NeighborhoodTies, private val actions: NeighborhoodActions) {
@@ -105,10 +104,10 @@ class FrontDoorController internal constructor(private val host: FeatureHost, pr
     }
 
     /**
-     * The neighborhood founder's yes to a family that accepted first. A link
-     * and its words may have been passed on, so the founder reads the name
-     * and decides; a family whose own box took the invite is approved
-     * without asking (`completePendingAdmissions`).
+     * The neighborhood founder's yes to a family that accepted first, by
+     * hand: the app approves one without asking when it loads the
+     * neighborhood (`completePendingAdmissions`), so this is for when that
+     * did not go through.
      */
     fun approveFamily(invite: FrontDoorInvite) = actions.run({ copy(foundingError = it) }) { id ->
         val family = invite.invitedHouseholdFounderPubkey?.trim()?.ifEmpty { null }
@@ -122,35 +121,5 @@ class FrontDoorController internal constructor(private val host: FeatureHost, pr
         host.update { it.copy(foundingNotice = "You approved $name for “${invite.neighborhoodName}”.") }
         loadFrontDoorInboxInternal(id)
         ties.reloadMembers(hoodBase)
-    }
-
-    /**
-     * Adds an invitation that came by hand to this family's inbox, opened
-     * with its three words: from the pasted link, the link the app was
-     * opened with, or one already waiting in the inbox.
-     */
-    fun redeemFoundingInvite(rawLink: String, rawWords: String, onAdded: () -> Unit = {}) = actions.run({ copy(foundingError = it) }) { id ->
-        val words = rawWords.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
-        if (words.isEmpty()) refuse("Enter the three words from the invite.")
-        if (words.size != 3) refuse("Enter exactly three words.")
-        val link = if (rawLink.isBlank()) state.remoteJoinLink else try {
-            RemoteInviteLinkCodec.parse(rawLink)
-        } catch (e: Exception) {
-            refuse("That is not a complete founding invite link. Paste the whole received link and try again.")
-        }
-        val stored = state.frontDoorInbox?.incoming?.firstOrNull { !it.sealedPayload.isNullOrEmpty() }
-        val opened = when {
-            link != null -> NeighborhoodFounding.openLink(link, words)
-                ?: refuse("That link could not be opened with these words, or it does not carry the founding invite details. Paste the received founding link and check the three words.")
-            stored != null -> NeighborhoodFounding.openStored(stored, words)
-                ?: refuse("The stored invite is missing founding details, so it cannot be redeemed. Paste the received founding link instead.")
-            else -> refuse("Paste the received founding invite link first, then the three words.")
-        }
-        refuseIf(withContext(Dispatchers.IO) {
-            ties.clientAt(ties.primaryBase()).redeemFrontDoorInvite(id, opened.invite.body(opened.wordKeyHex))
-        })
-        host.update { it.copy(foundingNotice = "Invite landed in your Front Door inbox.") }
-        onAdded()
-        loadFrontDoorInboxInternal(id)
     }
 }

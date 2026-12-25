@@ -2081,10 +2081,6 @@ class NodeClient(
         return NeighborhoodFounding.parseInbox(String(bytes, Charsets.UTF_8))
     }
 
-    /** POST /frontdoor/inbox/redeem (signed): adds a received invitation to this family's inbox. */
-    fun redeemFrontDoorInvite(identity: Identity, body: String): String? =
-        extractJsonString(postJson(identity, "/frontdoor/inbox/redeem", body, "front door redeem"), "error")
-
     /** POST /frontdoor/inbox/accept (signed). */
     fun acceptFrontDoorInvite(identity: Identity, body: String): NeighborhoodPlace =
         NeighborhoodFounding.parsePlace(postJson(identity, "/frontdoor/inbox/accept", body, "front door accept"))

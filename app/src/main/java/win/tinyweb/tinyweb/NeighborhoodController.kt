@@ -247,7 +247,7 @@ class NeighborhoodController internal constructor(private val host: FeatureHost,
             val founderHex = invite.invitedHouseholdFounderPubkey?.trim()?.ifEmpty { null } ?: continue
             val familyId = invite.invitedFamilyId?.trim()?.ifEmpty { null } ?: continue
             val name = invite.invitedHouseholdName?.trim()?.ifEmpty { null } ?: continue
-            if (invite.status != "delivered" && !(invite.awaitsFounder && invite.transport == "direct")) continue
+            if (invite.status != "delivered" && !invite.awaitsFounder) continue
             if (members.any { it.householdFounderPubkey.equals(founderHex, ignoreCase = true) }) continue
             try {
                 admitHousehold(id, invite.neighborhoodId, founderHex, familyId)
@@ -279,30 +279,26 @@ class NeighborhoodController internal constructor(private val host: FeatureHost,
         if (!EntryCode.isValidNodeUrl(target)) refuse("That box address is not an https:// box address. Check the address and try again.")
         if (!state.isClanSpace()) refuse("Choose which neighborhood to invite them to.")
         val hoodBase = ties.baseUrl()
-        host.update { it.copy(foundingInvite = null) }
         val clan = withContext(Dispatchers.IO) { host.client().neighborhoodClan(id) }
         val config = clan.clanConfig ?: refuse("Found a neighborhood on your box first.")
         if (Capability.APPROVE_FAMILIES !in clan.can) throw BoxRefusal("Only the neighborhood founder can send invites.")
         host.update { it.copy(cachedClanConfig = config) }
-        val (built, reply) = withContext(Dispatchers.IO) {
+        val reply = withContext(Dispatchers.IO) {
             val members = clan.members.ifEmpty { host.client().neighborhoodMembers(id).members }
-            val built = NeighborhoodFounding.buildInvite(
+            val body = NeighborhoodFounding.buildInvite(
                 id, config.neighborhoodName, config.neighborhoodId, NeighborhoodUrls.datasetOf(hoodBase) ?: NeighborhoodUrls.DEFAULT_DATASET,
                 foundingBoxUrl = ties.primaryBase(), targetBoxUrl = target,
                 memberFamilies = members.filter { it.isCurrent }.map { NeighborhoodMemberFamily(it.householdFounderPubkey, it.householdName) },
                 nowSeconds = nowSeconds(),
             )
-            built to ties.clientAt(ties.primaryBase()).inviteToNeighborhood(id, built.body)
+            ties.clientAt(ties.primaryBase()).inviteToNeighborhood(id, body)
         }
         refuseIf(reply.error)
-        // Founder admission, in the same action (mirrors iOS): when
-        // the invite reply names the invited household (the founding
-        // box learned it from the delivery response), this phone
-        // completes the approval the household's accept will check
-        // for. An invite naming no household (direct delivery
-        // failed; words transport) admits nobody and the words UX
-        // below stands unchanged. A failed admission after a sent
-        // invite is an honest error, never the success notice.
+        // Founder admission, in the same action (mirrors iOS): the
+        // founding box learned the invited family from its box when it
+        // delivered, so this phone signs the approval their accept will
+        // be checked against. A failed admission after a sent invite is
+        // an honest error, never the success notice.
         val invitedFounder = reply.invitedHouseholdFounderPubkey?.trim()?.ifEmpty { null }
         val invitedFamily = reply.invitedFamilyId?.trim()?.ifEmpty { null }
         if (invitedFounder != null && invitedFamily != null) {
@@ -312,11 +308,7 @@ class NeighborhoodController internal constructor(private val host: FeatureHost,
                 throw BoxRefusal("The invite was sent to $target, but the admission did not complete, so that family is not in yet. ${e.message ?: remoteBoxMessage(e)}")
             }
         }
-        if (reply.transport == "direct" && reply.delivered) {
-            host.update { it.copy(foundingNotice = "Invite sent to $target. Delivered to their Front Door inbox. They can accept or decline there.") }
-        } else {
-            host.update { it.copy(foundingInvite = built, foundingNotice = "Could not deliver directly. Share the link and three words below.") }
-        }
+        host.update { it.copy(foundingNotice = "Invite sent to $target. Delivered to their Front Door inbox. They can accept or decline there.") }
         // The sent list is on the family's own door.
         ties.reloadFrontDoor()
         loadNeighborhoodMembers()

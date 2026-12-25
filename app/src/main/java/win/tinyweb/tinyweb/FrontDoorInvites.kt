@@ -17,12 +17,10 @@ data class InviteAnswers(val accept: String?, val decline: String?) {
 internal fun inviteStatusText(invite: FrontDoorInvite, received: Boolean): String? {
     val family = invite.invitedHouseholdName?.trim()?.ifEmpty { null } ?: "The other family"
     return when (invite.status) {
-        "pending" -> if (received) "Waiting for your answer." else "Not delivered yet. Share its link and three words."
         "delivered" -> if (received) "Waiting for your answer." else "Delivered. Waiting for $family to answer."
         "awaiting_founder" -> if (received) "You accepted. Waiting for the neighborhood's founder to approve your family." else "$family accepted. Approve them to let them in."
         "accepted" -> if (received) "You joined." else "$family joined."
         "declined" -> if (received) "You declined." else "$family declined."
-        "burned" -> "Closed after too many wrong tries at the words."
         "expired" -> "Expired."
         "cancelled" -> "Cancelled."
         else -> invite.status
