@@ -216,6 +216,19 @@ object NeighborhoodFounding {
     )
 
     /**
+     * The family's id as `POST /setup/founder` takes it, so a family is
+     * founded with its id: the same record as [familyIdBody], under the
+     * founding body's field names.
+     */
+    fun foundingFamilyIdFields(
+        founder: Identity, createdAt: Long, familyId: ByteArray = Crypto.randomBytes(FAMILY_ID_BYTE_COUNT),
+    ): List<Pair<String, Any>> = listOf(
+        "family_id" to Hex.encode(familyId),
+        "family_id_created_at" to createdAt,
+        "family_id_signature" to sign(familyIdDigest(founder.memberPubkey, familyId, createdAt), founder),
+    )
+
+    /**
      * This family's id, from its own [box]. A family with none yet gets
      * one now, made and signed by its [founder]'s phone: only the founder
      * may give it, once, and the box keeps the first it is given.

@@ -90,6 +90,17 @@ class NeighborhoodFoundingTest {
     }
 
     @Test
+    fun aFamilyIsFoundedWithItsIdSignedByItsFounder() {
+        val id = k(0x66)
+        val fields = NeighborhoodFounding.foundingFamilyIdFields(founder, 11, id).toMap()
+        assertEquals(setOf("family_id", "family_id_created_at", "family_id_signature"), fields.keys)
+        assertEquals(Hex.encode(id), fields["family_id"])
+        assertEquals(11L, fields["family_id_created_at"])
+        val signed = NeighborhoodFounding.familyIdDigest(founder.memberPubkey, id, 11)
+        assertArrayEquals(Crypto.ed25519Sign(signed, founder.memberSecret), Hex.decode(fields["family_id_signature"] as String))
+    }
+
+    @Test
     fun admittingNamesTheFamilyById() {
         val body = NeighborhoodFounding.admitBody(founder, hoodId, "bb".repeat(32), "55".repeat(32), 9)
         assertEquals("55".repeat(32), NodeClient.extractJsonString(body, "family_id"))

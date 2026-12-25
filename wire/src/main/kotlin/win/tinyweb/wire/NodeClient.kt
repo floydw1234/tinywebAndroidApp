@@ -772,9 +772,13 @@ class NodeClient(
         return (extractJsonBool(text, "fresh") ?: false) to (extractJsonLong(text, "member_count") ?: 0).toInt()
     }
 
-    /** POST /setup/founder. Generates a recovery key locally; only its pubkey is sent. */
+    /**
+     * POST /setup/founder. Generates a recovery key locally; only its pubkey
+     * is sent. The family is founded with its id, made and signed here.
+     */
     fun setupFounder(identity: Identity, recoveryPubkey: ByteArray): String {
-        val cert = identity.deviceCertificate(System.currentTimeMillis() / 1000)
+        val now = System.currentTimeMillis() / 1000
+        val cert = identity.deviceCertificate(now)
         val body = buildString {
             append("{")
             append("\"display_name\":\"${jsonEscape(identity.displayName)}\",")
@@ -782,6 +786,9 @@ class NodeClient(
             append("\"member_pubkey\":\"${identity.memberHex()}\",")
             append("\"device_pubkey\":\"${identity.deviceHex()}\",")
             append("\"device_cert\":\"${Hex.encode(cert.serialize())}\",")
+            for ((field, value) in NeighborhoodFounding.foundingFamilyIdFields(identity, now)) {
+                append("\"$field\":${if (value is String) "\"$value\"" else value},")
+            }
             append("\"recovery_pubkey\":\"${Hex.encode(recoveryPubkey)}\"")
             append("}")
         }
