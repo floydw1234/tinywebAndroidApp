@@ -39,7 +39,11 @@ class EventsController internal constructor(private val host: FeatureHost) {
     private suspend fun loadRsvpsForEvent(id: Identity, eventIdHex: String) {
         val key = rsvpKey(eventIdHex)
         try {
-            val fetched = host.client().eventRsvps(id, key)
+            // Off the main thread here, whoever calls: after an RSVP this ran
+            // on the main thread, Android refused the network call, and the
+            // card said "Answers aren't available right now" until the next
+            // refresh (bug 4, Dec 25).
+            val fetched = withContext(Dispatchers.IO) { host.client().eventRsvps(id, key) }
             host.update {
                 it.copy(
                     rsvpsByEvent = it.rsvpsByEvent + (key to EventRsvps.resolve(fetched)),
