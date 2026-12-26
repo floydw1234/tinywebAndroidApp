@@ -42,7 +42,7 @@ class GroupChatTileUiTest {
     assertTrue(living.contains("Everyone in the family"))
     assertTrue(living.contains("Everyone in the neighborhood"))
     assertTrue(living.contains("No family chat yet."))
-    assertTrue(living.contains("No bulletin board yet."))
+    assertTrue(living.contains("No group chat yet."))
   }
 
   @Test

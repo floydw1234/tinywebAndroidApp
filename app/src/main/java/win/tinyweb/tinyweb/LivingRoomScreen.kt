@@ -294,7 +294,7 @@ internal fun LivingRoomScreen(vm: AppViewModel, s: UiState) {
             // No voice lobby in the living room (William,
             // Nov 20, 2026): the lobby lives in the game
             // room only. The bulletin tile above opens chat.
-        } ?: Text(if (vm.isClan()) "No bulletin board yet. The neighborhood's box sets it up, and it will appear here once it's ready." else "No family chat yet. Your family box sets it up, and it will appear here once it's ready.")
+        } ?: Text(if (vm.isClan()) "No group chat yet. The neighborhood's box sets it up, and it will appear here once it's ready." else "No family chat yet. Your family box sets it up, and it will appear here once it's ready.")
         Text("Other groups", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
         s.groups.filter { it.groupIdHex != s.bulletin?.groupIdHex }.forEach { g ->
             Card(onClick = { vm.chats.openGroupChat(g) }, modifier = Modifier.fillMaxWidth()) { Column(Modifier.padding(14.dp)) {

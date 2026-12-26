@@ -86,9 +86,19 @@ object ClanSpaces {
     fun kitchenTitle(isClan: Boolean): String =
         if (isClan) "Neighborhood — Clan events" else "Kitchen — Family calendar"
 
-    /** Bulletin card label in a clan. */
+    /**
+     * In a neighborhood the Bulletin Board is the room and the chat in
+     * it is the Group Chat (Will, Dec 26), whatever name an older box
+     * still gives it. Every other chat goes by its own name.
+     */
+    const val NEIGHBORHOOD_CHAT = "Group Chat"
+
+    fun groupChatName(isClan: Boolean, group: win.tinyweb.wire.NodeGroup): String =
+        if (isClan && group.isBulletin) NEIGHBORHOOD_CHAT else group.name
+
+    /** Bulletin card label: the Group Chat in a clan, the family's chat by its name at home. */
     fun bulletinLabel(isClan: Boolean, groupName: String): String =
-        if (isClan) "📋 Clan bulletin — $groupName" else "📋 Family bulletin — $groupName"
+        if (isClan) "📋 $NEIGHBORHOOD_CHAT" else "📋 Family bulletin — $groupName"
 }
 
 /** True when [state]'s active family is a clan space. */

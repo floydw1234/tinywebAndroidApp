@@ -112,7 +112,19 @@ class ClanSpacesP5Test {
         assertEquals("Neighborhood", ClanSpaces.houseTitle(isClan = true))
         assertEquals("House", ClanSpaces.houseTitle(isClan = false))
         assertEquals("Neighborhood — Clan events", ClanSpaces.kitchenTitle(isClan = true))
-        assertTrue(ClanSpaces.bulletinLabel(isClan = true, "Living Room").contains("Clan bulletin"))
-        assertTrue(ClanSpaces.bulletinLabel(isClan = false, "Living Room").contains("Family bulletin"))
+        assertEquals("📋 Group Chat", ClanSpaces.bulletinLabel(isClan = true, "Bulletin Board"))
+        assertTrue(ClanSpaces.bulletinLabel(isClan = false, "Living Room").contains("Family bulletin — Living Room"))
+        // The room stays the Bulletin Board; the chat in it is the Group Chat.
+        assertEquals("Bulletin Board", ClanSpaces.livingRoomTitle(isClan = true))
+    }
+
+    @Test
+    fun theNeighborhoodChatIsTheGroupChatWhateverAnOlderBoxCallsIt() {
+        val board = win.tinyweb.wire.NodeGroup("aa", "Bulletin Board", "bb", emptyList(), isBulletin = true)
+        val other = win.tinyweb.wire.NodeGroup("cc", "Adults", "bb", emptyList())
+        val living = win.tinyweb.wire.NodeGroup("dd", "Living Room", "bb", emptyList(), isBulletin = true)
+        assertEquals("Group Chat", ClanSpaces.groupChatName(isClan = true, board))
+        assertEquals("Adults", ClanSpaces.groupChatName(isClan = true, other))
+        assertEquals("Living Room", ClanSpaces.groupChatName(isClan = false, living))
     }
 }

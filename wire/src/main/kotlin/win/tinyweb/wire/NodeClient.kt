@@ -14,8 +14,8 @@ data class NodeGroup(
     val membersHex: List<String>,
     /**
      * True for the dataset's bulletin: the one group the box owns
-     * (the family's Living Room chat, the neighborhood's Bulletin
-     * Board). Its members follow the family or the neighborhood
+     * (the family's Living Room chat, the neighborhood's Group
+     * Chat). Its members follow the family or the neighborhood
      * roster and the box is their only writer. False from boxes
      * that predate it.
      */

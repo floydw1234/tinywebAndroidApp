@@ -64,7 +64,7 @@ class ChatsController internal constructor(private val host: FeatureHost, privat
 
     fun openGroupChat(group: NodeGroup) {
         markEntered(group.groupIdHex)
-        host.update { it.copy(chatGroup = group, chatPartner = null, chatTitle = group.name, chatContext = ThreadIds.groupContext(group.groupIdHex), screen = Screen.CHAT, replyTo = null) }
+        host.update { it.copy(chatGroup = group, chatPartner = null, chatTitle = ClanSpaces.groupChatName(it.isClanSpace(), group), chatContext = ThreadIds.groupContext(group.groupIdHex), screen = Screen.CHAT, replyTo = null) }
         loadChat()
         beside.groupOpened()
     }
@@ -109,7 +109,7 @@ class ChatsController internal constructor(private val host: FeatureHost, privat
             it.copy(
                 groups = groups, bulletin = bulletin,
                 chatGroup = if (it.chatGroup?.groupIdHex?.equals(open.groupIdHex, ignoreCase = true) == true) open else it.chatGroup,
-                chatTitle = if (it.chatGroup?.groupIdHex?.equals(open.groupIdHex, ignoreCase = true) == true) open.name else it.chatTitle,
+                chatTitle = if (it.chatGroup?.groupIdHex?.equals(open.groupIdHex, ignoreCase = true) == true) ClanSpaces.groupChatName(it.isClanSpace(), open) else it.chatTitle,
             )
         }
         if (state.chatGroup?.groupIdHex?.equals(open.groupIdHex, ignoreCase = true) == true) loadChatInternal()
