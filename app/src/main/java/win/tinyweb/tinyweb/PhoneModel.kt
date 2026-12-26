@@ -170,6 +170,86 @@ class PhoneModel(
         all.forEach { it.familiesChanged() }
     }
 
+    // ---- Dots: what is new, while the app is in front ----
+
+    private val dotsWatch = DotsWatch(PrefsDotsMarks(app.getSharedPreferences(FamilyStateManifest.DOTS_PREFS, android.content.Context.MODE_PRIVATE)))
+    private val checkGate = SingleFlight()
+    private var dotsTicker: Job? = null
+    private val _familiesWithNew = MutableStateFlow<Set<String>>(emptySet())
+    /** Families (other than the one on screen) with something new this person has not opened yet. */
+    val familiesWithNew: StateFlow<Set<String>> = _familiesWithNew.asStateFlow()
+
+    /**
+     * The app came to the front: reload the open family's dots now, then
+     * check every family on a short, light timer until it goes to the back.
+     * Nothing runs in the background.
+     */
+    fun appInFront() {
+        _current.value.refreshDots("the app came to the front")
+        dotsTicker?.cancel()
+        dotsTicker = scope.launch {
+            while (true) {
+                checkForNew()
+                kotlinx.coroutines.delay(DOTS_CHECK_EVERY_MS)
+            }
+        }
+    }
+
+    /** The app went to the back: the light check stops. */
+    fun appInBack() { dotsTicker?.cancel(); dotsTicker = null }
+
+    /** A notice push arrived (pushes can be late, missing or held for a digest; this is one more nudge). */
+    fun pushArrived() {
+        scope.launch {
+            _current.value.refreshDots("a push arrived")
+            checkForNew()
+        }
+    }
+
+    /**
+     * One small request per family: its notices for this person after the
+     * phone's mark. New ones for the family on screen reload its dots; for
+     * another family they light its dot in the family list. One check at a
+     * time (one more queued), off the main thread.
+     */
+    fun checkForNew() {
+        if (storeIsFatal || !checkGate.tryStart()) return
+        scope.launch {
+            try {
+                do {
+                    val onScreen = _current.value.familyId
+                    // Models are made here, on the main thread; only the asking goes to IO.
+                    val targets = families.filter { it.identity.enrolled }.map { fam ->
+                        fam to synchronized(lock) { models.getOrPut(fam.id) { AppViewModel(this@PhoneModel, fam.id) } }
+                    }
+                    val outcomes = withContext(Dispatchers.IO) {
+                        targets.mapNotNull { (fam, model) ->
+                            val answer = try { model.askWhatIsNew(dotsWatch.after(fam.id)) } catch (e: Exception) {
+                                Log.w("TinyWeb", "dots: could not ask a family box what is new: ${e.message}"); null
+                            } ?: return@mapNotNull null
+                            fam.id to dotsWatch.answered(fam.id, answer.notices.size, answer.latest, onScreen = fam.id == onScreen)
+                        }
+                    }
+                    val onScreenModel = _current.value.takeIf { it.familyId == onScreen }
+                    if (outcomes.any { it.first == onScreen && it.second == DotsWatch.Outcome.RELOAD_ON_SCREEN }) {
+                        onScreenModel?.refreshDots("something new arrived")
+                    } else {
+                        onScreenModel?.checkPhotosQuietly()
+                    }
+                    publishFamiliesWithNew()
+                } while (checkGate.runAgain())
+            } finally {
+                checkGate.finish()
+            }
+        }
+    }
+
+    private fun publishFamiliesWithNew() {
+        val onScreen = _current.value.familyId
+        onScreen?.let { dotsWatch.opened(it) }
+        _familiesWithNew.value = dotsWatch.withNew(families.map { it.id }) - setOfNotNull(onScreen)
+    }
+
     // ---- Which family is on screen ----
 
     /** Puts [id]'s own model on screen, making it on first use; with no family, the start gate. */
@@ -182,6 +262,7 @@ class PhoneModel(
         if (before.familyId == null) before.retire()
         if (notice != null) next.showNotice(notice)
         next.enterScreen()
+        publishFamiliesWithNew()
     }
 
     /** Puts another family on screen. The one leaving ends its live call and lobby and keeps its data. */
@@ -420,7 +501,14 @@ class PhoneModel(
     init { open() }
 
     companion object {
+        /** How often the light check runs while the app is in front. */
+        const val DOTS_CHECK_EVERY_MS: Long = 20_000L
+
         private var shared: PhoneModel? = null
+
+        /** The running app's phone, if the app is running (a push may arrive without one). */
+        @Synchronized
+        fun runningOrNull(): PhoneModel? = shared
         private var holders = 0
 
         @Synchronized

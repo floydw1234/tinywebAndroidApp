@@ -900,6 +900,7 @@ class AppViewModel(
      * starts at the front of the house.
      */
     internal fun leaveScreen() {
+        markOnScreenSeen()
         closeNeighborhood()
         stopEngines()
         _state.update { it.offScreen(family()) }
@@ -1189,6 +1190,60 @@ class AppViewModel(
 
     fun loadHouse() = run { loadHouseInternal() }
 
+    private val dotsGate = SingleFlight()
+
+    /** Other families on this phone with something new this person has not opened (their dot in the family list). */
+    val familiesWithNew: kotlinx.coroutines.flow.StateFlow<Set<String>> get() = phone.familiesWithNew
+
+    /**
+     * Reloads what the dots read: the house's one-to-one chats, group chat,
+     * rooms and games (the same house steps opening the house runs) and the
+     * photo wall. Quietly: no busy spinner, the buttons stay usable. One at a
+     * time; a request that comes in meanwhile runs once more after, so a push
+     * landing mid-reload is not lost. What is on screen (an open chat, the
+     * photo wall) is marked seen after, so it never comes back as new.
+     */
+    fun refreshDots(reason: String) {
+        if (!dotsGate.tryStart()) return
+        request(failing = { e -> android.util.Log.w("TinyWeb", "dots: reload skipped: ${HumanError.detail(e)}") }, always = { dotsGate.finish() }) { id ->
+            if (!id.enrolled || nodeUrlFor() == null) return@request
+            android.util.Log.i("TinyWeb", "dots: reloading ($reason)")
+            do {
+                withContext(Dispatchers.IO) {
+                    try { loadHouseInternal() } catch (e: Exception) { android.util.Log.w("TinyWeb", "dots: house reload failed: ${e.message}") }
+                    try { photos.refreshPhotoPostsNow() } catch (e: Exception) { android.util.Log.w("TinyWeb", "dots: photo reload failed: ${e.message}") }
+                }
+                markOnScreenSeen()
+            } while (dotsGate.runAgain())
+        }
+    }
+
+    /** The light check's photo step for the family on screen; skipped while a full reload runs (it reads the wall too). */
+    fun checkPhotosQuietly() {
+        if (dotsGate.isRunning()) return
+        request(failing = { e -> android.util.Log.w("TinyWeb", "dots: photo check skipped: ${HumanError.detail(e)}") }) { id ->
+            if (!id.enrolled || nodeUrlFor() == null) return@request
+            photos.checkPhotoPostsQuietly(id)
+            markOnScreenSeen()
+        }
+    }
+
+    /** An open chat or the photo wall is in front of this person: what it shows is seen. */
+    private fun markOnScreenSeen() {
+        when (_state.value.screen) {
+            Screen.CHAT -> chats.markOpenChatSeen()
+            Screen.PHOTO_WALL, Screen.PHOTO_DETAIL -> photos.markPhotoWallSeen()
+            else -> Unit
+        }
+    }
+
+    /** One small request: this person's notices on this family's box after [after]. Blocking: call off the main thread. */
+    internal fun askWhatIsNew(after: Long?): win.tinyweb.wire.PushNotices? {
+        val id = signedIn()
+        if (!id.enrolled || nodeUrlFor() == null) return null
+        return client().pushNotices(id, after)
+    }
+
     /** Injectable backoff seam for house-step retries; tests replace it so they never sleep. */
     internal var houseStepSleep: suspend (Long) -> Unit = { kotlinx.coroutines.delay(it) }
 
@@ -1320,16 +1375,15 @@ class AppViewModel(
                     if (u.pubkeyHex.equals(id.memberHex(), true)) continue
                     val partnerKey = u.pubkeyHex.lowercase()
                     val fromRoute = convs.firstOrNull { Hex.encode(it.partnerPubkey).equals(u.pubkeyHex, true) }
-                    if (fromRoute != null) {
-                        computed[partnerKey] = fromRoute.unreadCount
-                    } else {
-                        val since = fam.lastEntered[partnerKey] ?: fam.lastEntered["__init__"] ?: 0L
-                        computed[partnerKey] = recent.count { it.sessionId.isEmpty() && it.header.timestamp > since && (it.header.senderPubkey.contentEquals(Hex.decode(u.pubkeyHex))) }
-                    }
+                    val since = fam.lastEntered[partnerKey] ?: fam.lastEntered["__init__"] ?: 0L
+                    computed[partnerKey] = DotCounts.direct(recent, u.pubkeyHex, since, fromRoute?.unreadCount ?: 0)
                 }
-                if (b != null) {
-                    val since = fam.lastEntered[b.groupIdHex.lowercase()] ?: fam.lastEntered["__init__"] ?: 0L
-                    computed[b.groupIdHex.lowercase()] = recent.count { it.sessionId.isNotEmpty() && Hex.encode(it.header.groupId).equals(b.groupIdHex, true) && it.header.timestamp > since && !it.header.senderPubkey.contentEquals(id.memberPubkey) }
+                // Every group chat this person is in: the family's Group
+                // Chat and the other groups listed under it.
+                val chatGroups = ((groups ?: _state.value.groups) + listOfNotNull(b)).distinctBy { it.groupIdHex.lowercase() }
+                for (g in chatGroups) {
+                    val since = fam.lastEntered[g.groupIdHex.lowercase()] ?: fam.lastEntered["__init__"] ?: 0L
+                    computed[g.groupIdHex.lowercase()] = DotCounts.group(recent, g.groupIdHex, id.memberPubkey, since)
                 }
                 _state.update { it.copy(badges = computed) }
             },
@@ -1386,7 +1440,7 @@ class AppViewModel(
         location.loadLocations()
     }
 
-    fun openLivingRoom() { _state.update { it.copy(screen = Screen.LIVING_ROOM) }; loadHouse(); watch.loadWatch(); watch.loadTv(); watch.startTvPolling(); photos.refreshPhotoPosts() }
+    fun openLivingRoom() { markOnScreenSeen(); _state.update { it.copy(screen = Screen.LIVING_ROOM) }; loadHouse(); watch.loadWatch(); watch.loadTv(); watch.startTvPolling(); photos.refreshPhotoPosts() }
 
     /** In a 1:1 or a group call; the voice lobby is not one. */
     val isInAnyCall: Boolean get() = _state.value.let { it.call.phase != CallPhase.IDLE || it.inGroupCall }
@@ -1423,6 +1477,7 @@ class AppViewModel(
     fun goHouse() {
         // A family still waiting to be let in has no house yet: its front is the waiting screen.
         if (familyId != null && identity()?.enrolled != true) { _state.update { it.copy(screen = Screen.PENDING, replyTo = null) }; return }
+        markOnScreenSeen()
         watch.stopTvPolling(); games.stopPolling(); _state.update { it.copy(screen = Screen.HOUSE, replyTo = null) }; loadHouse()
     }
 

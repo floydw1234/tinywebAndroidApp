@@ -25,6 +25,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -81,6 +82,7 @@ internal fun YourFamiliesCard(vm: AppViewModel, s: UiState) {
     var familyToSwitchTo by remember { mutableStateOf<Int?>(null) }
     var familyToForget by remember { mutableStateOf<Int?>(null) }
     val activeFamily = s.families.getOrNull(s.activeFamily)
+    val familiesWithNew by vm.familiesWithNew.collectAsState()
     val pending = familyToSwitchTo?.let { s.families.getOrNull(it) }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("Your families", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
@@ -105,7 +107,7 @@ internal fun YourFamiliesCard(vm: AppViewModel, s: UiState) {
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(f.switcherTitle, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
+                        TitleWithDot(f.switcherTitle, NeedsYou.NEW_IN_FAMILY.takeIf { f.id in familiesWithNew })
                         if (f.displayHouseholdName != null) {
                             Text(f.identity.displayName, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }

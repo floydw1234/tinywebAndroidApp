@@ -253,8 +253,9 @@ internal fun LivingRoomScreen(vm: AppViewModel, s: UiState) {
                             preview ?: "Encrypted message · ${fmtTime(conv.lastMessageTimestamp)}",
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                        if (conv.unreadCount > 0) {
-                            Text("${conv.unreadCount} new", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+                        val unread = s.badges[partnerHex.lowercase()] ?: 0
+                        if (unread > 0) {
+                            Text("$unread new", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
@@ -299,6 +300,8 @@ internal fun LivingRoomScreen(vm: AppViewModel, s: UiState) {
         s.groups.filter { it.groupIdHex != s.bulletin?.groupIdHex }.forEach { g ->
             Card(onClick = { vm.chats.openGroupChat(g) }, modifier = Modifier.fillMaxWidth()) { Column(Modifier.padding(14.dp)) {
                 Text(g.name, fontWeight = FontWeight.SemiBold); Text("${g.membersHex.size} members")
+                val unread = s.badges[g.groupIdHex.lowercase()] ?: 0
+                if (unread > 0) Text("$unread new", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
                 s.groupCallSummaries[g.groupIdHex.lowercase()]?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
             } }
         }

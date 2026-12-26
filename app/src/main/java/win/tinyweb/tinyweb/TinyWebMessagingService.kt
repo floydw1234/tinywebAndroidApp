@@ -36,7 +36,7 @@ class TinyWebMessagingService : FirebaseMessagingService() {
         val data = remoteMessage.data
         val handle: () -> Unit = when {
             CallWake.isCallWake(data) -> ::handleCallWake
-            Notices.isNotice(data) -> { { Notices.pushed(applicationContext) } }
+            Notices.isNotice(data) -> { { Notices.pushed(applicationContext); PhoneModel.runningOrNull()?.pushArrived() } }
             else -> {
                 Log.i(PUSH_LOG_TAG, "push: ignoring a push of an unknown kind=${data[CallWake.DATA_KIND_KEY]}")
                 return

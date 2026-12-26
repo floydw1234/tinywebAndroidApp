@@ -36,6 +36,11 @@ object FamilyStateManifest {
     const val BATTLESHIP_PREFS: String = "battleship"
     const val PHOTO_SEEN_PREFS: String = "photos_seen"
     const val NOTICES_SEEN_PREFS: String = "notices_seen"
+    /** Where the dots' light check is in each family's notices, and which families have something new. */
+    const val DOTS_PREFS: String = "dots_seen"
+
+    fun dotsMarkKey(familyId: String): String = "dots.mark.v1.${familyId.lowercase()}"
+    fun dotsNewKey(familyId: String): String = "dots.new.v1.${familyId.lowercase()}"
 
     /** Owner-keyed Crazy Eights salt key. Ids are lowercase hex. */
     fun crazySaltKey(familyId: String, gameIdHex: String): String =
@@ -118,11 +123,13 @@ object FamilyStateManifest {
             .apply()
         context.getSharedPreferences(NOTICES_SEEN_PREFS, Context.MODE_PRIVATE)
             .edit().remove(noticesSeenKey(fid)).apply()
+        context.getSharedPreferences(DOTS_PREFS, Context.MODE_PRIVATE)
+            .edit().remove(dotsMarkKey(fid)).remove(dotsNewKey(fid)).apply()
     }
 
     /** Clears every manifest prefs file whole (erase-all / reset). */
     fun clearAllDurableState(context: Context) {
-        for (name in listOf(EIGHTS_PREFS, BATTLESHIP_PREFS, PHOTO_SEEN_PREFS, NOTICES_SEEN_PREFS)) {
+        for (name in listOf(EIGHTS_PREFS, BATTLESHIP_PREFS, PHOTO_SEEN_PREFS, NOTICES_SEEN_PREFS, DOTS_PREFS)) {
             context.getSharedPreferences(name, Context.MODE_PRIVATE).edit().clear().apply()
         }
     }

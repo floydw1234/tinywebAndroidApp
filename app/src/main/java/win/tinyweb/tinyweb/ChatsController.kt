@@ -44,6 +44,16 @@ class ChatsController internal constructor(private val host: FeatureHost, privat
         host.update { it.copy(badges = it.badges - key.lowercase()) }; beside.save()
     }
 
+    /**
+     * The open chat is in front of this person: everything in it up to now
+     * is seen. Called when the chat is left and after a reload while it is
+     * open, so messages read in the chat never come back as new.
+     */
+    fun markOpenChatSeen() {
+        val key = state.chatGroup?.groupIdHex ?: state.chatPartner?.pubkeyHex ?: return
+        markEntered(key)
+    }
+
     fun openDirectChat(partner: NodeUser) {
         markEntered(partner.pubkeyHex)
         host.update { it.copy(chatPartner = partner, chatGroup = null, chatTitle = partner.username, chatContext = ThreadIds.dmContext(partner.pubkeyHex), screen = Screen.CHAT, replyTo = null) }

@@ -74,10 +74,14 @@ class MainActivity : ComponentActivity() {
         handleRemoteIntent(intent)
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
+                // In front: the open family's dots reload now and stay fresh
+                // on a light timer; in the back nothing checks.
+                phone.appInFront()
                 try {
                     phone.current.collect { Notices.onScreen(applicationContext, it.familyId) }
                 } finally {
                     Notices.offScreen()
+                    phone.appInBack()
                 }
             }
         }

@@ -59,6 +59,24 @@ class PhotosController internal constructor(private val host: FeatureHost) {
 
     fun backToPhotoWall() { host.update { it.copy(screen = Screen.PHOTO_WALL) } }
 
+    /** Reloads the wall now, on the caller's coroutine (the dots reload waits for it). */
+    suspend fun refreshPhotoPostsNow() = refreshPhotoPostsInternal()
+
+    /**
+     * The light check's photo step: only the wall's post list (one small
+     * request, no pictures), so a new photo lights the Photo Wall dot.
+     * Family boxes write no notice for a new photo, so the notice check
+     * alone cannot see one. A failure keeps the last known wall quietly.
+     */
+    suspend fun checkPhotoPostsQuietly(id: Identity) {
+        val fetched = try { withContext(Dispatchers.IO) { host.client().photoPosts(id) } } catch (e: Exception) {
+            android.util.Log.w("TinyWebPhotos", "dots: photo list check failed: ${HumanError.detail(e)}"); return
+        }
+        val sorted = Photos.sortedPosts(fetched)
+        if (sorted != state.wallPosts) host.update { it.copy(wallPosts = sorted) }
+        recomputeUnseenPhotoCount()
+    }
+
     fun refreshPhotoPosts() {
         host.scope.launch {
             try { refreshPhotoPostsInternal() } catch (e: Exception) { /* surfaced in state */ }

@@ -170,4 +170,5 @@ internal object NeedsYou {
     const val ANSWER = "Waiting for your answer"
     const val APPROVAL = "Waiting for your approval"
     const val CONFIRM = "Waiting for you to confirm"
+    const val NEW_IN_FAMILY = "Something new in this family"
 }
