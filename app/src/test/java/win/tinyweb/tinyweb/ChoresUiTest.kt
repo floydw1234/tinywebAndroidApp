@@ -40,7 +40,7 @@ class ChoresUiTest {
     val kitchen = screenSection("KitchenScreen")
     assertTrue(kitchen.contains("ChoreChartSection"))
     // The chart sits on the fridge before the calendar events list; the calendar itself stays put.
-    assertTrue(kitchen.indexOf("ChoreChartSection") < kitchen.indexOf("items(s.events"))
+    assertTrue(kitchen.indexOf("ChoreChartSection") < kitchen.indexOf("s.events.forEach"))
     assertTrue(kitchen.contains("EventRsvpSection"))
     val chart = screenSection("ChoreChartSection")
     assertTrue(chart.contains("\"Chore chart\""))
