@@ -794,51 +794,79 @@ class PresenceScanner(private val context: Context) {
     data class ExchangeResult(val joinerName: String?, val signature: ByteArray)
 
     /**
-     * Connects to one identified joiner, re-reads IDENTITY and checks it
-     * still carries [expectedToken] when given, writes CHALLENGE
-     * (nonce || our device pubkey) with write-with-response, then reads
-     * RESPONSE as a long read. GATT operations run strictly one at a time,
-     * each started from the previous operation's callback. Throws with a
-     * plain-words message on any failure; times out after ~10 s.
+     * Runs the presence exchange with one identified joiner, retrying
+     * quietly (see [ExchangeRetry]) when the radio failed in a way a
+     * fresh connection can fix. Each attempt closes its connection before
+     * the next one opens. Throws [PresenceExchangeException] with the
+     * plain line for the last failure; its detail goes to the log only.
      */
     suspend fun runExchange(address: String, challengeValue: ByteArray, expectedToken: ByteArray? = null): ExchangeResult {
-        Log.i(BLE_LOG_TAG, "parent exchange start requested: address=$address challengeBytes=${challengeValue.size} challengePrefix=${hexPrefix(challengeValue)} expectedTokenHex=${expectedToken?.let { Hex.encode(it) }} timeoutMs=$PRESENCE_CONNECT_TIMEOUT_MS")
+        try {
+            return ExchangeRetry.run(
+                onRetry = { attempt, failure, waitMs ->
+                    Log.w(BLE_LOG_TAG, "parent exchange attempt $attempt failed, retrying quietly in ${waitMs}ms: address=$address kind=${failure.kind} detail=${failure.detail}")
+                },
+            ) { attempt -> exchangeOnce(address, challengeValue, expectedToken, attempt) }
+        } catch (e: PresenceExchangeException) {
+            Log.w(BLE_LOG_TAG, "parent exchange gave up: address=$address kind=${e.kind} retryable=${e.kind.retry} detail=${e.detail} shown=\"${e.kind.message}\"")
+            throw e
+        }
+    }
+
+    /**
+     * One attempt: connects to the joiner, re-reads IDENTITY and checks
+     * it still carries [expectedToken] when given, writes CHALLENGE
+     * (nonce || our device pubkey) with write-with-response, then reads
+     * RESPONSE as a long read. GATT operations run strictly one at a time,
+     * each started from the previous operation's callback. Times out
+     * after [PRESENCE_CONNECT_TIMEOUT_MS].
+     */
+    private suspend fun exchangeOnce(address: String, challengeValue: ByteArray, expectedToken: ByteArray?, attempt: Int): ExchangeResult {
+        fun failure(kind: ExchangeFailureKind, detail: String): PresenceExchangeException {
+            Log.w(BLE_LOG_TAG, "parent exchange failure: attempt=$attempt address=$address kind=$kind detail=$detail")
+            return PresenceExchangeException(kind, "attempt=$attempt $detail")
+        }
+        Log.i(BLE_LOG_TAG, "parent exchange start requested: attempt=$attempt address=$address challengeBytes=${challengeValue.size} challengePrefix=${hexPrefix(challengeValue)} expectedTokenHex=${expectedToken?.let { Hex.encode(it) }} timeoutMs=$PRESENCE_CONNECT_TIMEOUT_MS")
         val state = bluetoothStateNow()
         Log.i(BLE_LOG_TAG, "parent exchange Bluetooth state: $state address=$address")
         when (state) {
-            PresenceBluetoothState.BLUETOOTH_OFF -> { Log.e(BLE_LOG_TAG, "parent exchange failure: Bluetooth is off address=$address"); throw IllegalStateException("Turn on Bluetooth to join in person.") }
-            PresenceBluetoothState.PERMISSION_DENIED -> { Log.e(BLE_LOG_TAG, "parent exchange failure: Bluetooth permission denied address=$address"); throw IllegalStateException(
-                "Bluetooth is off for TinyWeb. Open Settings, tap Apps, TinyWeb, Permissions, allow Nearby devices, then try again.") }
-            PresenceBluetoothState.UNSUPPORTED -> { Log.e(BLE_LOG_TAG, "parent exchange failure: Bluetooth unsupported address=$address"); throw IllegalStateException("This phone cannot use Bluetooth to approve in person.") }
+            PresenceBluetoothState.BLUETOOTH_OFF -> throw failure(ExchangeFailureKind.BLUETOOTH_OFF, "Bluetooth is off")
+            PresenceBluetoothState.PERMISSION_DENIED -> throw failure(ExchangeFailureKind.NO_PERMISSION, "Bluetooth permission denied")
+            PresenceBluetoothState.UNSUPPORTED -> throw failure(ExchangeFailureKind.UNSUPPORTED, "Bluetooth unsupported")
             else -> { }
         }
-        val adapter = bluetoothAdapter(context) ?: run { Log.e(BLE_LOG_TAG, "parent exchange failure: no Bluetooth adapter address=$address"); throw IllegalStateException("Turn on Bluetooth to join in person.") }
+        val adapter = bluetoothAdapter(context) ?: throw failure(ExchangeFailureKind.UNSUPPORTED, "no Bluetooth adapter")
         val device = try { adapter.getRemoteDevice(address) } catch (e: Exception) {
-            Log.e(BLE_LOG_TAG, "parent exchange failure: getRemoteDevice threw address=$address error=${e.message}", e)
-            throw IllegalStateException("We could not find them nearby anymore. Ask them to keep their waiting screen open and try again.")
+            throw failure(ExchangeFailureKind.NOT_FOUND, "getRemoteDevice threw ${e.javaClass.simpleName}: ${e.message}")
         }
         Log.i(BLE_LOG_TAG, "parent exchange: got remote device address=$address, starting GATT exchange")
+        // Outside the timeout so a timeout can say how far the exchange got.
+        val machine = ParentExchangeMachine()
         val result = withTimeoutOrNull(PRESENCE_CONNECT_TIMEOUT_MS) {
             suspendCancellableCoroutine<ExchangeResult> { cont ->
-                val machine = ParentExchangeMachine()
                 var gatt: BluetoothGatt? = null
                 var identityChar: BluetoothGattCharacteristic? = null
                 var challengeChar: BluetoothGattCharacteristic? = null
                 var responseChar: BluetoothGattCharacteristic? = null
 
+                fun closeGatt(why: String) {
+                    try { gatt?.disconnect(); gatt?.close() } catch (e: Exception) { Log.e(BLE_LOG_TAG, "parent exchange $why: disconnect/close threw address=$address error=${e.message}", e) }
+                }
                 fun finishOk() {
-                    Log.i(BLE_LOG_TAG, "parent exchange success: address=$address joinerName=${machine.joinerName} signaturePrefix=${hexPrefix(machine.signature)} signatureBytes=${machine.signature?.size ?: 0}, disconnecting and closing GATT")
-                    try { gatt?.disconnect(); gatt?.close() } catch (e: Exception) { Log.e(BLE_LOG_TAG, "parent exchange finish: disconnect/close threw address=$address error=${e.message}", e) }
+                    Log.i(BLE_LOG_TAG, "parent exchange success: attempt=$attempt address=$address joinerName=${machine.joinerName} signaturePrefix=${hexPrefix(machine.signature)} signatureBytes=${machine.signature?.size ?: 0}, disconnecting and closing GATT")
+                    closeGatt("finish")
                     if (cont.isActive) cont.resume(ExchangeResult(machine.joinerName, machine.signature!!))
                 }
-                fun finishFail(message: String) {
-                    Log.e(BLE_LOG_TAG, "parent exchange failure: address=$address reason=$message step=${machine.step}")
-                    machine.fail(message)
-                    try { gatt?.disconnect(); gatt?.close() } catch (e: Exception) { Log.e(BLE_LOG_TAG, "parent exchange failure finish: disconnect/close threw address=$address error=${e.message}", e) }
-                    if (cont.isActive) cont.resumeWith(Result.failure(IllegalStateException(message)))
+                fun finishFail(kind: ExchangeFailureKind, detail: String) {
+                    // Closing after a failure can still deliver a late disconnect: the first failure stands.
+                    if (machine.step == win.tinyweb.wire.ParentExchangeStep.FAILED || !cont.isActive) { Log.i(BLE_LOG_TAG, "parent exchange late failure ignored: address=$address kind=$kind detail=$detail"); return }
+                    val stepAtFailure = machine.step
+                    machine.fail(kind.message)
+                    closeGatt("failure finish")
+                    if (cont.isActive) cont.resumeWith(Result.failure(failure(kind, "$detail step=$stepAtFailure")))
                 }
                 fun writeChallenge() {
-                    val ch = challengeChar ?: run { Log.e(BLE_LOG_TAG, "parent exchange failure: challenge characteristic missing, cannot write challenge address=$address"); finishFail("We could not talk to their phone. Move closer together and try again."); return }
+                    val ch = challengeChar ?: run { finishFail(ExchangeFailureKind.NOT_WAITING, "challenge characteristic missing at write"); return }
                     Log.i(BLE_LOG_TAG, "parent exchange challenge write: address=$address characteristic=${shortUuid(ch.uuid)} bytes=${challengeValue.size} challengePrefix=${hexPrefix(challengeValue)} writeType=WRITE_TYPE_DEFAULT (write with response), calling writeCharacteristic now")
                     val ok = if (Build.VERSION.SDK_INT >= 33) {
                         gatt?.writeCharacteristic(ch, challengeValue, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT) == BluetoothGatt.GATT_SUCCESS
@@ -847,15 +875,15 @@ class PresenceScanner(private val context: Context) {
                         @Suppress("DEPRECATION") (gatt?.writeCharacteristic(ch) ?: false)
                     }
                     Log.i(BLE_LOG_TAG, "parent exchange challenge write call outcome: address=$address ok=$ok characteristic=${shortUuid(ch.uuid)}")
-                    if (!ok) { Log.e(BLE_LOG_TAG, "parent exchange failure: challenge writeCharacteristic returned false address=$address"); finishFail("We could not talk to their phone. Move closer together and try again.") }
+                    if (!ok) finishFail(ExchangeFailureKind.BLUETOOTH_BUSY, "challenge writeCharacteristic would not start")
                 }
                 fun readResponse() {
-                    val rc = responseChar ?: run { Log.e(BLE_LOG_TAG, "parent exchange failure: response characteristic missing, cannot read response address=$address"); finishFail("We could not talk to their phone. Move closer together and try again."); return }
+                    val rc = responseChar ?: run { finishFail(ExchangeFailureKind.NOT_WAITING, "response characteristic missing at read"); return }
                     Log.i(BLE_LOG_TAG, "parent exchange response read: address=$address characteristic=${shortUuid(rc.uuid)}, enabling notification then calling readCharacteristic now")
                     try { val notifOk = gatt?.setCharacteristicNotification(rc, true) ?: false; Log.i(BLE_LOG_TAG, "parent exchange setCharacteristicNotification (response): address=$address ok=$notifOk") } catch (e: Exception) { Log.e(BLE_LOG_TAG, "parent exchange setCharacteristicNotification threw: address=$address error=${e.message}", e) }
                     val ok = gatt?.readCharacteristic(rc) ?: false
                     Log.i(BLE_LOG_TAG, "parent exchange response readCharacteristic call outcome: address=$address ok=$ok characteristic=${shortUuid(rc.uuid)}")
-                    if (!ok) { Log.e(BLE_LOG_TAG, "parent exchange failure: response readCharacteristic returned false address=$address"); finishFail("We could not talk to their phone. Move closer together and try again.") }
+                    if (!ok) finishFail(ExchangeFailureKind.BLUETOOTH_BUSY, "response readCharacteristic would not start")
                 }
 
                 val callback = object : BluetoothGattCallback() {
@@ -866,17 +894,15 @@ class PresenceScanner(private val context: Context) {
                             val mtuOk = g.requestMtu(247)
                             Log.i(BLE_LOG_TAG, "parent exchange requestMtu(247): address=$address ok=$mtuOk")
                             if (!mtuOk) {
-                                Log.e(BLE_LOG_TAG, "parent exchange failure: requestMtu(247) returned false, going straight to discovery address=$address")
+                                Log.w(BLE_LOG_TAG, "parent exchange: requestMtu(247) returned false, going straight to discovery address=$address")
                                 val prioOk = g.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_BALANCED)
                                 Log.i(BLE_LOG_TAG, "parent exchange requestConnectionPriority(BALANCED): address=$address ok=$prioOk, calling discoverServices now")
-                                val discOk = g.discoverServices()
-                                Log.i(BLE_LOG_TAG, "parent exchange discoverServices call: address=$address ok=$discOk")
+                                if (!g.discoverServices()) finishFail(ExchangeFailureKind.BLUETOOTH_BUSY, "discoverServices would not start (no MTU exchange)")
                             }
                         } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                             Log.i(BLE_LOG_TAG, "parent exchange disconnected: address=$address status=$status step=${machine.step} done=${machine.step == win.tinyweb.wire.ParentExchangeStep.DONE}")
                             if (machine.step != win.tinyweb.wire.ParentExchangeStep.DONE) {
-                                Log.e(BLE_LOG_TAG, "parent exchange failure: disconnected before exchange finished address=$address status=$status step=${machine.step}")
-                                finishFail("We could not talk to their phone. Move closer together and try again.")
+                                finishFail(ExchangeFailures.disconnected(machine.step, status), "disconnected before exchange finished status=$status")
                             }
                         } else {
                             Log.i(BLE_LOG_TAG, "parent exchange connection state (not connected/disconnected): address=$address status=$status newState=$newState (${connectionStateName(newState)}), waiting")
@@ -889,20 +915,20 @@ class PresenceScanner(private val context: Context) {
                         Log.i(BLE_LOG_TAG, "parent exchange requestConnectionPriority(BALANCED) after MTU: address=$address ok=$prioOk, calling discoverServices now")
                         val discOk = g.discoverServices()
                         Log.i(BLE_LOG_TAG, "parent exchange discoverServices call: address=$address ok=$discOk")
+                        if (!discOk) finishFail(ExchangeFailureKind.BLUETOOTH_BUSY, "discoverServices would not start")
                     }
 
                     override fun onServicesDiscovered(g: BluetoothGatt, status: Int) {
                         val services = g.services?.map { "${shortUuid(it.uuid)}(${it.characteristics?.size ?: 0} chars)" } ?: emptyList()
                         Log.i(BLE_LOG_TAG, "parent exchange service discovery result: address=$address status=$status success=${status == BluetoothGatt.GATT_SUCCESS} services=$services")
-                        if (status != BluetoothGatt.GATT_SUCCESS) Log.e(BLE_LOG_TAG, "parent exchange failure: service discovery failed address=$address status=$status (continuing to look for characteristics will likely fail)")
                         val service = g.getService(serviceUuid())
                         identityChar = service?.getCharacteristic(identityUuid())
                         challengeChar = service?.getCharacteristic(challengeUuid())
                         responseChar = service?.getCharacteristic(responseUuid())
                         Log.i(BLE_LOG_TAG, "parent exchange characteristics found: address=$address servicePresent=${service != null} identity=${identityChar?.let { shortUuid(it.uuid) }} challenge=${challengeChar?.let { shortUuid(it.uuid) }} response=${responseChar?.let { shortUuid(it.uuid) }} serviceCharacteristics=${service?.characteristics?.map { shortUuid(it.uuid) }}")
-                        if (challengeChar == null || responseChar == null) {
-                            Log.e(BLE_LOG_TAG, "parent exchange failure: challenge or response characteristic missing address=$address challengePresent=${challengeChar != null} responsePresent=${responseChar != null}")
-                            finishFail("We could not talk to their phone. Move closer together and try again."); return
+                        val problem = ExchangeFailures.discovered(status, hasService = service != null, hasChallengeAndResponse = challengeChar != null && responseChar != null)
+                        if (problem != null) {
+                            finishFail(problem, "service discovery status=$status servicePresent=${service != null} challengePresent=${challengeChar != null} responsePresent=${responseChar != null} services=$services"); return
                         }
                         machine.onDiscovered(hasIdentity = identityChar != null)
                         val ic = identityChar
@@ -910,7 +936,9 @@ class PresenceScanner(private val context: Context) {
                             Log.i(BLE_LOG_TAG, "parent exchange reading identity characteristic: address=$address characteristic=${shortUuid(ic.uuid)}, calling readCharacteristic now")
                             val readOk = g.readCharacteristic(ic)
                             Log.i(BLE_LOG_TAG, "parent exchange readCharacteristic (identity) call: address=$address ok=$readOk")
-                            if (readOk != true) { Log.e(BLE_LOG_TAG, "parent exchange failure: identity readCharacteristic returned false, trying challenge write anyway address=$address"); writeChallenge() }
+                            // The identity check cannot be skipped: without it the
+                            // machine never reaches the challenge step.
+                            if (!readOk) finishFail(ExchangeFailureKind.BLUETOOTH_BUSY, "identity readCharacteristic would not start")
                         } else { Log.i(BLE_LOG_TAG, "parent exchange: no identity characteristic, skipping identity read and writing challenge directly address=$address"); writeChallenge() }
                     }
 
@@ -928,15 +956,13 @@ class PresenceScanner(private val context: Context) {
                         when (characteristic.uuid) {
                             identityUuid() -> {
                                 if (status != BluetoothGatt.GATT_SUCCESS) {
-                                    Log.e(BLE_LOG_TAG, "parent exchange failure: identity read failed address=$address status=$status characteristic=${shortUuid(characteristic.uuid)}")
-                                    finishFail("We could not talk to their phone. Move closer together and try again."); return
+                                    finishFail(ExchangeFailures.operationFailed(status), "identity read failed status=$status"); return
                                 }
                                 machine.onIdentityRead(value)
                                 val tokenHex = machine.identityToken?.let { Hex.encode(it) } ?: "<none>"
                                 Log.i(BLE_LOG_TAG, "parent exchange identity read value: address=$address tokenHex=$tokenHex name=${machine.joinerName} expectedTokenHex=${expectedToken?.let { Hex.encode(it) }}")
                                 if (expectedToken != null && !(machine.identityToken?.contentEquals(expectedToken) == true)) {
-                                    Log.e(BLE_LOG_TAG, "parent exchange match outcome: MISMATCH address=$address tokenHex=$tokenHex expectedTokenHex=${Hex.encode(expectedToken)} name=${machine.joinerName} (identity changed since sighting)")
-                                    finishFail("We could not talk to their phone. Move closer together and try again."); return
+                                    finishFail(ExchangeFailureKind.REQUEST_CHANGED, "identity token changed since sighting tokenHex=$tokenHex expectedTokenHex=${Hex.encode(expectedToken)} name=${machine.joinerName}"); return
                                 }
                                 Log.i(BLE_LOG_TAG, "parent exchange match outcome: MATCH address=$address tokenHex=$tokenHex name=${machine.joinerName}")
                                 val known = identified[address]
@@ -948,13 +974,15 @@ class PresenceScanner(private val context: Context) {
                             }
                             responseUuid() -> {
                                 Log.i(BLE_LOG_TAG, "parent exchange response read value: address=$address status=$status bytes=${value?.size ?: 0} signaturePrefix=${hexPrefix(value)} expectedSignatureBytes=${Presence.SIGNATURE_SIZE}")
-                                if (status != BluetoothGatt.GATT_SUCCESS) Log.e(BLE_LOG_TAG, "parent exchange failure: response read failed address=$address status=$status bytes=${value?.size ?: 0}")
+                                if (status != BluetoothGatt.GATT_SUCCESS) {
+                                    finishFail(ExchangeFailures.operationFailed(status), "response read failed status=$status bytes=${value?.size ?: 0}"); return
+                                }
                                 if (value != null && machine.onResponse(value)) { Log.i(BLE_LOG_TAG, "parent exchange response read outcome: accepted as signature address=$address signaturePrefix=${hexPrefix(value)}"); finishOk() }
                                 else if (value == null || value.size != Presence.SIGNATURE_SIZE) {
                                     // Signature not ready yet: wait for the notification.
                                     Log.i(BLE_LOG_TAG, "parent exchange response read outcome: not a complete signature yet (bytes=${value?.size ?: 0}, want ${Presence.SIGNATURE_SIZE}), waiting for response notification address=$address")
                                 } else {
-                                    Log.e(BLE_LOG_TAG, "parent exchange failure: response read was signature-sized but rejected by exchange machine address=$address signaturePrefix=${hexPrefix(value)} step=${machine.step}")
+                                    Log.e(BLE_LOG_TAG, "parent exchange: response read was signature-sized but arrived out of order address=$address signaturePrefix=${hexPrefix(value)} step=${machine.step}")
                                 }
                             }
                             else -> Log.i(BLE_LOG_TAG, "parent exchange read ignored: unknown characteristic ${shortUuid(characteristic.uuid)} address=$address status=$status")
@@ -964,10 +992,8 @@ class PresenceScanner(private val context: Context) {
                     override fun onCharacteristicWrite(g: BluetoothGatt, characteristic: BluetoothGattCharacteristic, status: Int) {
                         Log.i(BLE_LOG_TAG, "parent exchange onCharacteristicWrite: address=$address characteristic=${shortUuid(characteristic.uuid)} status=$status success=${status == BluetoothGatt.GATT_SUCCESS} step=${machine.step}")
                         if (characteristic.uuid != challengeUuid()) { Log.i(BLE_LOG_TAG, "parent exchange write ignored: not the challenge characteristic (got ${shortUuid(characteristic.uuid)}) address=$address"); return }
-                        Log.i(BLE_LOG_TAG, "parent exchange challenge write outcome: address=$address status=$status success=${status == BluetoothGatt.GATT_SUCCESS}")
                         if (status != BluetoothGatt.GATT_SUCCESS) {
-                            Log.e(BLE_LOG_TAG, "parent exchange failure: challenge write failed address=$address status=$status")
-                            finishFail("We could not talk to their phone. Move closer together and try again."); return
+                            finishFail(ExchangeFailures.operationFailed(status), "challenge write failed status=$status"); return
                         }
                         machine.onChallengeWritten(); readResponse()
                     }
@@ -991,19 +1017,19 @@ class PresenceScanner(private val context: Context) {
                 }
 
                 machine.begin()
-                Log.i(BLE_LOG_TAG, "parent exchange connectGatt call: address=$address autoConnect=false transport=TRANSPORT_LE timeoutMs=$PRESENCE_CONNECT_TIMEOUT_MS, calling connectGatt now")
+                Log.i(BLE_LOG_TAG, "parent exchange connectGatt call: attempt=$attempt address=$address autoConnect=false transport=TRANSPORT_LE timeoutMs=$PRESENCE_CONNECT_TIMEOUT_MS, calling connectGatt now")
                 gatt = if (Build.VERSION.SDK_INT >= 23) {
                     device.connectGatt(context, false, callback, BluetoothDevice.TRANSPORT_LE)
                 } else {
                     @Suppress("DEPRECATION") device.connectGatt(context, false, callback)
                 }
-                if (gatt == null) Log.e(BLE_LOG_TAG, "parent exchange failure: connectGatt returned null address=$address (could not start GATT connection)")
-                else Log.i(BLE_LOG_TAG, "parent exchange connectGatt returned a GATT handle: address=$address, waiting for onConnectionStateChange")
-                cont.invokeOnCancellation { Log.i(BLE_LOG_TAG, "parent exchange cancelled: address=$address, disconnecting and closing GATT"); try { gatt?.disconnect(); gatt?.close() } catch (e: Exception) { Log.e(BLE_LOG_TAG, "parent exchange cancel disconnect/close threw: address=$address error=${e.message}", e) } }
+                if (gatt == null) { finishFail(ExchangeFailureKind.BLUETOOTH_BUSY, "connectGatt returned null"); return@suspendCancellableCoroutine }
+                Log.i(BLE_LOG_TAG, "parent exchange connectGatt returned a GATT handle: address=$address, waiting for onConnectionStateChange")
+                cont.invokeOnCancellation { Log.i(BLE_LOG_TAG, "parent exchange cancelled or timed out: address=$address step=${machine.step}, disconnecting and closing GATT"); closeGatt("cancel") }
             }
         }
-        if (result == null) Log.e(BLE_LOG_TAG, "parent exchange failure: timed out after ${PRESENCE_CONNECT_TIMEOUT_MS}ms address=$address (no complete exchange in time)")
-        else Log.i(BLE_LOG_TAG, "parent exchange finished: address=$address joinerName=${result.joinerName} signaturePrefix=${hexPrefix(result.signature)} signatureBytes=${result.signature.size}")
-        return result ?: throw IllegalStateException(win.tinyweb.wire.PresenceFailure.TOO_LONG_MESSAGE)
+        if (result == null) throw failure(ExchangeFailures.timedOut(machine.step), "timed out after ${PRESENCE_CONNECT_TIMEOUT_MS}ms step=${machine.step}")
+        Log.i(BLE_LOG_TAG, "parent exchange finished: attempt=$attempt address=$address joinerName=${result.joinerName} signaturePrefix=${hexPrefix(result.signature)} signatureBytes=${result.signature.size}")
+        return result
     }
 }
