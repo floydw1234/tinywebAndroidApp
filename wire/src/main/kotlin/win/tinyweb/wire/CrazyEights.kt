@@ -84,6 +84,22 @@ object CrazyEights {
     fun deckSeed(gameId: ByteArray, salt0: ByteArray, salt1: ByteArray): ByteArray =
         Digests.sha256(gameId + salt0 + salt1)
 
+    /**
+     * A new stock from the discard pile under its top card,
+     * when the stock runs out. The order is the shuffle of
+     * SHA256("TWRESHUFFLE\0" || deck seed || the cards, in
+     * pile order) — nobody chooses it, both phones compute the
+     * same one, and each reshuffle differs because the pile
+     * it comes from does. Byte-for-byte the iOS reshuffle.
+     */
+    fun reshuffled(deckSeed: ByteArray, cards: List<Int>): List<Int> {
+        val input = "TWRESHUFFLE\u0000".toByteArray(Charsets.UTF_8) + deckSeed +
+            ByteArray(cards.size) { cards[it].toByte() }
+        val order = shuffledDeck(Digests.sha256(input))
+        val keep = cards.toSet()
+        return order.filter { it in keep }
+    }
+
     fun canPlay(card: Int, currentSuit: Int, topRank: Int): Boolean =
         isEight(card) || suit(card) == currentSuit || rank(card) == topRank
 }
@@ -111,6 +127,10 @@ data class CrazyEightsState(
     val topCard: Int? get() = discard.lastOrNull()
     val topRank: Int get() = discard.lastOrNull()?.let { CrazyEights.rank(it) } ?: -1
 
+    /** Drawing is possible while the stock has cards, or the
+     *  pile under the top card can be shuffled into a new one. */
+    val canDraw: Boolean get() = stock.isNotEmpty() || discard.size > 1
+
     fun playableCards(seat: Int): List<Int> {
         if (topCard == null) return emptyList()
         return hands[seat].filter { CrazyEights.canPlay(it, currentSuit, topRank) }
@@ -133,6 +153,15 @@ data class CrazyEightsState(
             discard = listOf(deck[2 * CrazyEights.HAND_SIZE]),
             currentSuit = CrazyEights.suit(deck[2 * CrazyEights.HAND_SIZE]),
             stock = deck.drop(2 * CrazyEights.HAND_SIZE + 1),
+        )
+    }
+
+    /** The top card stays; the rest of the pile becomes the stock. */
+    private fun reshuffledUnderTop(gameId: ByteArray): CrazyEightsState {
+        val seed = CrazyEights.deckSeed(gameId, Hex.decode(salts[0]!!), Hex.decode(salts[1]!!))
+        return copy(
+            stock = CrazyEights.reshuffled(seed, discard.dropLast(1)),
+            discard = listOf(discard.last()),
         )
     }
 
@@ -193,16 +222,20 @@ data class CrazyEightsState(
                 )
             }
             CrazyEights.ACTION_DRAW -> {
-                if (!bothRevealed || topCard == null || stock.isEmpty()) return null
+                if (!bothRevealed || topCard == null || !canDraw) return null
                 if (playableCards(seat).isNotEmpty()) return null
-                copy(
-                    hands = hands.mapIndexed { idx, hand ->
-                        if (idx == seat) hand + stock.first() else hand
+                val from = if (stock.isNotEmpty()) this else reshuffledUnderTop(gameId)
+                from.copy(
+                    hands = from.hands.mapIndexed { idx, hand ->
+                        if (idx == seat) hand + from.stock.first() else hand
                     },
-                    stock = stock.drop(1),
+                    stock = from.stock.drop(1),
                     consecutivePasses = 0,
                 )
             }
+            // Passing stays legal on an empty stock, as it always
+            // was, so recorded games fold as they did; the boards
+            // offer it only when there is nothing left to shuffle.
             CrazyEights.ACTION_PASS -> {
                 if (!bothRevealed || topCard == null || stock.isNotEmpty()) return null
                 if (playableCards(seat).isNotEmpty()) return null

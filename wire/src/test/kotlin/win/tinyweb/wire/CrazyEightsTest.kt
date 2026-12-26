@@ -106,6 +106,30 @@ class CrazyEightsTest {
         assertNull(s.applyAction(CrazyEights.encodeDraw(), 0, gameIdBytes, players))
     }
 
+    @Test fun anEmptyStockIsRefilledFromThePileUnderTheTopCard() {
+        var s = dealtState()
+        // ♣4 in hand, nothing in the stock, ♥8 on top of three older cards.
+        s = s.copy(hands = listOf(listOf(42), s.hands[1]), stock = emptyList(), discard = listOf(3, 16, 29, 20), turnSeat = 0)
+        assertTrue(s.canDraw)
+        s = s.applyAction(CrazyEights.encodeDraw(), 0, gameIdBytes, players)!!
+        assertEquals(listOf(20), s.discard)
+        assertEquals(1, s.currentSuit)
+        assertEquals(0, s.turnSeat)
+        assertEquals(2, s.stock.size)
+        assertEquals(setOf(3, 16, 29), (s.stock + s.hands[0].drop(1)).toSet())
+        val seed = CrazyEights.deckSeed(gameIdBytes, salt0, salt1)
+        assertEquals(CrazyEights.reshuffled(seed, listOf(3, 16, 29)), listOf(s.hands[0][1]) + s.stock)
+    }
+
+    @Test fun withNothingLeftToShuffleTheDrawIsRefusedAndThePlayerPasses() {
+        var s = dealtState()
+        s = s.copy(hands = listOf(listOf(42), s.hands[1]), stock = emptyList(), discard = listOf(20), turnSeat = 0)
+        assertFalse(s.canDraw)
+        assertNull(s.applyAction(CrazyEights.encodeDraw(), 0, gameIdBytes, players))
+        s = s.applyAction(CrazyEights.encodePass(), 0, gameIdBytes, players)!!
+        assertEquals(1, s.turnSeat)
+    }
+
     // ---- Fold ----
 
     private fun row(
