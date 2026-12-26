@@ -52,7 +52,11 @@ internal fun ScannerScreen(vm: AppViewModel) {
         }
         if (cameraGranted) {
             QrScannerView(
-                onCode = { value -> vm.joining.handleScannedEntryCode(value) },
+                // A computer's sign-in code and a family's entry code share the scanner.
+                onCode = { value ->
+                    if (win.tinyweb.wire.WebSignin.isSigninCode(value)) vm.webSignin.handleScanned(value)
+                    else vm.joining.handleScannedEntryCode(value)
+                },
                 modifier = Modifier.fillMaxWidth().height(420.dp),
             )
         } else {

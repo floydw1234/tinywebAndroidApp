@@ -230,6 +230,7 @@ internal fun SettingsScreen(vm: AppViewModel, s: UiState) {
         }
         s.identity?.let { Text("You: ${it.displayName} · ${it.memberHex().take(12)}…", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         if (s.identity?.enrolled == true) BackupKeyCard(vm, s)
+        if (s.identity?.enrolled == true) WebSigninCard(vm, s)
         PeoplePermissionsSection(vm, s)
         if (s.identity?.enrolled == true) {
             Card(Modifier.fillMaxWidth()) {

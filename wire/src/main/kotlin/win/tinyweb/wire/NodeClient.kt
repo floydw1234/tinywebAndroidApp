@@ -2096,6 +2096,23 @@ class NodeClient(
     fun declineFrontDoorInvite(identity: Identity, body: String): NeighborhoodPlace =
         NeighborhoodFounding.parsePlace(postJson(identity, "/frontdoor/inbox/decline", body, "front door decline"))
 
+    /** POST /web/signin/approve (signed): let a computer in with a pass this phone signed. */
+    fun approveWebSignin(identity: Identity, body: String) {
+        postJson(identity, "/web/signin/approve", body, "web sign-in approve")
+    }
+
+    /** GET /web/passes (signed): the computers this member let in. */
+    fun webPasses(identity: Identity): List<WebPassRow> {
+        val (code, bytes) = openConnection("GET", "/web/passes", "", identity, null, null)
+        if (code != 200) throw httpFailure("web passes", bytes, code)
+        return WebSignin.parsePasses(String(bytes, Charsets.UTF_8))
+    }
+
+    /** POST /web/passes/revoke (signed): sign one computer out. */
+    fun revokeWebPass(identity: Identity, browserPubkeyHex: String) {
+        postJson(identity, "/web/passes/revoke", "{\"browser_pubkey\":\"${jsonEscapeValue(browserPubkeyHex)}\"}", "web pass revoke")
+    }
+
     private fun postJson(identity: Identity, path: String, body: String, operation: String): String {
         val (code, bytes) = openConnection("POST", path, "", identity, body.toByteArray(Charsets.UTF_8), "application/json")
         if (code != 200) throw httpFailure(operation, bytes, code)

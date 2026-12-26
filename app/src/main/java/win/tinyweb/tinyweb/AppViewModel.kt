@@ -206,6 +206,12 @@ data class UiState(
     val announcementsError: String? = null,
     // Plain failure for the intercom composer (post refused, etc.); null when the last post went through.
     val intercomNotice: String? = null,
+    /** A computer's sign-in code scanned here, waiting for the person to say yes or no. */
+    val webSigninRequest: win.tinyweb.wire.WebSigninRequest? = null,
+    /** Why a computer's sign-in did not go through, said in the Utility Room. */
+    val webSigninMessage: String? = null,
+    /** The computers this member let in from this phone's family. */
+    val webPasses: List<win.tinyweb.wire.WebPassRow> = emptyList(),
     val enabledApps: List<String>? = null, val configWarning: Boolean = false,
     val configRefusal: String? = null,
     // Non-null when the on-disk FamilyStore could not be opened/parsed:
@@ -795,6 +801,7 @@ class AppViewModel(
     val choreChart = ChoresController(Host(), ::keepRoles)
     val calendar = EventsController(Host())
     val intercom = AnnouncementsController(Host())
+    val webSignin = WebSigninController(Host())
     val photos = PhotosController(Host())
     val backupKeys = BackupKeysController(Host())
     val watch = WatchController(Host())
