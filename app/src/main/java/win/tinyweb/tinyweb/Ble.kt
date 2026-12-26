@@ -163,6 +163,16 @@ class PresenceAdvertiser(private val context: Context) {
     private val writeBuffers = mutableMapOf<String, ByteArray>()
 
     /**
+     * This advertiser's claim on [JoinerPresenceSlot]. Every start opens a
+     * fresh GATT server under a new generation; callbacks from a server of
+     * an older generation (closed, or taken over by another join) are
+     * ignored, so they can neither answer for the current join nor mark its
+     * service live.
+     */
+    @Volatile
+    private var generation = 0L
+
+    /**
      * The signer the GATT callback answers challenges with. Held in a
      * field and replaced on every [start], because the GATT server (and
      * its callback) outlives any one advertising start: capturing the
@@ -201,9 +211,27 @@ class PresenceAdvertiser(private val context: Context) {
         machine.onStart()
 
         val manager = context.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager
-        if (gattServer == null) {
+        // One joiner GATT server in the whole app: take the slot over, shut
+        // down whichever advertiser held it (another family's abandoned join
+        // included), and close this advertiser's own earlier server, so the
+        // iPhone can only ever reach this join's server.
+        val claim = JoinerPresenceSlot.slot.claim(this)
+        claim.previous?.let { prev ->
+            Log.i(BLE_LOG_TAG, "joiner presence: another join's GATT server was still open, closing it before this join starts")
+            prev.stop(reason = "another join started on this phone")
+        }
+        closeGattServer(reason = "restarting with a fresh GATT server for this join")
+        val gen = claim.generation
+        generation = gen
+        fun current(event: String): Boolean {
+            val ok = JoinerPresenceSlot.slot.isCurrent(gen) && generation == gen
+            if (!ok) Log.i(BLE_LOG_TAG, "GATT server $event ignored: it came from a closed GATT server (generation $gen, current ${generation})")
+            return ok
+        }
+        run {
             val server = manager.openGattServer(context, object : BluetoothGattServerCallback() {
                 override fun onServiceAdded(status: Int, service: BluetoothGattService) {
+                    if (!current("onServiceAdded")) return
                     Log.i(BLE_LOG_TAG, "GATT server: service added status=$status uuid=${service.uuid} shortUuid=${shortUuid(service.uuid)} success=${status == BluetoothGatt.GATT_SUCCESS}")
                     if (status == BluetoothGatt.GATT_SUCCESS && service.uuid == serviceUuid()) {
                         serviceLive = true
@@ -216,12 +244,14 @@ class PresenceAdvertiser(private val context: Context) {
                 }
 
                 override fun onConnectionStateChange(device: BluetoothDevice, status: Int, newState: Int) {
+                    if (!current("onConnectionStateChange")) return
                     Log.i(BLE_LOG_TAG, "GATT server onConnectionStateChange: device=${device.address} status=$status newState=$newState (${connectionStateName(newState)})")
                 }
 
                 override fun onCharacteristicReadRequest(
                     device: BluetoothDevice, requestId: Int, offset: Int, characteristic: BluetoothGattCharacteristic,
                 ) {
+                    if (!current("onCharacteristicReadRequest")) return
                     Log.i(BLE_LOG_TAG, "GATT server onCharacteristicReadRequest: device=${device.address} requestId=$requestId characteristic=${shortUuid(characteristic.uuid)} fullUuid=${characteristic.uuid} offset=$offset")
                     val value = when (characteristic.uuid) {
                         identityUuid() -> identityValue
@@ -249,6 +279,7 @@ class PresenceAdvertiser(private val context: Context) {
                 override fun onDescriptorReadRequest(
                     device: BluetoothDevice, requestId: Int, offset: Int, descriptor: BluetoothGattDescriptor,
                 ) {
+                    if (!current("onDescriptorReadRequest")) return
                     Log.i(BLE_LOG_TAG, "GATT server onDescriptorReadRequest: device=${device.address} requestId=$requestId descriptor=${shortUuid(descriptor.uuid)} characteristic=${descriptor.characteristic?.let { shortUuid(it.uuid) }} offset=$offset")
                     val slice = Presence.readSlice(descriptor.value ?: ByteArray(0), offset)
                     if (slice == null) {
@@ -261,28 +292,34 @@ class PresenceAdvertiser(private val context: Context) {
                     device: BluetoothDevice, requestId: Int, descriptor: BluetoothGattDescriptor,
                     preparedWrite: Boolean, responseNeeded: Boolean, offset: Int, value: ByteArray,
                 ) {
+                    if (!current("onDescriptorWriteRequest")) return
                     Log.i(BLE_LOG_TAG, "GATT server onDescriptorWriteRequest: device=${device.address} requestId=$requestId descriptor=${shortUuid(descriptor.uuid)} characteristic=${descriptor.characteristic?.let { shortUuid(it.uuid) }} preparedWrite=$preparedWrite responseNeeded=$responseNeeded offset=$offset bytes=${value.size} valuePrefix=${hexPrefix(value)}")
                     descriptor.value = value
                     sendResponseLogged(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, value, "descriptor write ${shortUuid(descriptor.uuid)}")
                 }
 
                 override fun onExecuteWrite(device: BluetoothDevice, requestId: Int, execute: Boolean) {
+                    if (!current("onExecuteWrite")) return
                     Log.i(BLE_LOG_TAG, "GATT server onExecuteWrite: device=${device.address} requestId=$requestId execute=$execute bufferedDevices=${writeBuffers.keys} (no response sent here, matching previous behaviour)")
                 }
 
                 override fun onNotificationSent(device: BluetoothDevice, status: Int) {
+                    if (!current("onNotificationSent")) return
                     Log.i(BLE_LOG_TAG, "GATT server onNotificationSent: device=${device.address} status=$status success=${status == BluetoothGatt.GATT_SUCCESS}")
                 }
 
                 override fun onMtuChanged(device: BluetoothDevice, mtu: Int) {
+                    if (!current("onMtuChanged")) return
                     Log.i(BLE_LOG_TAG, "GATT server onMtuChanged: device=${device.address} mtu=$mtu")
                 }
 
                 override fun onPhyRead(device: BluetoothDevice, txPhy: Int, rxPhy: Int, status: Int) {
+                    if (!current("onPhyRead")) return
                     Log.i(BLE_LOG_TAG, "GATT server onPhyRead: device=${device.address} txPhy=$txPhy rxPhy=$rxPhy status=$status")
                 }
 
                 override fun onPhyUpdate(device: BluetoothDevice, txPhy: Int, rxPhy: Int, status: Int) {
+                    if (!current("onPhyUpdate")) return
                     Log.i(BLE_LOG_TAG, "GATT server onPhyUpdate: device=${device.address} txPhy=$txPhy rxPhy=$rxPhy status=$status")
                 }
 
@@ -290,6 +327,7 @@ class PresenceAdvertiser(private val context: Context) {
                     device: BluetoothDevice, requestId: Int, characteristic: BluetoothGattCharacteristic,
                     preparedWrite: Boolean, responseNeeded: Boolean, offset: Int, value: ByteArray,
                 ) {
+                    if (!current("onCharacteristicWriteRequest")) return
                     Log.i(BLE_LOG_TAG, "GATT server onCharacteristicWriteRequest: device=${device.address} requestId=$requestId characteristic=${shortUuid(characteristic.uuid)} fullUuid=${characteristic.uuid} preparedWrite=$preparedWrite responseNeeded=$responseNeeded offset=$offset bytes=${value.size} valuePrefix=${hexPrefix(value)}")
                     if (characteristic.uuid != challengeUuid()) {
                         Log.e(BLE_LOG_TAG, "GATT server write request failed: not the challenge characteristic (got ${shortUuid(characteristic.uuid)}) device=${device.address} requestId=$requestId offset=$offset")
@@ -340,7 +378,14 @@ class PresenceAdvertiser(private val context: Context) {
                     )
                 }
             })
+            if (server == null) {
+                Log.e(BLE_LOG_TAG, "joiner presence start failed: openGattServer returned null")
+                JoinerPresenceSlot.slot.release(gen)
+                onError?.invoke("Bluetooth could not start. Try again.")
+                return
+            }
             gattServer = server
+            serviceLive = false
             // All permissions stay open: no encryption-required flags, which
             // would trigger pairing flows on iOS centrals.
             val identityChar = BluetoothGattCharacteristic(identityUuid(), BluetoothGattCharacteristic.PROPERTY_READ, BluetoothGattCharacteristic.PERMISSION_READ)
@@ -361,8 +406,6 @@ class PresenceAdvertiser(private val context: Context) {
             Log.i(BLE_LOG_TAG, "GATT server: adding service uuid=${serviceUuid()} shortUuid=${shortUuid(serviceUuid())} characteristics=identity:${shortUuid(identityUuid())},challenge:${shortUuid(challengeUuid())},response:${shortUuid(responseUuid())}")
             val added = server.addService(service)
             Log.i(BLE_LOG_TAG, "GATT server: addService called result=$added service=${shortUuid(serviceUuid())}, waiting for onServiceAdded")
-        } else {
-            Log.i(BLE_LOG_TAG, "joiner presence: GATT server already open, reusing it (serviceLive=$serviceLive)")
         }
 
         if (adapter.bluetoothLeAdvertiser == null) {
@@ -516,6 +559,12 @@ class PresenceAdvertiser(private val context: Context) {
 
     fun stop(reason: String = "stop() called by the app (join finished, cancelled, or screen closed)") {
         signer = null
+        // A join that ends closes its GATT server too: a server left open
+        // would keep answering an iPhone with this join's identity and no
+        // signer. A stop from an advertiser that was already taken over
+        // releases nothing, so it cannot end a newer join.
+        closeGattServer(reason = reason)
+        JoinerPresenceSlot.slot.release(generation)
         machine.onStop()
         Log.i(BLE_LOG_TAG, "advertising stop requested: reason=$reason via=${if (usingExtendedAdvertising) "extended" else "legacy"} advertisingWanted was $advertisingWanted")
         advertisingWanted = false
@@ -535,9 +584,15 @@ class PresenceAdvertiser(private val context: Context) {
     fun close() {
         Log.i(BLE_LOG_TAG, "joiner presence close requested: closing advertiser and GATT server (reason: close() called)")
         stop(reason = "close() called (advertiser shutting down completely)")
-        try { gattServer?.close(); Log.i(BLE_LOG_TAG, "GATT server closed") } catch (e: Exception) { Log.e(BLE_LOG_TAG, "GATT server close threw: ${e.message}", e) }
+    }
+
+    /** Closes this advertiser's GATT server, if one is open. */
+    private fun closeGattServer(reason: String) {
+        val server = gattServer ?: return
         gattServer = null
         serviceLive = false
+        writeBuffers.clear()
+        try { server.clearServices(); server.close(); Log.i(BLE_LOG_TAG, "GATT server closed (reason=$reason)") } catch (e: Exception) { Log.e(BLE_LOG_TAG, "GATT server close threw: reason=$reason error=${e.message}", e) }
     }
 }
 
