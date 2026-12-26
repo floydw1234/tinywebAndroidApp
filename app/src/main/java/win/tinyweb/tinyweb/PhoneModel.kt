@@ -122,12 +122,26 @@ class PhoneModel(
         if (before !in stopping) before.retire()
     }
 
-    /** Changes one family's record. One that has left the phone stays gone. */
+    /**
+     * Changes one family's record. One that has left the phone stays gone.
+     * The change is made on a copy and kept only if it can be saved: one
+     * that can't is refused, the record stays as it was in memory and on
+     * disk, the person is told, and every later change still saves.
+     */
     fun updateFamily(id: String, transform: (Family) -> Family) {
-        synchronized(lock) {
+        val refusal = synchronized(lock) {
             val at = families.indexOfFirst { it.id == id }
             if (at < 0) return
-            families = families.toMutableList().also { it[at] = transform(it[at]) }
+            val changed = transform(families[at].deepCopy())
+            familyEncodeRefusal(listOf(changed)) ?: run {
+                families = families.toMutableList().also { it[at] = changed }
+                null
+            }
+        }
+        if (refusal != null) {
+            Log.w("FamilyStore", "change refused; a family record field cannot be stored: ${refusal.message}")
+            _current.value.showError(STORE_CHANGE_REFUSED_MESSAGE)
+            return
         }
         familiesChanged()
         persist()
@@ -152,9 +166,18 @@ class PhoneModel(
         }
         val refusal = synchronized(lock) {
             families = families.map { f -> stored.firstOrNull { it.id == f.id }?.let { f.withNewerLocationState(it) } ?: f }
-            familyEncodeRefusal(families) ?: try {
-                store.enqueueSave(families, maxOf(0, families.indexOfFirst { it.id == activeId }))
-                null
+            // A record that can't be stored doesn't stop the others: its
+            // last saved version is written in its place (none, if it was
+            // never saved); this session keeps the one in memory.
+            var first: FamilyCodecException? = null
+            val savable = families.mapNotNull { f ->
+                val bad = familyEncodeRefusal(listOf(f)) ?: return@mapNotNull f
+                if (first == null) first = bad
+                stored.firstOrNull { it.id == f.id }
+            }
+            try {
+                store.enqueueSave(savable, maxOf(0, savable.indexOfFirst { it.id == activeId }))
+                first
             } catch (e: FamilyCodecException) { e }
         }
         familiesChanged()

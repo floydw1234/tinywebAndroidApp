@@ -98,7 +98,6 @@ data class Family(
     val tlsCertSha256: String? = null,
     /** Game Room redesign: the voice-lobby explanation shows only until a join lands for this family. */
     val hasJoinedLobbyOnce: Boolean = false,
-    /** House intercom: the dismissed announcement id for this family (device-only; absent = none). */
     /** Intercom messages closed on this phone (only those the box still lists are kept). */
     val dismissedAnnouncementIds: Set<String> = emptySet(),
     /** Where this family's dataset lives; defaults to its own box (see [FamilyKind]). */
@@ -118,6 +117,17 @@ data class Family(
 
     /** Switcher title: the household name when known, else this member's display name. */
     val switcherTitle: String get() = displayHouseholdName ?: identity.displayName
+
+    /**
+     * A copy whose maps are its own, so a change made to it in place (as
+     * several controllers do) never reaches this record until it is kept.
+     */
+    fun deepCopy(): Family = copy(
+        lastEntered = lastEntered.toMutableMap(),
+        ownTexts = ownTexts.toMutableMap(),
+        missedCalls = missedCalls.toMutableMap(),
+        neighborhoods = neighborhoods.map { it.copy(lastEntered = it.lastEntered.toMutableMap()) },
+    )
 }
 
 /**
@@ -227,6 +237,7 @@ object ClosedAnnouncementIds {
 object FamilyLineCodec {
     private const val SEP = "|"
     private const val FIELD_COUNT = 29
+    private const val ANY_TEXT_B64 = "b64:"
     private val LOCATION_MODES = setOf(LocationModes.OFF, LocationModes.WHILE_USING, LocationModes.ALWAYS)
 
     fun encode(f: Family): String {
@@ -235,12 +246,12 @@ object FamilyLineCodec {
             keyHex("memberPubkey", i.memberPubkey), keyHex("memberSecret", i.memberSecret),
             keyHex("devicePubkey", i.devicePubkey), keyHex("deviceSecret", i.deviceSecret),
             text("displayName", i.displayName), text("deviceLabel", i.deviceLabel),
-            if (i.enrolled) "1" else "0", text("nodeBaseUrl", i.nodeBaseUrl),
+            if (i.enrolled) "1" else "0", anyText(i.nodeBaseUrl),
             optText("recoverySecretHex", f.recoverySecretHex),
             lastEnteredText(f.lastEntered),
             f.ownTexts.entries.joinToString(",") { "${mapKey("ownTexts", it.key)}=${java.util.Base64.getEncoder().encodeToString(it.value.toByteArray(Charsets.UTF_8))}" },
-            optText("pairingCode", f.pairingCode),
-            optText("pairingCertHex", f.pairingCertHex),
+            f.pairingCode?.let(::anyText) ?: "",
+            f.pairingCertHex?.let(::anyText) ?: "",
             modeText(f.locationMode),
             if (f.locationPrecise) "1" else "0",
             stamp("locationStamp", f.locationStamp),
@@ -248,7 +259,7 @@ object FamilyLineCodec {
             coordText("locLastLon", f.locLastLon),
             stamp("locLastPublishedAt", f.locLastPublishedAt),
             stamp("watchStamp", f.watchStamp),
-            optText("parentInviteId", f.parentInviteId),
+            f.parentInviteId?.let(::anyText) ?: "",
             stamp("parentInviteCreatedAt", f.parentInviteCreatedAt),
             MissedCallNotesCodec.encode(f.missedCalls),
             optText("tlsCertSha256", f.tlsCertSha256),
@@ -277,11 +288,11 @@ object FamilyLineCodec {
             keyBytes("memberPubkey", p[0]), keyBytes("memberSecret", p[1]),
             keyBytes("devicePubkey", p[2]), keyBytes("deviceSecret", p[3]),
             textField("displayName", p[4]), textField("deviceLabel", p[5]),
-            boolField("enrolled", p[6]), textField("nodeBaseUrl", p[7]),
+            boolField("enrolled", p[6]), anyTextField("nodeBaseUrl", p[7]),
         )
         return Family(
             identity, optField(p, 8, "recoverySecretHex"), lastEntered(p.getOrNull(9) ?: ""), ownTexts(p.getOrNull(10)),
-            optField(p, 11, "pairingCode"), optField(p, 12, "pairingCertHex"),
+            optAnyTextField(p, 11, "pairingCode"), optAnyTextField(p, 12, "pairingCertHex"),
             locationMode = modeField(p.getOrNull(13)),
             locationPrecise = optBoolField("locationPrecise", p.getOrNull(14), true),
             locationStamp = stampField("locationStamp", p.getOrNull(15)),
@@ -289,7 +300,7 @@ object FamilyLineCodec {
             locLastLon = coordField("locLastLon", p.getOrNull(17)),
             locLastPublishedAt = stampField("locLastPublishedAt", p.getOrNull(18)),
             watchStamp = stampField("watchStamp", p.getOrNull(19)),
-            parentInviteId = optField(p, 20, "parentInviteId"),
+            parentInviteId = optAnyTextField(p, 20, "parentInviteId"),
             parentInviteCreatedAt = stampField("parentInviteCreatedAt", p.getOrNull(21)),
             missedCalls = p.getOrNull(22)?.let { MissedCallNotesCodec.decode(it) } ?: mutableMapOf(),
             tlsCertSha256 = optField(p, 23, "tlsCertSha256"),
@@ -361,6 +372,28 @@ object FamilyLineCodec {
         if (!isStorableText(raw)) malformed(field, "contains a separator character")
         return raw
     }
+
+    /**
+     * Fields whose text comes from the box or a typed address, so it may
+     * hold `|` or a line break. Plain text is written as it always was (an
+     * older app still reads it); anything else, or text that itself starts
+     * with "b64:", is written as "b64:" + base64.
+     */
+    private fun anyText(value: String): String =
+        if (isStorableText(value) && !value.startsWith(ANY_TEXT_B64)) value
+        else ANY_TEXT_B64 + java.util.Base64.getEncoder().encodeToString(value.toByteArray(Charsets.UTF_8))
+
+    private fun anyTextField(field: String, raw: String): String {
+        if (!raw.startsWith(ANY_TEXT_B64)) return textField(field, raw)
+        return try {
+            String(java.util.Base64.getDecoder().decode(raw.removePrefix(ANY_TEXT_B64)), Charsets.UTF_8)
+        } catch (e: IllegalArgumentException) {
+            malformed(field, "not valid base64")
+        }
+    }
+
+    private fun optAnyTextField(p: List<String>, index: Int, field: String): String? =
+        p.getOrNull(index)?.takeIf { it.isNotEmpty() }?.let { anyTextField(field, it) }
 
     private fun optText(field: String, value: String?): String =
         value?.let { text(field, it) } ?: ""

@@ -39,9 +39,8 @@ class ChatsController internal constructor(private val host: FeatureHost, privat
     private val state: UiState get() = host.state.value
 
     private fun markEntered(key: String) {
-        val fam = host.family() ?: return
-        fam.lastEntered[key.lowercase()] = System.currentTimeMillis() / 1000
-        host.update { it.copy(badges = it.badges - key.lowercase()) }; beside.save()
+        host.updateFamily { it.lastEntered[key.lowercase()] = System.currentTimeMillis() / 1000; it }
+        host.update { it.copy(badges = it.badges - key.lowercase()) }
     }
 
     /**
@@ -274,7 +273,7 @@ class ChatsController internal constructor(private val host: FeatureHost, privat
                     replyToTimestamp = replyTs,
                 )
                 gs.rememberPayload(msg, GroupMessagePayload(trimmed, groupIdBytes, replyToTimestamp = replyTs))
-                host.family()?.ownTexts?.put(ThreadIds.itemId(msg), trimmed)
+                host.updateFamily { it.ownTexts[ThreadIds.itemId(msg)] = trimmed; it }
                 submitGroupMessage(gs, c, id, group.groupIdHex, msg)
                 onSent()
                 beside.save()
@@ -426,7 +425,7 @@ class ChatsController internal constructor(private val host: FeatureHost, privat
                 gs.rememberPayload(
                     msg, GroupMessagePayload(trimmed, groupIdBytes, encrypted.blobId, replyTs),
                 )
-                host.family()?.ownTexts?.put(ThreadIds.itemId(msg), trimmed)
+                host.updateFamily { it.ownTexts[ThreadIds.itemId(msg)] = trimmed; it }
                 submitGroupMessage(gs, c, id, group.groupIdHex, msg)
                 beside.save()
             }

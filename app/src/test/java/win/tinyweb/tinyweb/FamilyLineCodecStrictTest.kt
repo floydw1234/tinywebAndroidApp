@@ -157,7 +157,7 @@ class FamilyLineCodecStrictTest {
         bad(base.copy(identity = base.identity.copy(displayName = "Bad|Name")))
         bad(base.copy(identity = base.identity.copy(deviceLabel = "line\nbreak")))
         bad(base.copy(householdName = "bad|house"))
-        bad(base.copy(identity = base.identity.copy(nodeBaseUrl = "https://x|y")))
+        // A box address may hold "|" since Dec 26 (see SaveRefusalTest); it is stored as base64.
         bad(base.copy(locationMode = "sometimes"))
         bad(base.copy(locationStamp = -1L))
         bad(base.copy(watchStamp = -1L))

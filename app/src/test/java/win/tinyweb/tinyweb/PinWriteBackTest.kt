@@ -41,7 +41,7 @@ class PinWriteBackTest {
         // No re-persist when the record already carries the rotated pin,
         // and no second writer: the update goes through persist().
         assertTrue(phone.contains("if (family(familyId)?.tlsCertSha256 == newPin) return"))
-        assertTrue(phone.contains("store.enqueueSave(families, "))
+        assertTrue(phone.contains("store.enqueueSave(savable, "))
     }
 
     @Test

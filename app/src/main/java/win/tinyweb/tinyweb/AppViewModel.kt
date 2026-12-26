@@ -740,6 +740,10 @@ const val HELPER_HOUSE_CAPTION: String = "you help run this house"
 const val STORE_UNSAVEABLE_MESSAGE: String =
     "Saved families on this phone couldn't be saved. Restart the app to try again."
 
+/** Shown when one change can't be saved: it is not kept, and everything else still saves. */
+const val STORE_CHANGE_REFUSED_MESSAGE: String =
+    "That change couldn't be saved on this phone, so it wasn't kept."
+
 /**
  * The encode refusal for [families], or null when every record can be
  * saved. [persist] gates on this before enqueueing, so a record that
@@ -1290,8 +1294,8 @@ class AppViewModel(
             return
         }
         val c = client()
+        if (family()?.lastEntered?.containsKey("__init__") == false) updateFamily { it.lastEntered["__init__"] = System.currentTimeMillis() / 1000; it }
         val fam = family() ?: return
-        if (!fam.lastEntered.containsKey("__init__")) fam.lastEntered["__init__"] = System.currentTimeMillis() / 1000
         var users: List<NodeUser>? = null
         var groups: List<NodeGroup>? = null
         var bulletin: NodeGroup? = null
