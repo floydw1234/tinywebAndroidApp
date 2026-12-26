@@ -135,14 +135,16 @@ private val DarkColorScheme = darkColorScheme(
     surfaceContainerHighest = DarkElevated,
 )
 
-// Generously rounded iOS-style shapes; buttons become pills via these
-// scales (Material 3 buttons use the large/extra-large end).
-private val TinyWebShapes = Shapes(
+// Generously rounded iOS-style shapes. Every step is a fixed radius:
+// Material 3 draws dialogs and bottom sheets with extraLarge, so a
+// percentage there (it was 50%) turned every dialog into a circle that
+// cut off its title and buttons. Buttons are pills on their own.
+internal val TinyWebShapes = Shapes(
     extraSmall = RoundedCornerShape(8.dp),
     small = RoundedCornerShape(12.dp),
     medium = RoundedCornerShape(18.dp),
     large = RoundedCornerShape(20.dp),
-    extraLarge = RoundedCornerShape(50),
+    extraLarge = RoundedCornerShape(28.dp),
 )
 
 /**
