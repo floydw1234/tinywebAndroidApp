@@ -3,6 +3,7 @@ package win.tinyweb.tinyweb
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import win.tinyweb.wire.HumanError
+import win.tinyweb.wire.Identity
 import win.tinyweb.wire.WebPassRow
 import win.tinyweb.wire.WebSignin
 
@@ -48,15 +49,16 @@ class WebSigninController internal constructor(private val host: FeatureHost) {
             val body = WebSignin.approveBody(id, request, nowSeconds())
             withContext(Dispatchers.IO) { host.client().approveWebSignin(id, body) }
             host.update { it.copy(notice = "${request.label} is signed in. It can add to the Living Room for 30 days.") }
-            loadNow()
+            loadNow(id)
         }
     }
 
-    fun load() = host.request(failing = { e -> android.util.Log.w("TinyWeb", "web passes: ${HumanError.detail(e)}") }) { loadNow() }
+    fun load() {
+        if (host.identity()?.enrolled != true) return
+        host.request(failing = { e -> android.util.Log.w("TinyWeb", "web passes: ${HumanError.detail(e)}") }) { id -> loadNow(id) }
+    }
 
-    private suspend fun loadNow() {
-        val id = host.identity() ?: return
-        if (!id.enrolled) return
+    private suspend fun loadNow(id: Identity) {
         val passes = withContext(Dispatchers.IO) { host.client().webPasses(id) }
         host.update { it.copy(webPasses = passes) }
     }
@@ -65,6 +67,6 @@ class WebSigninController internal constructor(private val host: FeatureHost) {
         failing = { e -> host.update { it.copy(webSigninMessage = "That computer was not signed out. ${HumanError.forThrowable(e)}") } },
     ) { id ->
         withContext(Dispatchers.IO) { host.client().revokeWebPass(id, pass.browserPubkeyHex) }
-        loadNow()
+        loadNow(id)
     }
 }

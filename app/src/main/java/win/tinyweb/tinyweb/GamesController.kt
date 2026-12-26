@@ -20,6 +20,7 @@ import win.tinyweb.wire.GameFold
 import win.tinyweb.wire.GameRecord
 import win.tinyweb.wire.Games
 import win.tinyweb.wire.Hex
+import win.tinyweb.wire.Identity
 import win.tinyweb.wire.HumanError
 import win.tinyweb.wire.NodeUser
 import win.tinyweb.wire.PromptGame
@@ -127,7 +128,7 @@ class GamesController internal constructor(private val host: FeatureHost, privat
         if (openGame != null && openGame.gameKind == "battleship") {
             acted = maybeBattleshipDuties(openGame)
         } else if (openGame != null && openGame.gameKind == "crazyeights") {
-            acted = maybeCrazyEightsDuties(openGame)
+            acted = maybeCrazyEightsDuties(id, openGame)
         }
         if (!acted) maybePostFinish()
     }
@@ -442,10 +443,9 @@ class GamesController internal constructor(private val host: FeatureHost, privat
      * what this phone will reveal. Returns true when it posted,
      * so the caller leaves the finish record for the next refresh.
      */
-    private suspend fun maybeCrazyEightsDuties(game: FoldedGame): Boolean {
+    private suspend fun maybeCrazyEightsDuties(id: Identity, game: FoldedGame): Boolean {
         val ce = game.crazyEights ?: return false
         if (ce.cheatSeat != null) return false
-        val id = host.identity() ?: return false
         val mySeat = game.players.indexOfFirst { it.equals(id.memberHex(), ignoreCase = true) }
         if (mySeat < 0) return false
         if (ce.commits[mySeat] == null) {
