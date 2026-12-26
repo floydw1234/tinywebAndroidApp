@@ -13,9 +13,12 @@ import javax.crypto.spec.SecretKeySpec
  * `handle_family_remote_add_get/put`). Field names are the box's
  * exact names; no fallback keys are accepted.
  *
- * The link carries only sealed ciphertext; the 3 words never travel
- * in the link and derive the sealing key. The box stores only the
- * verifier hash of the word key, never the words or the word key.
+ * A link is `https://<box>/join#<invite id>` (Will, Dec 26): it names
+ * the box and the invite, nothing else. The 3 words never travel in it;
+ * only the box can check them, and it allows 5 tries. The box stores only
+ * the verifier hash of the word key, never the words or the word key.
+ * Older links (`<box>#/remote/<id>/<sealed>`) still read when pasted; the
+ * sealed part is not needed to join.
  */
 
 /** Kind on the wire: `resident` (byte 0) or `helper` (byte 1). */
@@ -42,11 +45,10 @@ data class RemoteSealedPayload(
     val signature: String,
 )
 
-/** One parsed remote link: `<node>#/remote/<invite_id>/<sealed>`. */
+/** One parsed invite link: the box it names (without `/join`) and the invite id. */
 data class RemoteInviteLink(
     val nodeBase: String?,
     val inviteId: String,
-    val sealedPayload: String,
 )
 
 /** `GET|PUT /family/remote-add` reply: `{enabled, set_by, updated_at}`. */
@@ -123,7 +125,7 @@ data class PreparedRemoteInvite(
 object RemoteInviteWords {
     private var cachedList: List<String>? = null
 
-    /** Embedded 2048-word list (resource `remote-words.txt`, same list as the iPhone). */
+    /** Embedded 816 plain, everyday words (resource `remote-words.txt`, same file as the iPhone). */
     val wordList: List<String>
         get() {
             cachedList?.let { return it }
@@ -139,9 +141,12 @@ object RemoteInviteWords {
         }
     }
 
-    /** Normalize: trim, lowercase, join with one space. */
+    /** Normalize: capitals, commas and extra spaces don't count; one space between words. */
     fun normalize(raw: String): String =
-        raw.split(Regex("\\s+")).map { it.lowercase() }.filter { it.isNotEmpty() }.joinToString(" ")
+        raw.split(Regex("[\\s,]+")).map { it.lowercase() }.filter { it.isNotEmpty() }.joinToString(" ")
+
+    /** The words in what was typed, as [normalize] reads them. */
+    fun split(raw: String): List<String> = normalize(raw).split(' ').filter { it.isNotEmpty() }
 
     fun normalize(words: List<String>): String = normalize(words.joinToString(" "))
 
@@ -493,7 +498,7 @@ object RemoteInvite {
         return PreparedRemoteInvite(
             inviteIdHex = inviteIdHex, words = words, expiresAt = expiresAt,
             sealedPayload = sealed,
-            link = RemoteInviteLinkCodec.buildLink(nodeBase, inviteIdHex, sealed),
+            link = RemoteInviteLinkCodec.buildLink(nodeBase, inviteIdHex),
             body = body,
             record = RemoteInviteRecord(
                 inviteId = inviteIdHex, issuer = founder.memberHex(),
@@ -516,38 +521,87 @@ object RemoteInvite {
     }
 }
 
+/** What a joiner is told when the box turns an invite down: plain words, and who to ask. */
+object RemoteInviteRefusal {
+    private const val ASK = "Ask the person who invited you for a new link."
+
+    /** [boxError] is the box's own reason; anything not known here is shown as the box said it. */
+    fun plain(boxError: String): String {
+        val e = boxError.trim()
+        val tries = Regex("failed attempt (\\d+) of (\\d+)").find(e)
+        return when {
+            e.startsWith("Remote invite already used") -> "This invite has already been used. $ASK"
+            e.startsWith("Remote invite cancelled") -> "This invite was cancelled. $ASK"
+            e.startsWith("Remote invite expired") -> "This invite has expired: invites last 24 hours. $ASK"
+            e.contains("burned") -> "This invite no longer works: the words were wrong too many times. $ASK"
+            tries != null -> "Those aren't the right words. Check them with the person who invited you. " +
+                "(${tries.groupValues[1]} of ${tries.groupValues[2]} tries used)"
+            e.startsWith("Unknown remote invite") -> "This family box doesn't know this invite. Check you have the whole link, or ask the person who invited you for a new one."
+            e.startsWith("Remote add is disabled") -> "This family isn't taking invite links right now. Ask the person who invited you to turn on remote invites."
+            e.startsWith("Daily remote enrollment cap reached") -> "This family has let in as many people by link as it can today. Try again tomorrow, or ask the person who invited you."
+            e.startsWith("Remote invite is for a different household") -> "This invite is for a different family box. $ASK"
+            else -> e
+        }
+    }
+}
+
 object RemoteInviteLinkCodec {
-    fun buildLink(nodeBase: String, inviteId: String, sealedPayload: String): String {
-        val base = nodeBase.trim().trimEnd('/')
-        return "$base#/remote/${inviteId.trim().lowercase()}/$sealedPayload"
+    private const val INCOMPLETE = "That link is not a complete invite link. Paste the whole link and try again."
+
+    /** `https://<box>/join#<invite id>`: the box's own address, whatever path the phone uses for it. */
+    fun buildLink(nodeBase: String, inviteId: String): String =
+        "${origin(nodeBase.trim())}/join#${inviteId.trim().lowercase()}"
+
+    /** `scheme://host[:port]` of [url]. */
+    private fun origin(url: String): String {
+        val schemeEnd = url.indexOf("://")
+        if (schemeEnd < 0) return url.trimEnd('/')
+        val rest = url.substring(schemeEnd + 3)
+        val hostEnd = rest.indexOfAny(charArrayOf('/', '?', '#')).let { if (it < 0) rest.length else it }
+        return url.substring(0, schemeEnd + 3) + rest.substring(0, hostEnd)
     }
 
-    /** Parses a full link, a URL with the fragment, or a pasted fragment. Throws on anything else. */
+    /**
+     * Reads an invite from a pasted or tapped link: `https://<box>/join#<id>`,
+     * `tinyweb://join?box=<https box>&invite=<id>`, or the old
+     * `<box>#/remote/<id>/<sealed>`. Throws on anything else.
+     */
     fun parse(raw: String): RemoteInviteLink {
         val trimmed = raw.trim()
-        require(trimmed.isNotEmpty()) { "That link is not a complete invite link. Paste the whole link and try again." }
-        var nodeBase: String? = null
-        var route = trimmed
+        require(trimmed.isNotEmpty()) { INCOMPLETE }
+        if (trimmed.lowercase().startsWith("tinyweb://")) return parseAppLink(trimmed)
         val hashIdx = trimmed.indexOf('#')
-        if (hashIdx >= 0) {
-            val before = trimmed.substring(0, hashIdx)
-            nodeBase = before.ifEmpty { null }
-            route = trimmed.substring(hashIdx + 1)
+        require(hashIdx >= 0) { INCOMPLETE }
+        val before = trimmed.substring(0, hashIdx).substringBefore('?')
+        val route = trimmed.substring(hashIdx + 1)
+        val joinBase = before.removeSuffix("/").takeIf { it.endsWith("/join") }?.removeSuffix("/join")
+        if (joinBase != null) {
+            val inviteId = route.trim().lowercase()
+            require(RemoteInvite.isWellFormedInviteId(inviteId)) { INCOMPLETE }
+            return RemoteInviteLink(joinBase.ifEmpty { null }, inviteId)
         }
         val marker = route.indexOf("/remote/")
-        require(marker >= 0) { "That link is not a complete invite link. Paste the whole link and try again." }
-        val rest = route.substring(marker + "/remote/".length)
-        val parts = rest.split("/")
-        require(parts.size >= 2) { "That link is not a complete invite link. Paste the whole link and try again." }
+        require(marker >= 0) { INCOMPLETE }
+        val parts = route.substring(marker + "/remote/".length).split("/")
+        require(parts.size >= 2) { INCOMPLETE }
         val inviteId = parts[0].trim().lowercase()
-        val sealed = parts.drop(1).joinToString("/").trim()
-        require(RemoteInvite.isWellFormedInviteId(inviteId) && sealed.isNotEmpty()) {
-            "That link is not a complete invite link. Paste the whole link and try again."
-        }
-        if (nodeBase != null) {
-            val q = nodeBase.indexOf('?')
-            if (q >= 0) nodeBase = nodeBase.substring(0, q)
-        }
-        return RemoteInviteLink(nodeBase, inviteId, sealed)
+        require(RemoteInvite.isWellFormedInviteId(inviteId) && parts.drop(1).joinToString("/").isNotBlank()) { INCOMPLETE }
+        return RemoteInviteLink(before.trimEnd('/').ifEmpty { null }, inviteId)
+    }
+
+    /** `tinyweb://join?box=<https address>&invite=<id>`, for https boxes only. */
+    private fun parseAppLink(link: String): RemoteInviteLink {
+        val afterScheme = link.substring("tinyweb://".length)
+        require(afterScheme.substringBefore('?').trimEnd('/').equals("join", ignoreCase = true)) { INCOMPLETE }
+        val query = afterScheme.substringAfter('?', "")
+        val params = query.split('&').mapNotNull { pair ->
+            val k = pair.substringBefore('=', "")
+            if (k.isEmpty()) null else k to java.net.URLDecoder.decode(pair.substringAfter('=', ""), "UTF-8")
+        }.toMap()
+        val box = params["box"].orEmpty().trim().trimEnd('/')
+        val inviteId = params["invite"].orEmpty().trim().lowercase()
+        require(EntryCode.isValidNodeUrl(box) && origin(box) == box) { INCOMPLETE }
+        require(RemoteInvite.isWellFormedInviteId(inviteId)) { INCOMPLETE }
+        return RemoteInviteLink(box, inviteId)
     }
 }

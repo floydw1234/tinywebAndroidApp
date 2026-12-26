@@ -43,14 +43,12 @@ class RemoteInvitesController internal constructor(private val host: FeatureHost
             try {
                 val status = withContext(Dispatchers.IO) { host.client().remoteInviteStatus(id) }
                 val invite = status.invite
-                val sealed = invite?.sealedPayload
                 host.update {
                     it.copy(
                         remoteInviteStatus = invite,
                         remoteAddEnabled = status.remoteAddEnabled,
-                        remoteInviteLink = if (invite != null && sealed != null) {
-                            val boxUrl = boxUrl()
-                            RemoteInviteLinkCodec.buildLink(boxUrl, invite.inviteId, sealed)
+                        remoteInviteLink = if (invite != null) {
+                            RemoteInviteLinkCodec.buildLink(boxUrl(), invite.inviteId)
                         } else it.remoteInviteLink,
                     )
                 }

@@ -62,7 +62,8 @@ class RemoteInviteUiTest {
         assertTrue(vm.contains("EnrollApproval.pickError(role, kind, sponsorHex"))
         assertFalse(vm.contains("Pick a sponsor for the fledgling first."))
         assertTrue(vm.contains("fun handleRemoteInviteText("))
-        assertTrue(vm.contains("fun previewRemoteJoin("))
+        assertTrue(vm.contains("fun openInviteLink("))
+        assertFalse("a link carries no preview any more", vm.contains("fun previewRemoteJoin("))
         assertTrue(vm.contains("fun submitRemoteRedeem("))
         assertTrue(vm.contains("Enter all three words."))
         assertTrue(vm.contains("That link does not say where the family box is. Paste the whole link and try again."))
@@ -101,14 +102,22 @@ class RemoteInviteUiTest {
         assertTrue(main.contains("Paste the invite link you were sent, then type the 3 words you were told by voice."))
         assertTrue(main.contains("Use this link"))
         assertTrue(main.contains("Type the 3 words"))
-        assertTrue(main.contains("Check invite"))
-        assertTrue(main.contains("This invite is for:"))
-        assertTrue(main.contains("We could not read this invite with those words. You can still try joining — the family box will check the words."))
         assertTrue(main.contains("vm.joining.submitRemoteRedeem(words, name)"))
         assertTrue(main.contains("vm.joining.clearRemoteJoin()"))
-        // A link opened with the app reaches the same card.
+        // Its own button at the door, beside Scan a code.
+        assertTrue(main.contains("IconText(Icons.Filled.Link, \"Join with a link\")"))
+        assertTrue(main.contains("vm.joining.startLinkJoin()"))
+        // The box's address is shown; the words field takes them as heard.
+        assertTrue(main.contains("Family box: \${link.nodeBase"))
+        assertTrue(main.contains("autoCorrectEnabled = false"))
+        assertTrue(main.contains("KeyboardCapitalization.None"))
+        assertTrue(main.contains("Capitals and commas don't matter."))
+        assertTrue(main.contains("wordsFocus.requestFocus()"))
+        assertFalse(main.contains("Check invite"))
+        // A link opened with the app reaches the same card, once.
         assertTrue(main.contains("handleRemoteIntent"))
-        assertTrue(main.contains("handleRemoteInviteText(raw)"))
+        assertTrue(main.contains("joining.openInviteLink(raw)"))
+        assertTrue(main.contains("intent.data = null"))
     }
 
     @Test
@@ -119,8 +128,7 @@ class RemoteInviteUiTest {
         assertNull(state.remoteInviteWords)
         assertNull(state.remoteInviteLink)
         assertNull(state.remoteJoinLink)
-        assertNull(state.remoteJoinPreview)
-        assertFalse(state.remoteJoinPreviewFailed)
+        assertFalse(state.remoteJoinOpen)
         assertFalse(state.isRemoteInviteBusy)
     }
 

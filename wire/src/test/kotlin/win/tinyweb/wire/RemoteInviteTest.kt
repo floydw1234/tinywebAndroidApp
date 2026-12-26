@@ -3,6 +3,7 @@ package win.tinyweb.wire
 import com.sun.net.httpserver.HttpServer
 import com.sun.net.httpserver.HttpsConfigurator
 import com.sun.net.httpserver.HttpsServer
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -58,14 +59,28 @@ class RemoteInviteTest {
         assertEquals("apple banana cherry", RemoteInviteWords.normalize("  Apple   BANANA \n cherry "))
         assertEquals("one two three", RemoteInviteWords.normalize(listOf(" One", "TWO ", " three ")))
         assertEquals("", RemoteInviteWords.normalize(""))
+        // Capitals, commas and extra spaces don't count; the word key comes out the same.
+        assertEquals("apple banana cherry", RemoteInviteWords.normalize("Apple, Banana,cherry,"))
+        assertEquals(listOf("apple", "banana", "cherry"), RemoteInviteWords.split(" APPLE ,  banana\tCherry "))
+        val id = "000102030405060708090a0b0c0d0e0f"
+        assertArrayEquals(
+            RemoteInvite.wordKey(id, listOf("apple", "banana", "cherry")),
+            RemoteInvite.wordKey(id, listOf("Apple,", "BANANA", " cherry")),
+        )
     }
 
     @Test
     fun wordListResource() {
         val list = RemoteInviteWords.wordList
-        assertEquals(2048, list.size)
-        assertEquals(2048, list.toSet().size)
-        for (word in list) assertTrue("bad word: $word", word.matches(Regex("^[a-z]{3,8}$")))
+        assertEquals(816, list.size)
+        assertEquals(816, list.toSet().size)
+        assertEquals("ability", list.first())
+        assertEquals("zoo", list.last())
+        for (word in list) assertTrue("bad word: $word", word.matches(Regex("^[a-z]{2,8}$")))
+        for (odd in listOf("aal", "tambuki")) assertFalse(odd in list)
+        // The very file the iPhone uses: one word per line, in order, a newline at the end.
+        val bytes = RemoteInviteWords::class.java.getResourceAsStream("/remote-words.txt")!!.readBytes()
+        assertEquals("b7a35def5f54d75d1dd6fbfd0175b3731ef3755d378727d0b6c0dd2aeacf42c8", Hex.encode(Crypto.sha256(bytes)))
         assertEquals(3, RemoteInviteWords.pick(list, listOf(0, 1, 2)).size)
         assertEquals(3, RemoteInviteWords.pickThree().size)
     }
@@ -110,18 +125,42 @@ class RemoteInviteTest {
 
     @Test
     fun linkBuildParse() {
-        val link = RemoteInviteLinkCodec.buildLink(
-            "https://box.example/api/", "000102030405060708090a0b0c0d0e0f", "abc_DEF-123",
-        )
-        assertEquals("https://box.example/api#/remote/000102030405060708090a0b0c0d0e0f/abc_DEF-123", link)
+        val id = "000102030405060708090a0b0c0d0e0f"
+        // The box's own address, with /join at its root, whatever path the phone uses for it.
+        val link = RemoteInviteLinkCodec.buildLink("https://box.example/api/", id)
+        assertEquals("https://box.example/join#$id", link)
+        assertEquals("https://box.example:8443/join#$id", RemoteInviteLinkCodec.buildLink("https://box.example:8443", id))
         val parsed = RemoteInviteLinkCodec.parse(link)
-        assertEquals("https://box.example/api", parsed.nodeBase)
-        assertEquals("000102030405060708090a0b0c0d0e0f", parsed.inviteId)
-        assertEquals("abc_DEF-123", parsed.sealedPayload)
+        assertEquals(RemoteInviteLink("https://box.example", id), parsed)
         assertEquals(parsed, RemoteInviteLinkCodec.parse("  $link  "))
-        for (bad in listOf("https://example.com/hello", "", "https://box.example/api#/remote/nothex/abc")) {
+        assertEquals(parsed, RemoteInviteLinkCodec.parse("https://box.example/join/#${id.uppercase()}"))
+        // tinyweb://join, for https boxes only.
+        assertEquals(parsed, RemoteInviteLinkCodec.parse("tinyweb://join?box=https%3A%2F%2Fbox.example&invite=$id"))
+        // Old links still read; the sealed part is not needed.
+        assertEquals(RemoteInviteLink("https://box.example/api", id), RemoteInviteLinkCodec.parse("https://box.example/api#/remote/$id/abc_DEF-123"))
+        for (bad in listOf(
+            "https://example.com/hello", "", "https://box.example/api#/remote/nothex/abc",
+            "https://box.example/join#${id.drop(2)}", "https://box.example/join", "https://box.example/joined#$id",
+            "tinyweb://join?box=http%3A%2F%2Fbox.example&invite=$id", "tinyweb://join?box=https%3A%2F%2Fbox.example%2Fapi&invite=$id",
+            "tinyweb://join?box=https%3A%2F%2Fbox.example", "tinyweb://other?box=https%3A%2F%2Fbox.example&invite=$id",
+        )) {
             try { RemoteInviteLinkCodec.parse(bad); fail("bad link must throw: $bad") } catch (e: IllegalArgumentException) { }
         }
+    }
+
+    @Test
+    fun theBoxsRefusalsInPlainWords() {
+        val ask = "Ask the person who invited you for a new link."
+        assertEquals("This invite has already been used. $ask", RemoteInviteRefusal.plain("Remote invite already used"))
+        assertEquals("This invite was cancelled. $ask", RemoteInviteRefusal.plain("Remote invite cancelled"))
+        assertEquals("This invite has expired: invites last 24 hours. $ask", RemoteInviteRefusal.plain("Remote invite expired"))
+        assertEquals("This invite no longer works: the words were wrong too many times. $ask",
+            RemoteInviteRefusal.plain("Remote invite burned after too many failed attempts; ask the founder to reissue"))
+        assertEquals("This invite no longer works: the words were wrong too many times. $ask",
+            RemoteInviteRefusal.plain("Wrong invite words. This invite has been burned after 5 failed attempts; ask the founder to reissue."))
+        assertEquals("Those aren't the right words. Check them with the person who invited you. (2 of 5 tries used)",
+            RemoteInviteRefusal.plain("Wrong invite words (failed attempt 2 of 5)."))
+        assertEquals("Something new", RemoteInviteRefusal.plain(" Something new "))
     }
 
     @Test
@@ -132,6 +171,7 @@ class RemoteInviteTest {
             nowSeconds = 1_700_000_000L, words = listOf("apple", "banana", "cherry"),
         )
         for (word in prepared.words) assertFalse(prepared.link.contains(word))
+        assertEquals("https://box.example/join#${prepared.inviteIdHex}", prepared.link)
         assertFalse(prepared.body.contains("apple"))
         // The sealed payload unseals only with the word key.
         val key = RemoteInvite.wordKey(prepared.inviteIdHex, prepared.words)
@@ -252,7 +292,7 @@ class RemoteInviteTest {
             RemoteInvite.encodeSealedPayload(RemoteInvite.unseal(prepared.sealedPayload, key)),
         ).signature
         assertTrue(Crypto.ed25519Verify(Hex.decode(sig), digest, founder.memberPubkey))
-        assertEquals(prepared.link, RemoteInviteLinkCodec.buildLink("https://box.example/api/", prepared.inviteIdHex, prepared.sealedPayload))
+        assertEquals(prepared.link, RemoteInviteLinkCodec.buildLink("https://box.example/api/", prepared.inviteIdHex))
     }
 
     @Test

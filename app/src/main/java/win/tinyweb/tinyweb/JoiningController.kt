@@ -11,9 +11,12 @@ import win.tinyweb.wire.Hex
 import win.tinyweb.wire.NeighborhoodUrls
 import win.tinyweb.wire.Identity
 import win.tinyweb.wire.NodeClient
+import win.tinyweb.wire.NodeHttpException
 import win.tinyweb.wire.HumanError
 import win.tinyweb.wire.RemoteInvite
 import win.tinyweb.wire.RemoteInviteLinkCodec
+import win.tinyweb.wire.RemoteInviteRefusal
+import win.tinyweb.wire.RemoteInviteWords
 import win.tinyweb.wire.BackupBlessing
 import win.tinyweb.wire.TinyWebBackupFile
 import win.tinyweb.wire.NodeUrlGate
@@ -234,13 +237,17 @@ class JoiningController internal constructor(private val host: FeatureHost, priv
 
     fun stopJoinerPresence() { android.util.Log.i(BLE_LOG_TAG, "join flow: joiner presence stop requested"); pendingPresence.clear(); try { bleAdvertiser.stop(reason = "stopJoinerPresence() called (join approved, expired, abandoned, or screen closed)") } catch (e: Exception) { android.util.Log.e(BLE_LOG_TAG, "join flow: joiner presence stop threw: ${e.message}", e) } }
 
+    /** The box's refusal in plain words, with who to ask; other failures as usual. */
+    private fun remoteJoinMessage(error: Exception): String {
+        val said = (error as? NodeHttpException)?.serverError?.trim().orEmpty()
+        return if (said.isNotEmpty()) RemoteInviteRefusal.plain(said) else remoteBoxMessage(error)
+    }
+
     fun handleRemoteInviteText(raw: String) {
         beside.closeNeighborhood() // Links are answered at the family's own door.
         try {
             val link = RemoteInviteLinkCodec.parse(raw)
-            host.update {
-                it.copy(remoteJoinLink = link, remoteJoinError = null, remoteJoinPreview = null, remoteJoinPreviewFailed = false)
-            }
+            host.update { it.copy(remoteJoinLink = link, remoteJoinError = null) }
         } catch (e: Exception) {
             host.update {
                 it.copy(
@@ -253,23 +260,28 @@ class JoiningController internal constructor(private val host: FeatureHost, priv
 
     fun handleRemoteInviteUrl(url: String) = handleRemoteInviteText(url)
 
-    fun clearRemoteJoin() = host.update {
-        it.copy(remoteJoinLink = null, remoteJoinError = null, remoteJoinPreview = null, remoteJoinPreviewFailed = false)
-    }
-
-    /** Local unseal preview. Failure never blocks the redeem (the box counts the attempt). */
-    fun previewRemoteJoin(words: List<String>) {
-        val link = state.remoteJoinLink ?: return
-        try {
-            val key = RemoteInvite.wordKey(link.inviteId, words)
-            val preview = RemoteInvite.unseal(link.sealedPayload, key)
-            host.update { it.copy(remoteJoinPreview = preview, remoteJoinPreviewFailed = false) }
-        } catch (e: Exception) {
-            host.update { it.copy(remoteJoinPreview = null, remoteJoinPreviewFailed = true) }
+    /**
+     * A tapped invite link (Will, Dec 26): the join screen with the link
+     * filled in, ready for the words, whether this phone has no family yet
+     * (the start gate) or has some (Add another family). Only the screen
+     * changes: nothing is sent to the box until the person taps Join.
+     */
+    fun openInviteLink(raw: String) {
+        handleRemoteInviteText(raw)
+        host.update {
+            it.copy(screen = if (it.identity == null) Screen.FIRST_RUN else Screen.ADD_FAMILY, remoteJoinOpen = true)
         }
     }
 
-    fun submitRemoteRedeem(words: List<String>, displayName: String) {
+    /** "Join with a link" at the door: the card for pasting one. */
+    fun startLinkJoin() = host.update { it.copy(remoteJoinOpen = true) }
+
+    fun clearRemoteJoin() = host.update {
+        it.copy(remoteJoinLink = null, remoteJoinError = null)
+    }
+
+    /** [wordsText] is the words as typed: capitals, commas and extra spaces don't count. */
+    fun submitRemoteRedeem(wordsText: String, displayName: String) {
         val link = state.remoteJoinLink ?: return
         val name = displayName.trim()
         if (name.isEmpty()) {
@@ -280,8 +292,8 @@ class JoiningController internal constructor(private val host: FeatureHost, priv
             host.update { it.copy(remoteJoinError = DISPLAY_NAME_SEPARATOR_MESSAGE) }
             return
         }
-        val trimmedWords = words.map { it.trim() }
-        if (trimmedWords.size != 3 || trimmedWords.any { it.isEmpty() }) {
+        val trimmedWords = RemoteInviteWords.split(wordsText)
+        if (trimmedWords.size != 3) {
             host.update { it.copy(remoteJoinError = "Enter all three words.") }
             return
         }
@@ -310,7 +322,7 @@ class JoiningController internal constructor(private val host: FeatureHost, priv
                 phone.addFamily(fam)
             } catch (e: Exception) {
                 android.util.Log.w("TinyWeb", "remote redeem failed: ${HumanError.detail(e)}")
-                host.update { it.copy(remoteJoinError = remoteBoxMessage(e)) }
+                host.update { it.copy(remoteJoinError = remoteJoinMessage(e)) }
             } finally {
                 host.update { it.copy(busy = false) }
             }

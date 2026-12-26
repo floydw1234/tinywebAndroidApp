@@ -4,12 +4,14 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.material.icons.Icons
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.GroupAdd
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.RestartAlt
@@ -96,24 +98,29 @@ internal fun FirstRunScreen(vm: AppViewModel, s: UiState) {
     val scannedJoin = s.entryRoute is win.tinyweb.wire.EntryRoute.Join || s.entryRoute is win.tinyweb.wire.EntryRoute.Invite
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text(if (s.screen == Screen.ADD_FAMILY) "Add another family" else if (scannedSetup) "Set up your family" else "Join your family", style = MaterialTheme.typography.titleLarge)
-        if (s.nodeUrl.isNotBlank()) {
+        val joiningByLink = s.remoteJoinOpen || s.remoteJoinLink != null
+        // Joining by link names its own box on the card; this line is the scanned one.
+        if (joiningByLink) Unit
+        else if (s.nodeUrl.isNotBlank()) {
             Text("Family box: ${s.nodeUrl}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         } else {
             Text(win.tinyweb.wire.NodeUrlGate.MISSING_MESSAGE, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
         }
         s.scanMessage?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         if (cameraDenied) Text("TinyWeb needs the camera to scan codes. Open Settings, tap Apps, TinyWeb, Permissions, allow Camera, then try again.", color = MaterialTheme.colorScheme.error)
-        if (s.entryRoute == null) {
-            Text("Scan a code to get started")
+        if (s.entryRoute == null && !joiningByLink) {
+            Text("Scan a code to get started, or join with the invite link you were sent.")
             Text("The person who gave you this app can show you a code, or scan the code inside your family box.")
             Button(onClick = {
                 if (androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.CAMERA) == android.content.pm.PackageManager.PERMISSION_GRANTED) vm.joining.openEntryScanner()
                 else cameraLauncher.launch(android.Manifest.permission.CAMERA)
             }, enabled = !s.busy, modifier = Modifier.fillMaxWidth()) { IconText(Icons.Filled.QrCodeScanner, "Scan a code") }
-        } else {
+            // Its own button at the door (Will, Dec 26), not tucked under the scanner.
+            OutlinedButton(onClick = { vm.joining.startLinkJoin() }, enabled = !s.busy, modifier = Modifier.fillMaxWidth()) { IconText(Icons.Filled.Link, "Join with a link") }
+        } else if (s.entryRoute != null) {
             ScannedNameStepContent(vm, s)
         }
-        RemoteJoinCard(vm, s)
+        if (joiningByLink) RemoteJoinCard(vm, s)
         if (s.screen == Screen.ADD_FAMILY) IconPillButton(Icons.AutoMirrored.Filled.ArrowBack, "Back", onClick = { vm.goHouse() }, modifier = Modifier.fillMaxWidth())
         if (s.busy) Text("Working…")
     }
@@ -171,52 +178,54 @@ internal fun PendingScreen(vm: AppViewModel, s: UiState) {
     }
 }
 
-/** Joiner card on the pre-enrollment gate: paste a link, type the 3 words, preview, then join. */
+/**
+ * Joining with a link: paste it, or arrive from a tapped one with it filled
+ * in and the cursor on the words. The box's address is shown; nothing goes
+ * to it until Join.
+ */
 @Composable
 private fun RemoteJoinCard(vm: AppViewModel, s: UiState) {
     var pastedLink by remember { mutableStateOf("") }
-    var word1 by remember { mutableStateOf("") }
-    var word2 by remember { mutableStateOf("") }
-    var word3 by remember { mutableStateOf("") }
+    var words by remember(s.remoteJoinLink) { mutableStateOf("") }
     var name by remember { mutableStateOf("") }
-    val words = listOf(word1, word2, word3)
-    val wordsComplete = words.all { it.isNotBlank() }
+    val wordsComplete = win.tinyweb.wire.RemoteInviteWords.split(words).size == 3
+    val wordsFocus = remember { androidx.compose.ui.focus.FocusRequester() }
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Join with a link", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-            Text("Paste the invite link you were sent, then type the 3 words you were told by voice.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            if (s.remoteJoinLink == null) {
+            val link = s.remoteJoinLink
+            if (link == null) {
+                Text("Paste the invite link you were sent, then type the 3 words you were told by voice.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 OutlinedTextField(pastedLink, { pastedLink = it }, label = { Text("Paste the invite link") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
                 Button(
                     onClick = { vm.joining.handleRemoteInviteText(pastedLink) },
                     enabled = pastedLink.isNotBlank(), modifier = Modifier.fillMaxWidth(),
                 ) { Text("Use this link") }
             } else {
+                Text("Family box: ${link.nodeBase ?: "not in the link"}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text("Type the 3 words", fontWeight = FontWeight.SemiBold)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(word1, { word1 = it }, label = { Text("word") }, modifier = Modifier.weight(1f), singleLine = true)
-                    OutlinedTextField(word2, { word2 = it }, label = { Text("word") }, modifier = Modifier.weight(1f), singleLine = true)
-                    OutlinedTextField(word3, { word3 = it }, label = { Text("word") }, modifier = Modifier.weight(1f), singleLine = true)
-                }
-                val preview = s.remoteJoinPreview
-                if (preview != null) {
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text("This invite is for:", fontWeight = FontWeight.SemiBold)
-                        Text("Role: ${familyRoleDisplayName(preview.role)}", style = MaterialTheme.typography.bodyMedium)
-                        Text("Kind: ${win.tinyweb.wire.RemoteInviteKind.fromWire(preview.membershipKind)?.displayName ?: preview.membershipKind}", style = MaterialTheme.typography.bodyMedium)
-                        Text("Household: ${preview.householdId}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                } else if (s.remoteJoinPreviewFailed) {
-                    Text("We could not read this invite with those words. You can still try joining — the family box will check the words.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-                }
-                OutlinedButton(onClick = { vm.joining.previewRemoteJoin(words) }, enabled = wordsComplete, modifier = Modifier.fillMaxWidth()) { Text("Check invite") }
+                OutlinedTextField(
+                    words, { words = it },
+                    label = { Text("The 3 words you were told") },
+                    supportingText = { Text("Capitals and commas don't matter.") },
+                    singleLine = true,
+                    // The words are typed as heard: no autocorrect, no capitals.
+                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                        capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.None,
+                        autoCorrectEnabled = false,
+                        keyboardType = androidx.compose.ui.text.input.KeyboardType.Ascii,
+                        imeAction = androidx.compose.ui.text.input.ImeAction.Next,
+                    ),
+                    modifier = Modifier.fillMaxWidth().focusRequester(wordsFocus),
+                )
+                androidx.compose.runtime.LaunchedEffect(link) { wordsFocus.requestFocus() }
                 OutlinedTextField(name, { name = it }, label = { Text("Your name") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
                 Button(
                     onClick = { vm.joining.submitRemoteRedeem(words, name) },
                     enabled = !s.busy && wordsComplete && name.isNotBlank(), modifier = Modifier.fillMaxWidth(),
                 ) { Text("Join") }
                 OutlinedButton(
-                    onClick = { vm.joining.clearRemoteJoin(); pastedLink = ""; word1 = ""; word2 = ""; word3 = "" },
+                    onClick = { vm.joining.clearRemoteJoin(); pastedLink = ""; words = "" },
                     modifier = Modifier.fillMaxWidth(),
                 ) { Text("Start over") }
             }

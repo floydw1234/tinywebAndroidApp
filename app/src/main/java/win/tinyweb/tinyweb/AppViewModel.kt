@@ -55,7 +55,6 @@ import win.tinyweb.wire.RemoteInvite
 import win.tinyweb.wire.RemoteInviteLink
 import win.tinyweb.wire.RemoteInviteLinkCodec
 import win.tinyweb.wire.RemoteInviteRecord
-import win.tinyweb.wire.RemoteSealedPayload
 import win.tinyweb.wire.NodePhotoComment
 import win.tinyweb.wire.NodePhotoPost
 import win.tinyweb.wire.NodeWallPhoto
@@ -362,8 +361,8 @@ data class UiState(
     val isRemoteInviteBusy: Boolean = false,
     val remoteJoinLink: RemoteInviteLink? = null,
     val remoteJoinError: String? = null,
-    val remoteJoinPreview: RemoteSealedPayload? = null,
-    val remoteJoinPreviewFailed: Boolean = false,
+    /** The "Join with a link" card is open at the door (tapped, or a link came in). */
+    val remoteJoinOpen: Boolean = false,
     // Backup key (Utility Room, BK2): registered state, plain-words error, busy flag.
     val backupKeyStatus: BackupKeyStatus? = null,
     val backupKeyError: String? = null,
@@ -1421,7 +1420,11 @@ class AppViewModel(
         // Each neighborhood says whether this person may invite families to it.
         neighborhoods().forEach { neighborhoodModel(it.hoodBaseUrl)?.hood?.loadNeighborhoodMembers() }
     }
-    fun goHouse() { watch.stopTvPolling(); games.stopPolling(); _state.update { it.copy(screen = Screen.HOUSE, replyTo = null) }; loadHouse() }
+    fun goHouse() {
+        // A family still waiting to be let in has no house yet: its front is the waiting screen.
+        if (familyId != null && identity()?.enrolled != true) { _state.update { it.copy(screen = Screen.PENDING, replyTo = null) }; return }
+        watch.stopTvPolling(); games.stopPolling(); _state.update { it.copy(screen = Screen.HOUSE, replyTo = null) }; loadHouse()
+    }
 
     /**
      * One system-back press, routed by [backActionFor] through the same

@@ -47,5 +47,5 @@ fun UiState.offScreen(family: Family?): UiState = copy(
     inLobby = false, lobbyMuted = false, voiceNoteOffer = null, playingVoiceNoteCallId = null,
     callError = null, callMuted = false, callCameraOn = true, callSpeakerOn = false,
     remoteInviteWords = null, pendingBackupFileData = null,
-    remoteJoinLink = null, remoteJoinError = null, remoteJoinPreview = null, remoteJoinPreviewFailed = false,
+    remoteJoinLink = null, remoteJoinError = null, remoteJoinOpen = false,
 ).afterEntryRouteCleared()

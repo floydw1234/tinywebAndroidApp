@@ -98,11 +98,17 @@ class MainActivity : ComponentActivity() {
         phone.switchFamily(familyId)
     }
 
-    /** A remote-invite link opened with the app hands its link text to the joiner card (paste stays the reliable path). */
+    /**
+     * A tapped invite link (https://<box>/join#<invite>, tinyweb://join?…, or
+     * an old #/remote/ link) opens the join screen with it filled in, in
+     * whatever state the app was. The link is taken once, so turning the
+     * phone does not open it again over what was typed.
+     */
     private fun handleRemoteIntent(intent: android.content.Intent?) {
-        val raw = intent?.dataString ?: return
-        if (!raw.contains("/remote/")) return
-        phone.current.value.joining.handleRemoteInviteText(raw)
+        if (intent?.action != android.content.Intent.ACTION_VIEW) return
+        val raw = intent.dataString ?: return
+        intent.data = null
+        phone.current.value.joining.openInviteLink(raw)
     }
 
     /** K24: a call wake's full-screen intent hands its call id to the call engine paths. */

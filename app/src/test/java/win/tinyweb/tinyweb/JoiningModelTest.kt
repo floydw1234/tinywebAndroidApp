@@ -198,16 +198,17 @@ class JoiningModelTest {
 
         // Someone else's phone opens it.
         val theirs = Saved(emptyList()); val other = phone(theirs)
-        on { other.model.joining.handleRemoteInviteText(link) }
-        assertEquals("${server.url}/a", other.state.remoteJoinLink?.nodeBase)
-        on { other.model.joining.previewRemoteJoin(listOf("not", "the", "words")) }
-        assertTrue(other.state.remoteJoinPreviewFailed)
-        on { other.model.joining.previewRemoteJoin(words) }
-        assertNotNull(other.state.remoteJoinPreview)
-        assertFalse(other.state.remoteJoinPreviewFailed)
-        on { other.model.joining.submitRemoteRedeem(words, " ") }
+        // The link names the box (its own address, /join at the root) and the invite, nothing else.
+        assertEquals("${server.url}/join#$inviteId", link)
+        on { other.model.joining.openInviteLink(link) }
+        assertEquals(server.url, other.state.remoteJoinLink?.nodeBase)
+        assertEquals(inviteId, other.state.remoteJoinLink?.inviteId)
+        assertEquals(Screen.FIRST_RUN, other.state.screen)
+        assertTrue(other.state.remoteJoinOpen)
+        assertTrue("a link only fills in the screen", server.asked.none { it.contains("remote-redeem") })
+        on { other.model.joining.submitRemoteRedeem(words.joinToString(" "), " ") }
         assertEquals("Enter your name.", other.state.remoteJoinError)
-        on { other.model.joining.submitRemoteRedeem(words.take(2) + "", "Dee") }
+        on { other.model.joining.submitRemoteRedeem(words.take(2).joinToString(", "), "Dee") }
         assertEquals("Enter all three words.", other.state.remoteJoinError)
         // The link's box address is the fake box's loopback http:// address, so
         // the one box-address owner (EntryCode.isValidNodeUrl) now turns the
@@ -215,7 +216,7 @@ class JoiningModelTest {
         // A successful redeem over the wire is covered at NodeClient level in
         // wire RemoteInviteTest.
         answers["/a/enroll/remote-redeem"] = """{"status":"enrolled"}"""
-        on { other.model.joining.submitRemoteRedeem(words, "Dee") }
+        on { other.model.joining.submitRemoteRedeem(words.joinToString(", ").uppercase(), "Dee") }
         assertEquals("That link does not say where the family box is. Paste the whole link and try again.", other.state.remoteJoinError)
         assertTrue(theirs.families.isEmpty())
         assertTrue(sentTo("/a/enroll/remote-redeem").isEmpty())
@@ -236,6 +237,36 @@ class JoiningModelTest {
         answers["/a/family/remote-add"] = LocalBox.refusal("not_founder", "Only the founder can do that.")
         on { phone.model.remoteInvites.setRemoteAdd(true) }
         eventually("told") { !phone.state.isRemoteInviteBusy && phone.state.remoteInviteError?.contains("founder") == true }
+    }
+
+    @Test
+    fun aTappedLinkOpensTheJoinScreenWhateverThePhoneHolds() {
+        val id = "44".repeat(16)
+        // A family already here: Add another family, filled in.
+        val phone = phone(Saved(listOf(me)))
+        on { phone.model.joining.openInviteLink("https://box.tinyweb.win/join#$id") }
+        assertEquals(Screen.ADD_FAMILY, phone.state.screen)
+        assertEquals(win.tinyweb.wire.RemoteInviteLink("https://box.tinyweb.win", id), phone.state.remoteJoinLink)
+        assertNull(phone.state.remoteJoinError)
+        // The /join page's button, and an old link, land the same way.
+        on { phone.model.joining.openInviteLink("tinyweb://join?box=https%3A%2F%2Fbox.tinyweb.win&invite=$id") }
+        assertEquals(win.tinyweb.wire.RemoteInviteLink("https://box.tinyweb.win", id), phone.state.remoteJoinLink)
+        on { phone.model.joining.openInviteLink("https://box.tinyweb.win/#/remote/$id/sealedpart") }
+        assertEquals(win.tinyweb.wire.RemoteInviteLink("https://box.tinyweb.win", id), phone.state.remoteJoinLink)
+        // Leaving it goes back to the house.
+        on { phone.model.goHouse() }
+        assertEquals(Screen.HOUSE, phone.state.screen)
+        assertTrue(server.asked.none { it.contains("remote-redeem") })
+    }
+
+    @Test
+    fun aFamilyStillWaitingGoesBackToWaitingAfterALink() {
+        val phone = joining(Saved(emptyList()))
+        on { phone.model.joining.openInviteLink("https://box.tinyweb.win/join#${"55".repeat(16)}") }
+        assertEquals(Screen.ADD_FAMILY, phone.state.screen)
+        assertEquals("55".repeat(16), phone.state.remoteJoinLink?.inviteId)
+        on { phone.model.goHouse() }
+        assertEquals(Screen.PENDING, phone.state.screen)
     }
 
     @Test

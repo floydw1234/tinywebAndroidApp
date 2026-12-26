@@ -42,12 +42,35 @@
         <activity
             android:name=".MainActivity"
             android:exported="true"
+            android:launchMode="singleTop"
             android:showWhenLocked="true"
             android:turnScreenOn="true"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <!-- Invite links (Will, Dec 26): https://<box>/join#<invite> opens
+                 the join screen. Only /join, so the web app's other pages
+                 stay in the browser. Each box serves its own
+                 /.well-known/assetlinks.json; a wildcard host would need the
+                 file on tinyweb.win itself, so the family boxes are named. -->
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" />
+                <data android:host="devbox.tinyweb.win" />
+                <data android:host="android.tinyweb.win" />
+                <data android:host="home.tinyweb.win" />
+                <data android:path="/join" />
+            </intent-filter>
+            <!-- The /join page's "Open in Tinyweb": tinyweb://join?box=<https box>&invite=<id>. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="tinyweb" android:host="join" />
             </intent-filter>
         </activity>
         <!-- K28: dedicated incoming-call screen for the wake
