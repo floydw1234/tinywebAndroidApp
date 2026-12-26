@@ -61,59 +61,6 @@ internal fun OffScreenCall(vm: AppViewModel) {
     CallOverlay(vm, s)
 }
 
-@Composable
-internal fun GroupCallSection(vm: AppViewModel, s: UiState, group: win.tinyweb.wire.NodeGroup) {
-    val context = androidx.compose.ui.platform.LocalContext.current
-    var pendingAction by remember { mutableStateOf<String?>(null) }
-    val launcher = androidx.activity.compose.rememberLauncherForActivityResult(
-        androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions()
-    ) { results ->
-        val action = pendingAction; pendingAction = null
-        if (action != null && results.values.all { it }) {
-            if (action == "join") vm.groupCalls.joinGroupCall(group) else vm.groupCalls.startGroupCall(group)
-        }
-    }
-    fun request(action: String) {
-        // Voice-only lobby (William, Nov 20, 2026): the
-        // mic is all a group call ever asks for.
-        val needed = arrayOf(android.Manifest.permission.RECORD_AUDIO)
-        val missing = needed.filter {
-            androidx.core.content.ContextCompat.checkSelfPermission(context, it) != android.content.pm.PackageManager.PERMISSION_GRANTED
-        }
-        if (missing.isEmpty()) {
-            if (action == "join") vm.groupCalls.joinGroupCall(group) else vm.groupCalls.startGroupCall(group)
-        } else { pendingAction = action; launcher.launch(missing.toTypedArray()) }
-    }
-    val live = s.groupCallLiveByGroup[group.groupIdHex.lowercase()]
-    val summary = s.groupCallSummaries[group.groupIdHex.lowercase()]
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        if (s.inGroupCall && s.groupCallGroupIdHex.equals(group.groupIdHex, ignoreCase = true)) {
-            Text("You're in the group call", fontWeight = FontWeight.SemiBold)
-        } else if (live != null) {
-            // Group calls do not ring phones: the room shows this instead.
-            Text("Group call going on — Join", fontWeight = FontWeight.SemiBold)
-            Text("${live.participantHexes.size} ${if (live.participantHexes.size == 1) "person" else "people"} in the call", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            if (live.isFull) {
-                Text(win.tinyweb.wire.GroupCalls.FULL_MESSAGE, color = MaterialTheme.colorScheme.error)
-            } else {
-                // Icon, not a text pill (William, Nov 20,
-                // 2026: the lobby card's buttons should be
-                // icons).
-                FilledIconButton(onClick = { request("join") }, modifier = Modifier.size(52.dp), shape = CircleShape) { Icon(Icons.Filled.Call, contentDescription = "Join") }
-            }
-        } else {
-            // One door: Join. If the room is empty this starts
-            // the call behind the scenes (startGroupCall joins
-            // a standing call instead) - the user never picks
-            // between creating and joining. Icon only, no
-            // text on the button (William, Nov 20, 2026).
-            FilledIconButton(onClick = { request("start") }, modifier = Modifier.size(52.dp), shape = CircleShape) { Icon(Icons.Filled.Call, contentDescription = "Join") }
-        }
-        summary?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-        s.groupCallError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-    }
-}
-
 /**
  * The group call's dedicated screen — the same shape
  * as the 1-to-1 call screen: a full-size dark surface,

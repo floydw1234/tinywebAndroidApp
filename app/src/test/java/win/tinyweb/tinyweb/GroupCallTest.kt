@@ -48,13 +48,12 @@ class GroupCallTest {
         assertTrue(vm.contains("Group calls never ring"))
     }
 
-    @Test fun roomShowsJoinBannerFullMessageAndSummary() {
+    @Test fun groupChatsOfferNoGroupCallButStillShowTheSummary() {
         val ui = screenSources()
-        assertTrue(ui.contains("Group call going on — Join"))
-        // One Join only: creating a call is never offered
-        // as its own action (William, Nov 20, 2026).
+        // No group call button or join banner in a group chat (Will,
+        // Dec 26, 2026): the iPhone's group chat has none.
+        assertFalse(ui.contains("Group call going on — Join"))
         assertFalse(ui.contains("Start group call"))
-        assertTrue(ui.contains("GroupCalls.FULL_MESSAGE"))
         assertTrue(ui.contains("groupCallSummaries"))
         assertEquals("Group call · 24 min · 3 people", GroupCalls.summaryLine(24 * 60, 3))
     }

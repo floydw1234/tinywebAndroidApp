@@ -307,7 +307,13 @@ internal fun ChatScreen(vm: AppViewModel, s: UiState) {
             IconButton(onClick = { if (s.chatGroup != null) vm.openLivingRoom() else vm.goHouse() }) {
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
             }
-            Text(s.chatTitle, style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+            Column(Modifier.weight(1f)) {
+                Text(s.chatTitle, style = MaterialTheme.typography.titleLarge)
+                // A group call note already in this group still shows, as a plain line.
+                s.chatGroup?.let { g -> s.groupCallSummaries[g.groupIdHex.lowercase()] }?.let {
+                    Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                }
+            }
             val headerGroup = s.chatGroup?.let { g -> s.groups.firstOrNull { it.groupIdHex.equals(g.groupIdHex, ignoreCase = true) } ?: g }
             if (headerGroup != null && groupAllowsMemberManagement(headerGroup, s.bulletin)) {
                 TextButton(onClick = { showGroupMembers = true }) {
@@ -324,11 +330,9 @@ internal fun ChatScreen(vm: AppViewModel, s: UiState) {
                 }
             }
         }
-        s.chatGroup?.takeIf { vm.canCall }?.let { g ->
-            Column(Modifier.align(Alignment.TopCenter).padding(top = 76.dp).fillMaxWidth().glass(RoundedCornerShape(24.dp)).padding(12.dp)) {
-                GroupCallSection(vm, s, g)
-            }
-        }
+        // No group call button in a group chat (Will, Dec 26, 2026): the
+        // iPhone's group chat has none, so nobody there could join. Group
+        // voice lives in the game room's lobby; one-to-one calls stay above.
         // Glass composer: the message box and a round send
         // button, floating over the messages.
         Column(
