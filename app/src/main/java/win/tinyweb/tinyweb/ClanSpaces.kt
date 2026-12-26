@@ -69,6 +69,8 @@ object ClanSpaces {
     fun showsUtilityRoom(isClan: Boolean): Boolean = !isClan
     fun showsGames(isClan: Boolean): Boolean = !isClan
     fun showsWatchTv(isClan: Boolean): Boolean = !isClan
+    /** The board is a group space: no list of private chats on it. */
+    fun showsDirectChats(isClan: Boolean): Boolean = !isClan
 
     // Crossed-feature gates: every one stays available in a clan.
     fun showsPhotoWall(isClan: Boolean): Boolean = true

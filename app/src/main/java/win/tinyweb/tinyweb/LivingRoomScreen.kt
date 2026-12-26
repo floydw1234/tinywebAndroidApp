@@ -237,7 +237,9 @@ internal fun LivingRoomScreen(vm: AppViewModel, s: UiState) {
         // wall, the other groups, and the family bulletin.
         // Watch/TV stays home in this slice (P5 report).
         if (ClanSpaces.showsWatchTv(vm.isClan())) TvCard(vm, s)
-        if (appOn("messages") && s.conversations.isNotEmpty()) {
+        // Private chats belong to the family's own Living Room; the
+        // neighborhood Bulletin Board is a group space and lists none.
+        if (ClanSpaces.showsDirectChats(vm.isClan()) && appOn("messages") && s.conversations.isNotEmpty()) {
             Text("Direct", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
             s.conversations.sortedByDescending { it.lastMessageTimestamp }.forEach { conv ->
                 val partnerHex = Hex.encode(conv.partnerPubkey)
