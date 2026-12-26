@@ -110,7 +110,7 @@ class BoxRequestTest {
         "connectGroupPair", "decryptMonitoringText", "ensureCallMachine",
         "fetchRelayServers", "fetchTelephoneDrawing", "fetchWallPhotoImage",
         "handleCallWake", "loadAnnouncements",
-        "loadBackupKeyStatus", "loadChatInternal", "loadChores",
+        "loadBackupKeyStatus", "readOpenChat", "loadChores",
         "loadEvents", "loadFeedComments", "loadFrontDoorInbox",
         "loadHouseInternal", "loadLocationsThrowing", "loadMonitoringMember",
         "loadMonitoringOlder", "loadMonitoringThreadInitial", "loadNeighborhoodMembers",

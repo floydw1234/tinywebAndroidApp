@@ -36,7 +36,7 @@ class ClanSpacesP5Test {
         assertFalse(ClanSpaces.houseLoaderMayRun(isClan = true))
         assertTrue(ClanSpaces.houseLoaderMayRun(isClan = false))
         val vm = modelSources()
-        assertTrue(vm.contains("if (!ClanSpaces.houseLoaderMayRun(state.isClanSpace())) return\n        val id = host.identity() ?: return; if (!id.enrolled) return\n        val rows = host.client().locations(id)"))
+        assertTrue(vm.contains("if (!ClanSpaces.houseLoaderMayRun(state.isClanSpace())) return\n        val id = host.identity() ?: return; if (!id.enrolled) return\n        val rows = withContext(Dispatchers.IO) { host.client().locations(id) }"))
     }
 
     @Test

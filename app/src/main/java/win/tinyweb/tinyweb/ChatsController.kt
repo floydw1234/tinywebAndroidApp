@@ -141,7 +141,15 @@ class ChatsController internal constructor(private val host: FeatureHost, privat
         }
     }
 
-    private suspend fun loadChatInternal() {
+    /**
+     * Reloads the open chat off the main thread, whoever calls: after a
+     * photo or video was sent this ran on the main thread, Android refused
+     * the network call, and the chat did not show the new message until the
+     * next refresh (main-thread audit, Dec 26).
+     */
+    private suspend fun loadChatInternal() = withContext(Dispatchers.IO) { readOpenChat() }
+
+    private fun readOpenChat() {
         val id = host.identity() ?: return; val s = state; val c = host.client()
         val raw: List<TinyMessage>
         val group = s.chatGroup

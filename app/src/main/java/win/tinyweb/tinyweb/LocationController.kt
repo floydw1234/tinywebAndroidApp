@@ -53,9 +53,11 @@ class LocationController internal constructor(private val host: FeatureHost, pri
 
     /** Locations fetch that throws on failure, for the house load's Locations step. */
     internal suspend fun loadLocationsThrowing() {
+        // The fetch runs off the main thread whoever calls: after sharing was
+        // turned off this ran on the main thread and Android refused it (Dec 26 audit).
         if (!ClanSpaces.houseLoaderMayRun(state.isClanSpace())) return
         val id = host.identity() ?: return; if (!id.enrolled) return
-        val rows = host.client().locations(id)
+        val rows = withContext(Dispatchers.IO) { host.client().locations(id) }
         host.update { it.copy(locations = rows) }
         // Reverse-geocode on this phone, lazily, for rows we have not named yet.
         val missing = rows.filter { !state.placeNames.containsKey(it.memberHex.lowercase()) }
