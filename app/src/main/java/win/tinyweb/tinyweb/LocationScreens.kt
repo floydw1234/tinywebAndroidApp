@@ -25,6 +25,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.background
@@ -114,6 +116,8 @@ internal fun FamilyMapScreen(vm: AppViewModel, s: UiState) {
                 factory = { ctx ->
                     org.osmdroid.config.Configuration.getInstance().userAgentValue = ctx.packageName
                     org.osmdroid.views.MapView(ctx).apply {
+                        clipToOutline = true
+                        outlineProvider = android.view.ViewOutlineProvider.BOUNDS
                         setTileSource(org.osmdroid.tileprovider.tilesource.TileSourceFactory.MAPNIK)
                         setMultiTouchControls(true)
                         controller.setZoom(13.0)
@@ -141,7 +145,11 @@ internal fun FamilyMapScreen(vm: AppViewModel, s: UiState) {
                     }
                     map.invalidate()
                 },
-                modifier = Modifier.fillMaxWidth().weight(1f),
+                // osmdroid scrolls by moving its canvas and draws whatever
+                // tiles fall outside its own rectangle; nothing in Compose
+                // clips a View, so without this the map paints over the
+                // header above it. Clip it to its own (rounded) box.
+                modifier = Modifier.fillMaxWidth().weight(1f).clip(RoundedCornerShape(16.dp)),
             )
             if (selected != null) {
                 val name = selectedMember?.username ?: names[selected.memberHex.lowercase()] ?: "Family member"
