@@ -138,6 +138,8 @@ data class Attention(
             nowSeconds: Long,
         ): Boolean {
             if (meHex == null || event.deleted || event.endUnix <= nowSeconds) return false
+            // An event this person made is theirs, not something waiting on them.
+            if (event.createdByHex.equals(meHex, ignoreCase = true)) return false
             val key = event.eventIdHex.trim().lowercase()
             if (key in rsvpErrorsByEvent) return false
             val rsvps = rsvpsByEvent[key] ?: return false

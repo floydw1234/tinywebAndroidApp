@@ -258,8 +258,8 @@ class AttentionTest {
 
     // Kitchen
 
-    private fun event(id: String, start: Long = nowSeconds + 3600, end: Long = nowSeconds + 7200, deleted: Boolean = false) =
-        NodeClient.EventRow(id, "Dinner", start, end, other, deleted)
+    private fun event(id: String, start: Long = nowSeconds + 3600, end: Long = nowSeconds + 7200, deleted: Boolean = false, by: String = other) =
+        NodeClient.EventRow(id, "Dinner", start, end, by, deleted)
 
     private fun rsvp(eventId: String, member: String, status: String = EventRsvps.GOING_STATUS) =
         NodeEventRsvp(eventId, status, member, "d0", nowSeconds)
@@ -273,6 +273,14 @@ class AttentionTest {
         val off = attention(state { copy(events = listOf(dinner), rsvpsByEvent = mapOf("e1" to listOf(rsvp("e1", meHex.uppercase(), EventRsvps.NOT_GOING_STATUS)))) })
         assertFalse(off.kitchen)
         assertFalse(off.awaitsAnswer(dinner))
+    }
+
+    @Test
+    fun anEventIMadeNeverDotsEvenBeforeIAnswer() {
+        val mine = event("e1", by = meHex.uppercase())
+        val s = attention(state { copy(events = listOf(mine), rsvpsByEvent = mapOf("e1" to emptyList())) })
+        assertFalse(s.kitchen)
+        assertFalse(s.awaitsAnswer(mine))
     }
 
     @Test
