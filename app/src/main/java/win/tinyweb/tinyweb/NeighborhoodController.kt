@@ -329,13 +329,18 @@ class NeighborhoodController internal constructor(private val host: FeatureHost,
 
     fun withdrawFromNeighborhood() = actions.run({ copy(neighborhoodMembersError = it) }) { id ->
         val hood = loadedNeighborhood()
-        refuseIf(withContext(Dispatchers.IO) {
-            host.client().withdrawFromNeighborhood(id, NeighborhoodFounding.withdrawBody(id, hood.neighborhoodFounderPubkey, hood.neighborhoodId, nowSeconds()))
-        })
-        val notice = "Your family withdrew from the neighborhood."
-        host.update { it.copy(neighborhoodMembersNotice = notice) }
         val url = host.neighborhoodUrl
-        if (url == null || !ties.askIfLeft(url, notice)) loadNeighborhoodMembers()
+        // Once asked, leaving finishes and is said even if this screen closes
+        // meanwhile: any refresh that sees the family gone closes it.
+        val left = ties.onTheFamilysTime {
+            refuseIf(withContext(Dispatchers.IO) {
+                host.client().withdrawFromNeighborhood(id, NeighborhoodFounding.withdrawBody(id, hood.neighborhoodFounderPubkey, hood.neighborhoodId, nowSeconds()))
+            })
+            val notice = "Your family withdrew from the neighborhood."
+            host.update { it.copy(neighborhoodMembersNotice = notice) }
+            url != null && ties.askIfLeft(url, notice)
+        }
+        if (!left) loadNeighborhoodMembers()
     }
 }
 

@@ -517,9 +517,16 @@ class NeighborhoodModelTest {
         assertEquals("Not now", open.state.value.neighborhoodMembersError)
         assertEquals(listOf(hood), saved.families.single().neighborhoods.map { it.hoodBaseUrl })
 
+        // The box takes the family off its list when the withdrawal reaches
+        // it, not before: a refresh still under way from the refusal above
+        // must not see the family gone ahead of time.
         answers["/a/d/hood/neighborhood/withdraw"] = "{}"
-        answers["/a/family/neighborhoods"] = listed()
+        val boxTakesIt = CountDownLatch(1)
+        held["/a/d/hood/neighborhood/withdraw"] = boxTakesIt
         open.hood.withdrawFromNeighborhood()
+        eventually("withdrawal reached the box") { sentTo("/a/d/hood/neighborhood/withdraw").size == 2 }
+        answers["/a/family/neighborhoods"] = listed()
+        boxTakesIt.countDown()
         eventually("left") { saved.families.single().neighborhoods.isEmpty() }
         assertNull(home.openNeighborhood.value)
         eventually("said so") { home.state.value.notice == "Your family withdrew from the neighborhood." }

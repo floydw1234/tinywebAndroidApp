@@ -6,6 +6,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import win.tinyweb.wire.Capabilities
@@ -1060,6 +1061,8 @@ class AppViewModel(
         override fun reloadFrontDoor() = (home ?: this@AppViewModel).frontDoor.loadFrontDoorInbox()
         override suspend fun reloadNeighborhoods() = (home ?: this@AppViewModel).askNeighborhoods()
         override suspend fun askIfLeft(url: String, notice: String) = (home ?: this@AppViewModel).askIfLeft(url, notice)
+        override suspend fun <T> onTheFamilysTime(work: suspend () -> T): T =
+            (home ?: this@AppViewModel).scope.async { work() }.await()
     }
 
     /** Where every action's failure is caught. */

@@ -51,6 +51,8 @@ class LobbySession(
     private val standing = LobbyStanding()
     private val joinTimes = LobbyJoinTimes()
     private var isPolling = false
+    /** The newest list that came in while a poll was under way, run next. */
+    private var nextList: List<NodeLobbyOccupant>? = null
 
     private class Peer(
         val deviceHex: String,
@@ -146,41 +148,57 @@ class LobbySession(
 
     /** Pull mesh sync + signals for the latest occupant list (iOS `poll`). Called on the 3 s game poll while joined. */
     suspend fun poll(occupants: List<NodeLobbyOccupant>, asked: Int = visit) {
-        if (!isJoined || asked != visit || isPolling) return
+        if (!isJoined || asked != visit) return
+        if (isPolling) {
+            // A poll is under way (it waits on the box part of the time). The
+            // newer list is not dropped: it runs as soon as that one ends.
+            nextList = occupants
+            return
+        }
         isPolling = true
         try {
-            val myHex = myDeviceHex.lowercase()
-            val listed = occupants.any { it.devicePubkey.equals(myHex, ignoreCase = true) }
-            when (standing.listed(listed)) {
-                LobbyStanding.Step.DROP -> { drop(DROPPED_MESSAGE); return }
-                LobbyStanding.Step.COME_BACK -> { comeBack(); return }
-                LobbyStanding.Step.STAY -> {}
+            var list: List<NodeLobbyOccupant>? = occupants
+            while (list != null && isJoined && visit == asked) {
+                nextList = null
+                pollOnce(list)
+                list = nextList
             }
-            currentOccupants = occupants
-            val others = occupants
-                .filter { !it.devicePubkey.equals(myHex, ignoreCase = true) }
-                .distinctBy { it.devicePubkey.lowercase() }
-                .take(Lobby.MAX_OCCUPANTS - 1)
-            val wanted = others.map { it.devicePubkey.lowercase() }
-            for (other in others) {
-                val peerHex = other.devicePubkey.lowercase()
-                // They stepped in again since we connected: their app
-                // restarted, and the voice we hold reaches nobody.
-                if (joinTimes.startOver(myHex, peerHex, other.action, other.ts, peers[peerHex]?.engine != null)) {
-                    Log.i(CALL_LOG_TAG, "lobby: $peerHex stepped in again; starting voice over")
-                    disconnect(peerHex)
-                }
-            }
-            for (deviceHex in wanted) {
-                if (peers[deviceHex]?.engine == null) connect(deviceHex, asAnswerer = false)
-            }
-            for (deviceHex in peers.keys.toList()) {
-                if (deviceHex !in wanted) { disconnect(deviceHex); joinTimes.forget(deviceHex) }
-            }
-            ingestSignals()
         } finally {
             isPolling = false
+            nextList = null
         }
+    }
+
+    private suspend fun pollOnce(occupants: List<NodeLobbyOccupant>) {
+        val myHex = myDeviceHex.lowercase()
+        val listed = occupants.any { it.devicePubkey.equals(myHex, ignoreCase = true) }
+        when (standing.listed(listed)) {
+            LobbyStanding.Step.DROP -> { drop(DROPPED_MESSAGE); return }
+            LobbyStanding.Step.COME_BACK -> { comeBack(); return }
+            LobbyStanding.Step.STAY -> {}
+        }
+        currentOccupants = occupants
+        val others = occupants
+            .filter { !it.devicePubkey.equals(myHex, ignoreCase = true) }
+            .distinctBy { it.devicePubkey.lowercase() }
+            .take(Lobby.MAX_OCCUPANTS - 1)
+        val wanted = others.map { it.devicePubkey.lowercase() }
+        for (other in others) {
+            val peerHex = other.devicePubkey.lowercase()
+            // They stepped in again since we connected: their app
+            // restarted, and the voice we hold reaches nobody.
+            if (joinTimes.startOver(myHex, peerHex, other.action, other.ts, peers[peerHex]?.engine != null)) {
+                Log.i(CALL_LOG_TAG, "lobby: $peerHex stepped in again; starting voice over")
+                disconnect(peerHex)
+            }
+        }
+        for (deviceHex in wanted) {
+            if (peers[deviceHex]?.engine == null) connect(deviceHex, asAnswerer = false)
+        }
+        for (deviceHex in peers.keys.toList()) {
+            if (deviceHex !in wanted) { disconnect(deviceHex); joinTimes.forget(deviceHex) }
+        }
+        ingestSignals()
     }
 
     /**

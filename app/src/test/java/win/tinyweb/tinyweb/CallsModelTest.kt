@@ -310,7 +310,9 @@ class CallsModelTest {
         listNobody()
         answers.remove("/a/lobby/signals")
         on { model.lobby.refreshLobbyPresenceSuspending() }
-        assertFalse(state.inLobby)
+        // The 3 s poll may be part way through its own round, waiting on the
+        // box; this list then runs as soon as that round ends.
+        eventually("told I'm out") { !state.inLobby }
         assertEquals(LobbySession.DROPPED_MESSAGE, state.lobbyError)
         eventually("said goodbye") { lobbySteps() == listOf("join", "leave") }
     }

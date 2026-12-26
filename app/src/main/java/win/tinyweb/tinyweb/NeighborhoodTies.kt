@@ -23,6 +23,12 @@ internal interface NeighborhoodTies {
      * [notice], and the answer is true.
      */
     suspend fun askIfLeft(url: String, notice: String): Boolean
+    /**
+     * Runs [work] on the family's own screen's time, not this one's: a
+     * neighborhood's screen closes the moment the family is seen to be out
+     * of it, and what was under way there would stop half done.
+     */
+    suspend fun <T> onTheFamilysTime(work: suspend () -> T): T
     fun reloadMembers(url: String)
     fun reloadFrontDoor()
 }
