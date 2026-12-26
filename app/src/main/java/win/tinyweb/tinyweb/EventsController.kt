@@ -21,6 +21,19 @@ class EventsController internal constructor(private val host: FeatureHost) {
         loadRsvpsForEvents(id, evs)
     }
 
+    /**
+     * The house load's read of the calendar: the events, and the answers
+     * for those not over yet, so the Kitchen can show a dot for one this
+     * person has not answered before anyone opens it. A failed events
+     * read is rethrown for the house load's banner.
+     */
+    internal suspend fun loadEventsThrowing(id: Identity) {
+        val evs = withContext(Dispatchers.IO) { host.client().events(id) }
+        host.update { it.copy(events = evs) }
+        val now = nowSeconds()
+        loadRsvpsForEvents(id, evs.filter { !it.deleted && it.endUnix > now })
+    }
+
     private fun rsvpKey(eventIdHex: String): String = eventIdHex.trim().lowercase()
 
     /** Resolved answers (latest per member) already loaded for one event. */

@@ -105,7 +105,7 @@ class LettingInController internal constructor(private val host: FeatureHost, pr
         if (approver == null) { android.util.Log.e(BLE_LOG_TAG, "join flow: parent pending poll skipped, no approver identity inviteIdPrefix=${invite.take(8)}"); return }
         android.util.Log.i(BLE_LOG_TAG, "join flow: parent pending poll tick, fetching pending list from the family box inviteIdPrefix=${invite.take(8)}")
         val listed = withContext(Dispatchers.IO) { host.client().enrollPendingList(approver) }
-        host.update { it.copy(approvalsCan = listed.can) }
+        host.update { it.copy(approvalsCan = listed.can, joinRequests = listed.rows) }
         val entries = listed.rows
         android.util.Log.i(BLE_LOG_TAG, "join flow: parent pending poll result count=${entries.size} total, statuses=${entries.map { it.status }} inviteIds=${entries.map { it.inviteId?.take(8) }} names=${entries.map { it.displayName }}")
         val matched = entries.filter { it.status == "pending" && it.inviteId?.equals(invite, ignoreCase = true) == true }
@@ -121,6 +121,21 @@ class LettingInController internal constructor(private val host: FeatureHost, pr
         )
         matched.firstOrNull()?.displayName?.let { name ->
             host.update { it.copy(expectedJoinerName = name) }
+        }
+    }
+
+    /**
+     * The house load's read of who is asking to join, so the Front Door
+     * can show a dot before anyone opens it. A failed read says nothing
+     * about who is waiting, so it leaves no requests rather than old ones.
+     */
+    internal suspend fun loadJoinRequests(id: Identity) {
+        try {
+            val listed = withContext(Dispatchers.IO) { host.client().enrollPendingList(id) }
+            host.update { it.copy(approvalsCan = listed.can, joinRequests = listed.rows) }
+        } catch (e: FamilyStoreOpenException) { throw e } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) {
+            android.util.Log.w("TinyWeb", "join requests not read: ${HumanError.detail(e)}")
+            host.update { it.copy(joinRequests = emptyList()) }
         }
     }
 

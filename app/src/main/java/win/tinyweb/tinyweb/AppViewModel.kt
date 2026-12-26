@@ -228,6 +228,8 @@ data class UiState(
     val nearbyJoiners: List<NearbyJoinerUi> = emptyList(),
     val isPresenceApproving: Boolean = false, val approvingAddress: String? = null, val joinApprovalStatus: String? = null,
     val parentInviteId: String? = null, val parentInviteCreatedAt: Long = 0L, val expectedJoinerName: String? = null,
+    /** The box's still-pending requests to join this family (`GET /enroll/pending`), as last read. */
+    val joinRequests: List<win.tinyweb.wire.PendingInfo> = emptyList(),
     // K4: current locations (only members currently sharing), place names, map focus.
     val locations: List<NodeClient.LocationRow> = emptyList(),
     val placeNames: Map<String, String> = emptyMap(),
@@ -1336,6 +1338,13 @@ class AppViewModel(
             },
             // P5: chores and locations are house-only (box 404s them in a clan).
             HouseStep("Chores", idempotent = true) { choreChart.loadChoresThrowing(id) },
+            // What the Kitchen and the Front Door hold for this person, read
+            // here so their dots show in the House.
+            HouseStep("Events", idempotent = true) { calendar.loadEventsThrowing(id) },
+            HouseStep("Join requests", idempotent = true) { if (home == null && !isClan()) lettingIn.loadJoinRequests(id) },
+            HouseStep("Front Door invitations", idempotent = true) {
+                if (home == null && Capability.REPRESENT_FAMILY in _state.value.houseCan) frontDoor.loadFrontDoorInboxInternal(id)
+            },
             HouseStep("Announcements", idempotent = true) { intercom.loadAnnouncementsInternal(id) },
             HouseStep("Locations", idempotent = true) { if (!isClan()) location.loadLocationsThrowing() },
             HouseStep("Missed-call notes", idempotent = true) { if (home == null) missed.refreshMissedNotesThrowing(id) },

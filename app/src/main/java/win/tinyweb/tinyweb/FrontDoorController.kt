@@ -62,7 +62,8 @@ class FrontDoorController internal constructor(private val host: FeatureHost, pr
         host.scope.launch { loadFrontDoorInboxInternal(host.identity() ?: return@launch) }
     }
 
-    private suspend fun loadFrontDoorInboxInternal(id: Identity) {
+    /** Also the house load's read, so the Front Door's dot is there before anyone opens it. */
+    internal suspend fun loadFrontDoorInboxInternal(id: Identity) {
         try {
             val inbox = withContext(Dispatchers.IO) { ties.clientAt(ties.primaryBase()).frontDoorInbox(id) }
             host.update { it.copy(frontDoorInbox = inbox, frontDoorInboxError = null) }
