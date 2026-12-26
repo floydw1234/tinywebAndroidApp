@@ -189,7 +189,7 @@ class FamilyWriteQueue {
  * separator characters in present free-text fields (after splitting, only
  * `\r` can survive to that check), so a loaded family can always be
  * re-encoded. The dismissed
- * announcement id owns index 25, kind index 26 and the cached household
+ * announcement id owns index 25 (base64, so it may hold anything), kind index 26 and the cached household
  * name index 27: lines without them load with the defaults, and saves
  * always write all three. Neighborhoods own index 28, written only when
  * there are any, so a family without one keeps the line it always had.
@@ -197,6 +197,7 @@ class FamilyWriteQueue {
 object FamilyLineCodec {
     private const val SEP = "|"
     private const val FIELD_COUNT = 29
+    private const val DISMISSED_B64 = "b64:"
     private val LOCATION_MODES = setOf(LocationModes.OFF, LocationModes.WHILE_USING, LocationModes.ALWAYS)
 
     fun encode(f: Family): String {
@@ -223,7 +224,7 @@ object FamilyLineCodec {
             MissedCallNotesCodec.encode(f.missedCalls),
             optText("tlsCertSha256", f.tlsCertSha256),
             if (f.hasJoinedLobbyOnce) "1" else "0",
-            optText("dismissedAnnouncementId", f.dismissedAnnouncementId),
+            dismissedIdText(f.dismissedAnnouncementId),
             f.kind.wire,
             optText("householdName", f.householdName),
             neighborhoodsText(f.neighborhoods),
@@ -264,11 +265,31 @@ object FamilyLineCodec {
             missedCalls = p.getOrNull(22)?.let { MissedCallNotesCodec.decode(it) } ?: mutableMapOf(),
             tlsCertSha256 = optField(p, 23, "tlsCertSha256"),
             hasJoinedLobbyOnce = optBoolField("hasJoinedLobbyOnce", p.getOrNull(24), false),
-            dismissedAnnouncementId = optField(p, 25, "dismissedAnnouncementId"),
+            dismissedAnnouncementId = dismissedIdField(p.getOrNull(25)),
             kind = kindField(p.getOrNull(26)),
             householdName = optField(p, 27, "householdName"),
             neighborhoods = neighborhoods(p.getOrNull(28)),
         )
+    }
+
+    /**
+     * The closed announcement's id is any text: the app makes it from
+     * "member|createdAt|text" when the box sends none, so it holds `|` and
+     * may hold line breaks. It is saved as [DISMISSED_B64] + base64. A
+     * value without that start is a line saved before Dec 26 and loads as
+     * it was (always plain text, since those saves refused separators).
+     */
+    private fun dismissedIdText(value: String?): String =
+        value?.let { DISMISSED_B64 + java.util.Base64.getEncoder().encodeToString(it.toByteArray(Charsets.UTF_8)) } ?: ""
+
+    private fun dismissedIdField(raw: String?): String? {
+        if (raw.isNullOrEmpty()) return null
+        if (!raw.startsWith(DISMISSED_B64)) return textField("dismissedAnnouncementId", raw)
+        return try {
+            String(java.util.Base64.getDecoder().decode(raw.removePrefix(DISMISSED_B64)), Charsets.UTF_8)
+        } catch (e: IllegalArgumentException) {
+            malformed("dismissedAnnouncementId", "not valid base64")
+        }
     }
 
     private fun lastEnteredText(entered: Map<String, Long>): String =

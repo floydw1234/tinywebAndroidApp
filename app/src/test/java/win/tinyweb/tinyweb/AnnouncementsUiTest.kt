@@ -135,10 +135,10 @@ class AnnouncementsUiTest {
     assertTrue(post.contains("HumanError.forThrowable(e)"))
     assertTrue(vmFunction(vm, "dismissHouseAnnouncement").contains("dismissedAnnouncementId = announcement.id"))
     assertTrue(vm.contains("houseAnnouncementBanner(state.announcements, host.family()?.dismissedAnnouncementId)"))
-    // Dismissed id lives on the Family record, appended at the end of its format.
+    // Dismissed id lives on the Family record at index 25, saved as base64 (see DismissedAnnouncementSaveTest).
     val store = source("FamilyStore.kt")
     assertTrue(store.contains("dismissedAnnouncementId"))
-    assertTrue(store.contains("optField(p, 25"))
+    assertTrue(store.contains("dismissedIdField(p.getOrNull(25))"))
   }
 
   @Test
