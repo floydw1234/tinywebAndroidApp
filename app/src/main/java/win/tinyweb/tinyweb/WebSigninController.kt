@@ -10,10 +10,21 @@ import win.tinyweb.wire.WebSignin
 /**
  * Signing in on a computer with this phone: the computer's QR code is
  * scanned, the person is shown what is asking and says yes, and this phone
- * signs a pass for that computer's key with the member key. The computer
- * can then add movies to the Living Room for thirty days, or until it is
- * signed out here.
+ * signs a pass for that computer's key with the member key, for what the
+ * computer asked and the person was shown ([WebPassScope]). It lasts
+ * thirty days, or until it is signed out here.
  */
+/** What the phone says once a computer is in. */
+internal object WebSigninWords {
+    fun signedIn(request: win.tinyweb.wire.WebSigninRequest): String {
+        val who = request.label.ifBlank { "The computer" }
+        return when (request.scope) {
+            win.tinyweb.wire.WebPassScope.LIVING_ROOM_UPLOADS -> "$who is signed in. It can add to the Living Room for 30 days."
+            win.tinyweb.wire.WebPassScope.HOUSEHOLD -> "$who is signed in. It can use the Kitchen, the Game Room and the Living Room for 30 days."
+        }
+    }
+}
+
 class WebSigninController internal constructor(private val host: FeatureHost) {
 
     /** A scanned sign-in code: kept for the person to confirm, or refused with the reason. */
@@ -21,6 +32,8 @@ class WebSigninController internal constructor(private val host: FeatureHost) {
         val request = WebSignin.parse(raw)
         val family = host.identity()
         val refusal = when {
+            request == null && WebSignin.asksForUnknownScope(raw) ->
+                "That computer is asking for something this version of TinyWeb can't give. Update TinyWeb on this phone, then scan again."
             request == null -> "That isn't a complete sign-in code. Show a new one on the computer and scan it again."
             family == null || !family.enrolled -> "Join a family on this phone before signing in on a computer."
             !WebSignin.isForBox(request, family.nodeBaseUrl) ->
@@ -48,7 +61,7 @@ class WebSigninController internal constructor(private val host: FeatureHost) {
         ) { id ->
             val body = WebSignin.approveBody(id, request, nowSeconds())
             withContext(Dispatchers.IO) { host.client().approveWebSignin(id, body) }
-            host.update { it.copy(notice = "${request.label} is signed in. It can add to the Living Room for 30 days.") }
+            host.update { it.copy(notice = WebSigninWords.signedIn(request)) }
             loadNow(id)
         }
     }

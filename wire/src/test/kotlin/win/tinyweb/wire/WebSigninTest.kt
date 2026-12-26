@@ -21,6 +21,14 @@ class WebSigninTest {
         assertEquals("68ff548c0681cb8d2194c90d120bf47a849abd21a87a8c8193a8cc2f57716d7d", Hex.encode(digest))
     }
 
+    @Test fun theHouseholdPassDigestIsTheBoxsAndThePagesVector() {
+        // Pinned in rust/src/api/tests.rs and webui/src/utils/webSession.test.ts too.
+        val digest = WebSignin.passDigest(
+            ByteArray(32) { 3 }, ByteArray(32) { 1 }, "household", "Firefox on Linux", 1_800_000_000L, 1_802_592_000L,
+        )
+        assertEquals("8680ad89f89ffa16f8f5c96997f2268575551847c27e6cb686f15e85a265ca31", Hex.encode(digest))
+    }
+
     @Test fun aSignInCodeNamesItsBoxRequestKeyAndLabel() {
         assertTrue(WebSignin.isSigninCode(code))
         val request = WebSignin.parse(code)!!
@@ -61,7 +69,43 @@ class WebSigninTest {
     }
 
     @Test fun passesAreRead() {
-        val rows = WebSignin.parsePasses("""{"passes":[{"browser_pubkey":"$browserHex","label":"Chrome on Mac","scope":"living-room-uploads","issued_at":5,"expires_at":9}]}""")
-        assertEquals(listOf(WebPassRow(browserHex, "Chrome on Mac", 5, 9)), rows)
+        val rows = WebSignin.parsePasses("""{"passes":[{"browser_pubkey":"$browserHex","label":"Chrome on Mac","scope":"living-room-uploads","issued_at":5,"expires_at":9},{"browser_pubkey":"$browserHex","label":"Edge","scope":"household","issued_at":5,"expires_at":9},{"browser_pubkey":"$browserHex","label":"Later","scope":"something-new","issued_at":5,"expires_at":9}]}""")
+        assertEquals(
+            listOf(
+                WebPassRow(browserHex, "Chrome on Mac", 5, 9, WebPassScope.LIVING_ROOM_UPLOADS),
+                WebPassRow(browserHex, "Edge", 5, 9, WebPassScope.HOUSEHOLD),
+                // Still listed, so it can be signed out.
+                WebPassRow(browserHex, "Later", 5, 9, null),
+            ),
+            rows,
+        )
+    }
+
+    @Test fun aCodeAsksForTheWholeHouseByName() {
+        // A code from the first pages names no scope and asks for uploads.
+        assertEquals(WebPassScope.LIVING_ROOM_UPLOADS, WebSignin.parse(code)!!.scope)
+        assertEquals(WebPassScope.HOUSEHOLD, WebSignin.parse("$code&scope=household")!!.scope)
+        assertEquals(WebPassScope.LIVING_ROOM_UPLOADS, WebSignin.parse("$code&scope=living-room-uploads")!!.scope)
+        // A scope this phone doesn't know is never signed as another.
+        assertNull(WebSignin.parse("$code&scope=everything"))
+        assertNull(WebSignin.parse("$code&scope="))
+    }
+
+    @Test fun theHouseholdPassIsSignedForTheHouseholdScope() {
+        val id = Identity.generate("Will")
+        val request = WebSignin.parse("$code&scope=household")!!
+        val body = WebSignin.approveBody(id, request, 1_800_000_000L)
+        assertEquals("household", NodeClient.extractJsonString(body, "scope"))
+        val expires = NodeClient.extractJsonLong(body, "expires_at")!!
+        val digest = WebSignin.passDigest(id.memberPubkey, Hex.decode(browserHex), "household", "Chrome on Mac", 1_800_000_000L, expires)
+        assertTrue(Crypto.ed25519Verify(Hex.decode(NodeClient.extractJsonString(body, "signature")!!), digest, id.memberPubkey))
+    }
+
+    @Test fun thePersonIsToldWhatTheComputerCanAndCantDo() {
+        val house = WebPassScope.HOUSEHOLD
+        for (room in listOf("Kitchen", "Game Room", "Living Room")) assertTrue(room, house.canDo.contains(room))
+        for (never in listOf("messages", "photos", "calls", "let anyone or any phone into the family")) assertTrue(never, house.cannotDo.contains(never))
+        assertTrue(WebPassScope.LIVING_ROOM_UPLOADS.canDo.contains("movies and shows"))
+        assertTrue(WebPassScope.LIVING_ROOM_UPLOADS.cannotDo.contains("messages"))
     }
 }

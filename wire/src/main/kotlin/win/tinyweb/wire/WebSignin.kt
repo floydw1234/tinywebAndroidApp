@@ -3,12 +3,51 @@ package win.tinyweb.wire
 import java.net.URI
 import java.net.URLDecoder
 
+/**
+ * What a computer may do once let in (the box's `webpass::Scope`). No
+ * scope reaches anything encrypted, and none lets a person or a phone
+ * into the family: the box refuses those routes to every computer.
+ */
+enum class WebPassScope(val wire: String) {
+    /** Add movies and shows to the Living Room. */
+    LIVING_ROOM_UPLOADS("living-room-uploads"),
+    /** The Kitchen, the Game Room and the Living Room, without what is encrypted. */
+    HOUSEHOLD("household");
+
+    /** What the computer will be able to do, in plain words, for the person to confirm. */
+    val canDo: String
+        get() = when (this) {
+            LIVING_ROOM_UPLOADS -> "It can add movies and shows to the Living Room."
+            HOUSEHOLD -> "It can do what you do in the Kitchen, the Game Room and the Living Room: events and answers, chores, house announcements, games and their chat, movies and shows, the TV and couch chat."
+        }
+
+    /** What it can never do, in plain words. */
+    val cannotDo: String
+        get() = when (this) {
+            LIVING_ROOM_UPLOADS -> "It can't read your messages."
+            HOUSEHOLD -> "It can't read your messages or group chats, see family photos, make calls, or let anyone or any phone into the family."
+        }
+
+    /** A short name for a computer signed in now. */
+    val shortName: String
+        get() = when (this) {
+            LIVING_ROOM_UPLOADS -> "Living Room uploads"
+            HOUSEHOLD -> "Kitchen, Game Room and Living Room"
+        }
+
+    companion object {
+        fun fromWire(text: String?): WebPassScope? = entries.firstOrNull { it.wire == text }
+    }
+}
+
 /** A browser asking to be let in, as its QR code names it. */
 data class WebSigninRequest(
     val box: String,
     val requestIdHex: String,
     val browserPubkeyHex: String,
     val label: String,
+    /** What it asks to do; a code that names nothing asks for uploads, as the first pages did. */
+    val scope: WebPassScope = WebPassScope.LIVING_ROOM_UPLOADS,
 )
 
 /** A browser this member let in and has not taken back (GET /web/passes). */
@@ -17,19 +56,21 @@ data class WebPassRow(
     val label: String,
     val issuedAt: Long,
     val expiresAt: Long,
+    /** Null for a scope this phone does not know; it is still listed, so it can be signed out. */
+    val scope: WebPassScope? = WebPassScope.LIVING_ROOM_UPLOADS,
 )
 
 /**
  * Sign in on a computer with this phone (the box's webpass module; the
  * page's utils/webSignin.ts). The computer shows a QR code naming its box,
  * a request and its own key. This phone, which alone holds the member key,
- * signs a web pass for exactly that key: thirty days of adding to the
- * Living Room, nothing else. The phone never connects to an address the
- * QR names; the box only tells which family the computer is signing into.
+ * signs a web pass for exactly that key, for thirty days, for what the
+ * code asks ([WebPassScope]) and the person confirmed. The phone never
+ * connects to an address the QR names; the box only tells which family
+ * the computer is signing into.
  */
 object WebSignin {
     const val QR_PREFIX = "tinyweb://web-signin?"
-    const val SCOPE = "living-room-uploads"
     const val PASS_SECONDS = 30L * 24 * 60 * 60
     private const val MAX_LABEL_BYTES = 80
 
@@ -51,7 +92,17 @@ object WebSignin {
         if (!isHex(request, 16) || !isHex(browser, 32)) return null
         if (label.toByteArray(Charsets.UTF_8).size > MAX_LABEL_BYTES || label.any { it.isISOControl() }) return null
         if (origin(box) == null) return null
-        return WebSigninRequest(box, request, browser, label)
+        // A scope this phone does not know is not signed as something else.
+        val scope = if (fields.containsKey("scope")) WebPassScope.fromWire(fields["scope"]) ?: return null else WebPassScope.LIVING_ROOM_UPLOADS
+        return WebSigninRequest(box, request, browser, label, scope)
+    }
+
+    /** Whether a sign-in code asks for something this phone does not know how to grant. */
+    fun asksForUnknownScope(raw: String): Boolean {
+        val text = raw.trim()
+        if (!text.startsWith(QR_PREFIX)) return false
+        val scope = text.removePrefix(QR_PREFIX).split('&').firstOrNull { it.startsWith("scope=") } ?: return false
+        return WebPassScope.fromWire(URLDecoder.decode(scope.removePrefix("scope="), "UTF-8")) == null
     }
 
     private fun isHex(text: String, bytes: Int): Boolean =
@@ -105,11 +156,12 @@ object WebSignin {
     /** POST /web/signin/approve body: the pass, signed with the member key. */
     fun approveBody(identity: Identity, request: WebSigninRequest, issuedAt: Long): String {
         val expiresAt = issuedAt + PASS_SECONDS
-        val digest = passDigest(identity.memberPubkey, Hex.decode(request.browserPubkeyHex), SCOPE, request.label, issuedAt, expiresAt)
+        val scope = request.scope.wire
+        val digest = passDigest(identity.memberPubkey, Hex.decode(request.browserPubkeyHex), scope, request.label, issuedAt, expiresAt)
         val signature = Crypto.ed25519Sign(digest, identity.memberSecret)
         val esc = NodeClient::jsonEscapeValue
         return "{\"request_id\":\"${request.requestIdHex}\",\"browser_pubkey\":\"${request.browserPubkeyHex}\"," +
-            "\"scope\":\"$SCOPE\",\"label\":\"${esc(request.label)}\",\"issued_at\":$issuedAt," +
+            "\"scope\":\"$scope\",\"label\":\"${esc(request.label)}\",\"issued_at\":$issuedAt," +
             "\"expires_at\":$expiresAt,\"signature\":\"${Hex.encode(signature)}\"}"
     }
 
@@ -120,6 +172,7 @@ object WebSignin {
                 label = NodeClient.extractJsonString(obj, "label") ?: "",
                 issuedAt = NodeClient.extractJsonLong(obj, "issued_at") ?: 0L,
                 expiresAt = NodeClient.extractJsonLong(obj, "expires_at") ?: return@mapNotNull null,
+                scope = WebPassScope.fromWire(NodeClient.extractJsonString(obj, "scope")),
             )
         }
 }

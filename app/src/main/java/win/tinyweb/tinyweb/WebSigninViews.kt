@@ -36,7 +36,7 @@ internal fun WebSigninCard(vm: AppViewModel, s: UiState) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Sign in on a computer", fontWeight = FontWeight.SemiBold)
             Text(
-                "Open the Living Room upload page on a computer, then scan the code it shows. The computer can add movies and shows for 30 days. It can't read messages.",
+                "Open your family's TinyWeb page on a computer, then scan the code it shows. You'll see what the computer is asking to do before you say yes. A computer can never read messages or let anyone into the family.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -50,7 +50,11 @@ internal fun WebSigninCard(vm: AppViewModel, s: UiState) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text(pass.label.ifBlank { "A computer" })
-                        Text("Signed in until ${dayText(pass.expiresAt)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(
+                            listOfNotNull(pass.scope?.shortName, "signed in until ${dayText(pass.expiresAt)}").joinToString(" · ").replaceFirstChar { it.uppercase() },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
                     TextButton(onClick = { vm.webSignin.signOut(pass) }) { Text("Sign out") }
                 }
@@ -66,7 +70,8 @@ internal fun WebSigninCard(vm: AppViewModel, s: UiState) {
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("${request.label.ifBlank { "A computer" }} wants to sign in as you to $familyName until ${dayText(nowSeconds() + WebSignin.PASS_SECONDS)}.")
-                    Text("It can add movies and shows to the Living Room. It can't read your messages.")
+                    Text(request.scope.canDo)
+                    Text(request.scope.cannotDo)
                     Text("Only say yes if you just opened the sign-in page on a computer in front of you.", fontWeight = FontWeight.SemiBold)
                 }
             },
