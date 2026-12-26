@@ -416,20 +416,6 @@ class GamesController internal constructor(private val host: FeatureHost, privat
         return Hex.decode(hex)
     }
 
-    /** Lock in a fresh salt: store it locally, then post
-     *  its commitment hash. The salt itself stays secret
-     *  until both sides are locked in. */
-    fun commitCrazyEights(game: FoldedGame) = host.run {
-        val id = host.signedIn()
-        val salt = ByteArray(32) { kotlin.random.Random.nextInt(0, 256).toByte() }
-        eightsPrefs().edit().putString(FamilyStateManifest.crazySaltKey(id.memberHex(), game.gameIdHex), Hex.encode(salt)).apply()
-        val hash = CrazyEights.saltCommitment(
-            Hex.decode(game.gameIdHex), id.memberPubkey, salt,
-        )
-        postGameRecord(game, "move", CrazyEights.encodeCommit(hash))
-        refreshNow()
-    }
-
     fun playCrazyCard(game: FoldedGame, card: Int, declaredSuit: Int?) = host.run {
         postGameRecord(game, "move", CrazyEights.encodePlay(card, declaredSuit))
         refreshNow()
@@ -446,18 +432,36 @@ class GamesController internal constructor(private val host: FeatureHost, privat
     }
 
     /**
-     * Once both salts are locked in, revealing mine is
-     * safe — neither side can change theirs anymore — so
-     * the phone posts the reveal on its own during the
-     * game refresh. Returns true when it posted, so the
-     * caller leaves the finish record for the next refresh.
+     * The shuffle runs itself while the game is open: this phone
+     * locks in a fresh salt (kept only here, under the family's
+     * key, the same key [crazySalt] reads) and posts its
+     * commitment; once both are locked in, revealing it is safe —
+     * neither side can change theirs anymore — so it posts the
+     * reveal. A salt stored before a commit that never landed is
+     * reused, never replaced, so the commitment always matches
+     * what this phone will reveal. Returns true when it posted,
+     * so the caller leaves the finish record for the next refresh.
      */
     private suspend fun maybeCrazyEightsDuties(game: FoldedGame): Boolean {
         val ce = game.crazyEights ?: return false
-        val meHex = host.identity()?.memberHex() ?: return false
-        val mySeat = game.players.indexOfFirst { it.equals(meHex, ignoreCase = true) }
+        if (ce.cheatSeat != null) return false
+        val id = host.identity() ?: return false
+        val mySeat = game.players.indexOfFirst { it.equals(id.memberHex(), ignoreCase = true) }
         if (mySeat < 0) return false
-        if (ce.commits[0] == null || ce.commits[1] == null) return false
+        if (ce.commits[mySeat] == null) {
+            val familyId = host.family()?.id ?: return false
+            val salt = crazySalt(game.gameIdHex) ?: ByteArray(32).also { fresh ->
+                java.security.SecureRandom().nextBytes(fresh)
+                val stored = eightsPrefs().edit()
+                    .putString(FamilyStateManifest.crazySaltKey(familyId, game.gameIdHex), Hex.encode(fresh))
+                    .commit()
+                check(stored) { "Couldn't keep this phone's half of the shuffle." }
+            }
+            val hash = CrazyEights.saltCommitment(Hex.decode(game.gameIdHex), id.memberPubkey, salt)
+            postGameRecord(game, "move", CrazyEights.encodeCommit(hash))
+            return true
+        }
+        if (ce.commits.any { it == null }) return false
         if (ce.salts[mySeat] != null) return false
         val salt = crazySalt(game.gameIdHex) ?: return false
         postGameRecord(game, "move", CrazyEights.encodeReveal(salt))

@@ -10,12 +10,10 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Draw
-import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.ui.Alignment
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -67,8 +65,8 @@ private fun EightsCardFace(card: Int, large: Boolean) {
 }
 
 /**
- * Crazy Eights: lock in a shuffle salt, watch the deck
- * get dealt from both salts, then play your hand. Only
+ * Crazy Eights: the phones shuffle together on their own,
+ * then you play your hand. Only
  * your own cards are shown — the other hand is a count.
  */
 @Composable
@@ -82,40 +80,27 @@ internal fun CrazyEightsBoard(vm: AppViewModel, s: UiState, g: win.tinyweb.wire.
         if (cheat != null) {
             Text(
                 if (cheat == mySeat) {
-                    "Your revealed salt did not match your lock-in — the win goes to them."
+                    "Your phone's shuffle didn't check out, so the win goes to them."
                 } else {
-                    "Their revealed salt did not match their lock-in — the win is yours."
+                    "Their shuffle didn't check out, so the win is yours."
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.error,
             )
         } else if (!ce.dealt) {
-            if (mySeat >= 0 && ce.commits[mySeat] == null) {
-                Text(
-                    "Nobody deals this deck. You and your opponent each lock in a secret salt, then the deck is shuffled from both together — neither of you picked it, and neither of you can change yours after seeing theirs.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Button(onClick = { vm.games.commitCrazyEights(g) }, modifier = Modifier.fillMaxWidth()) {
-                    IconText(Icons.Filled.Lock, "Lock in my salt")
-                }
-            } else if (ce.commits.any { it == null }) {
-                Text(
-                    "Waiting for them to lock in their salt…",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            } else if (mySeat >= 0 && ce.salts[mySeat] == null && vm.games.crazySalt(g.gameIdHex) == null) {
-                Text(
-                    "This phone committed a salt but no longer has it — the deck can never be dealt. Resigning is the clean exit.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            } else {
-                Text(
-                    "Both salts are in — dealing the deck…",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
+            // The shuffle runs itself in the background (GamesController's
+            // duties); nobody needs to know about salts.
+            val lost = mySeat >= 0 && ce.commits[mySeat] != null && ce.salts[mySeat] == null &&
+                vm.games.crazySalt(g.gameIdHex) == null
+            Text(
+                when {
+                    lost -> "This phone lost its half of the shuffle, so these cards can't be dealt. Resigning is the clean exit."
+                    mySeat >= 0 && ce.commits[1 - mySeat] == null -> "Waiting for them to open the game…"
+                    else -> "Shuffling the deck…"
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         } else {
             val seat = if (mySeat >= 0) mySeat else 0
             val other = 1 - seat
@@ -189,7 +174,9 @@ internal fun CrazyEightsBoard(vm: AppViewModel, s: UiState, g: win.tinyweb.wire.
                 }
             }
             if (ce.turnSeat == seat && ce.playableCards(seat).isEmpty()) {
-                if (ce.stock.isNotEmpty()) {
+                // An empty stock is refilled from the pile as part of the
+                // draw; passing is only for when nothing is left to shuffle.
+                if (ce.canDraw) {
                     OutlinedButton(onClick = { vm.games.drawCrazyCard(g) }, modifier = Modifier.fillMaxWidth()) {
                         IconText(Icons.Filled.Add, "Draw a card")
                     }

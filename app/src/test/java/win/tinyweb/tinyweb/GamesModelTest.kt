@@ -178,25 +178,23 @@ class GamesModelTest {
     }
 
     @Test
-    fun theCrazyEightsSaltStaysOnThisPhoneAndIsShownOnceBothAreIn() {
+    fun theCrazyEightsSaltIsLockedInOnItsOwnStaysOnThisPhoneAndIsShownOnceBothAreIn() {
         val setout = row(0, "setout", me.id, "crazyeights")
         answers["/a/games"] = """{"records":[$setout]}"""
         val model = model()
         model.games.openGame(table)
-        eventually("shown") { model.state.value.games.isNotEmpty() }
-        assertNull(model.games.crazySalt(table))
-        model.games.commitCrazyEights(model.state.value.games.single())
+        // Nobody presses anything: opening the game locks the salt in.
         eventually("committed") { posted().isNotEmpty() }
         val salt = checkNotNull(model.games.crazySalt(table))
         val mine = CrazyEights.saltCommitment(Hex.decode(table), Hex.decode(me.id), salt)
-        assertArrayEquals(CrazyEights.encodeCommit(mine), posted().single().payload)
+        // Asking again before the box shows the commit reuses the same salt.
+        assertTrue(posted().all { it.payload.contentEquals(CrazyEights.encodeCommit(mine)) })
 
         val theirs = CrazyEights.saltCommitment(Hex.decode(table), Hex.decode(other), ByteArray(32) { 7 })
         answers["/a/games"] = """{"records":[$setout,${row(1, "move", me.id, payload = CrazyEights.encodeCommit(mine))},""" +
             """${row(2, "move", other, payload = CrazyEights.encodeCommit(theirs))}]}"""
         model.games.refresh()
-        eventually("revealed") { posted().size > 1 }
-        assertArrayEquals(CrazyEights.encodeReveal(salt), posted()[1].payload)
+        eventually("revealed") { posted().any { it.payload.contentEquals(CrazyEights.encodeReveal(salt)) } }
     }
 
     /** The room asks again every three seconds, and stops when the person leaves it. */
