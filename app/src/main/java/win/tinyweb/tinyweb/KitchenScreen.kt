@@ -64,10 +64,12 @@ internal fun KitchenScreen(vm: AppViewModel, s: UiState) {
             }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         } }
         if (ClanSpaces.showsChores(vm.isClan())) ChoreChartSection(vm, s)
+        val attention = s.attention()
         s.events.forEach { e ->
             key(e.eventIdHex) {
                 Card(onClick = { detailEvent = e }, modifier = Modifier.fillMaxWidth()) { Column(Modifier.padding(12.dp)) {
-                    Text(e.title, fontWeight = FontWeight.SemiBold); Text("${fmtEvent(e.startUnix)} → ${fmtEvent(e.endUnix)}")
+                    TitleWithDot(e.title, NeedsYou.ANSWER.takeIf { attention.awaitsAnswer(e) })
+                    Text("${fmtEvent(e.startUnix)} → ${fmtEvent(e.endUnix)}")
                     if (e.location.isNotEmpty()) Text(e.location, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     EventRsvpSection(vm, s, e)
                 } }

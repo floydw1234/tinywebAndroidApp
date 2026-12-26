@@ -44,6 +44,7 @@ import win.tinyweb.wire.Capability
 @Composable
 internal fun ChoreChartSection(vm: AppViewModel, s: UiState) {
     var showAddChore by remember { mutableStateOf(false) }
+    val attention = s.attention()
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -61,7 +62,7 @@ internal fun ChoreChartSection(vm: AppViewModel, s: UiState) {
                 else -> {
                     s.choresError?.let { Text("Couldn't refresh the chart: $it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
                     s.chores.forEachIndexed { index, chore ->
-                        ChoreRow(vm, s, chore)
+                        ChoreRow(vm, s, chore, toConfirm = attention.awaitsConfirmation(chore))
                         if (index != s.chores.lastIndex) HorizontalDivider()
                     }
                 }
@@ -73,11 +74,11 @@ internal fun ChoreChartSection(vm: AppViewModel, s: UiState) {
 
 /** One chore on the chart, with the action the viewer may take. */
 @Composable
-private fun ChoreRow(vm: AppViewModel, s: UiState, chore: NodeChore) {
+private fun ChoreRow(vm: AppViewModel, s: UiState, chore: NodeChore, toConfirm: Boolean) {
     val posting = s.chorePostingIds.contains(chore.choreId)
     Column(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(chore.title, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+            TitleWithDot(chore.title, NeedsYou.CONFIRM.takeIf { toConfirm }, modifier = Modifier.weight(1f))
             if (Capability.MANAGE in s.choresCan) {
                 IconButton(onClick = { vm.choreChart.deleteChore(chore) }, enabled = !posting) {
                     Icon(Icons.Filled.Delete, contentDescription = "Delete ${chore.title}")

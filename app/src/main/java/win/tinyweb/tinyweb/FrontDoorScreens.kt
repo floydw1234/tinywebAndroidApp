@@ -136,6 +136,7 @@ private fun FrontDoorInboxCard(vm: AppViewModel, s: UiState, showsMessages: Bool
     LaunchedEffect(Unit) { vm.frontDoor.loadFrontDoorInbox() }
     val incoming = s.frontDoorInbox?.incoming.orEmpty()
     val outgoing = s.frontDoorInbox?.outgoing.orEmpty()
+    val attention = s.attention()
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Founder inbox", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
@@ -145,7 +146,7 @@ private fun FrontDoorInboxCard(vm: AppViewModel, s: UiState, showsMessages: Bool
             if (incoming.isEmpty() && outgoing.isEmpty()) Text("No invitations yet.", color = MaterialTheme.colorScheme.onSurfaceVariant)
             incoming.forEach { invite ->
                 val answers = InviteAnswers.of(invite)
-                FrontDoorInviteRow(invite, received = true)
+                FrontDoorInviteRow(invite, received = true, needsYou = NeedsYou.ANSWER.takeIf { attention.awaitsAnswer(invite) })
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     answers.accept?.let { Button(onClick = { vm.frontDoor.acceptFrontDoorInvite(invite) }, enabled = !s.isFoundingBusy) { Text(it) } }
                     answers.decline?.let { OutlinedButton(onClick = { vm.frontDoor.declineFrontDoorInvite(invite) }, enabled = !s.isFoundingBusy) { Text(it) } }
@@ -153,7 +154,7 @@ private fun FrontDoorInboxCard(vm: AppViewModel, s: UiState, showsMessages: Bool
             }
             if (outgoing.isNotEmpty()) Text("Sent", fontWeight = FontWeight.SemiBold)
             outgoing.forEach { invite ->
-                FrontDoorInviteRow(invite, received = false)
+                FrontDoorInviteRow(invite, received = false, needsYou = NeedsYou.APPROVAL.takeIf { attention.awaitsApproval(invite) })
                 if (invite.awaitsFounder) {
                     Button(onClick = { vm.frontDoor.approveFamily(invite) }, enabled = !s.isFoundingBusy) { Text("Approve ${invite.invitedHouseholdName ?: "this family"}") }
                 }
@@ -163,11 +164,11 @@ private fun FrontDoorInboxCard(vm: AppViewModel, s: UiState, showsMessages: Bool
 }
 
 @Composable
-private fun FrontDoorInviteRow(invite: win.tinyweb.wire.FrontDoorInvite, received: Boolean) {
+private fun FrontDoorInviteRow(invite: win.tinyweb.wire.FrontDoorInvite, received: Boolean, needsYou: String?) {
     val caption = MaterialTheme.typography.bodySmall
     val quiet = MaterialTheme.colorScheme.onSurfaceVariant
     Column {
-        Text(invite.neighborhoodName, fontWeight = FontWeight.SemiBold)
+        TitleWithDot(invite.neighborhoodName, needsYou)
         invite.memberFamilies.firstOrNull()?.let { Text("Founding family: ${it.householdName}", style = caption, color = quiet) }
         if (invite.memberFamilies.size > 1) Text("Member families: ${invite.memberFamilies.joinToString(", ") { it.householdName }}", style = caption, color = quiet)
         inviteStatusText(invite, received)?.let { Text(it, style = caption) }

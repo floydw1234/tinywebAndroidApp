@@ -97,7 +97,7 @@ private fun GameKindMark(gameKind: String) {
 }
 
 @Composable
-private fun GameTableRow(vm: AppViewModel, s: UiState, g: win.tinyweb.wire.FoldedGame) {
+private fun GameTableRow(vm: AppViewModel, s: UiState, g: win.tinyweb.wire.FoldedGame, yourTurn: Boolean) {
     val names = g.players.map { hex ->
         s.members.firstOrNull { it.pubkeyHex.equals(hex, true) }?.username ?: "Someone"
     }
@@ -111,7 +111,7 @@ private fun GameTableRow(vm: AppViewModel, s: UiState, g: win.tinyweb.wire.Folde
         ) {
             GameKindMark(g.gameKind)
             Column(Modifier.weight(1f)) {
-                Text(gameKindTitle(g.gameKind), fontWeight = FontWeight.SemiBold, maxLines = 1)
+                TitleWithDot(gameKindTitle(g.gameKind), NeedsYou.YOUR_TURN.takeIf { yourTurn }, maxLines = 1)
                 Text(names.joinToString(" vs "), style = MaterialTheme.typography.bodyMedium, maxLines = 1)
                 Text(gameStatusText(s, g), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
@@ -171,7 +171,8 @@ internal fun GameRoomScreen(vm: AppViewModel, s: UiState) {
         if (onTable.isEmpty()) {
             Text("No games on the table right now. Set one out and someone will wander over.")
         }
-        onTable.forEach { g -> GameTableRow(vm, s, g) }
+        val attention = s.attention()
+        onTable.forEach { g -> GameTableRow(vm, s, g, yourTurn = attention.isYourTurn(g)) }
         Text("Game shelf", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
         Text(
             "Tap one to set it out",

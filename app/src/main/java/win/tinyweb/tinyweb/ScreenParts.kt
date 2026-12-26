@@ -26,6 +26,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import java.text.SimpleDateFormat
@@ -118,14 +123,51 @@ internal fun GlassRoomCard(onClick: () -> Unit, modifier: Modifier = Modifier, c
     Column(modifier.glass(RoundedCornerShape(24.dp)).clickable(onClick = onClick).padding(14.dp), content = content)
 }
 
-/** One full-width room card: icon, name, what is in it. */
+/** One full-width room card: icon, name, what is in it, and a dot when something in it needs you ([needsYou] says what). */
 @Composable
-internal fun RoomRow(icon: ImageVector, title: String, subtitle: String, onClick: () -> Unit) {
+internal fun RoomRow(icon: ImageVector, title: String, subtitle: String, needsYou: String? = null, onClick: () -> Unit) {
     GlassRoomCard(onClick = onClick, modifier = Modifier.fillMaxWidth()) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Icon(icon, contentDescription = null, modifier = Modifier.size(28.dp))
-            Column(Modifier.weight(1f)) { Text(title, fontWeight = FontWeight.SemiBold); Text(subtitle) }
+            Column(Modifier.weight(1f)) { TitleWithDot(title, needsYou); Text(subtitle) }
             Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
+}
+
+/**
+ * The dot that says something still needs you, on a room and on the
+ * thing inside it. [description] says what, for TalkBack. Whether it
+ * shows is [Attention]'s to say, never the screen's.
+ */
+@Composable
+internal fun AttentionDot(description: String, modifier: Modifier = Modifier) {
+    Box(
+        modifier.size(10.dp).background(MaterialTheme.colorScheme.primary, CircleShape)
+            .semantics { contentDescription = description },
+    )
+}
+
+/** A bold title with the [AttentionDot] after it while [needsYou] (what needs you) is set. */
+@Composable
+internal fun TitleWithDot(title: String, needsYou: String?, modifier: Modifier = Modifier, maxLines: Int = Int.MAX_VALUE) {
+    Row(modifier, verticalAlignment = Alignment.CenterVertically) {
+        Text(title, fontWeight = FontWeight.SemiBold, maxLines = maxLines, modifier = Modifier.weight(1f, fill = false))
+        if (needsYou != null) {
+            Spacer(Modifier.width(6.dp))
+            AttentionDot(needsYou)
+        }
+    }
+}
+
+/** The words TalkBack reads for each dot. */
+internal object NeedsYou {
+    const val GAME_ROOM = "Your turn in a game"
+    const val FRONT_DOOR = "Someone is waiting for your answer"
+    const val KITCHEN = "Something here is waiting for your answer"
+    const val YOUR_TURN = "Your turn"
+    const val ASKING_TO_JOIN = "Asking to join"
+    const val ANSWER = "Waiting for your answer"
+    const val APPROVAL = "Waiting for your approval"
+    const val CONFIRM = "Waiting for you to confirm"
 }

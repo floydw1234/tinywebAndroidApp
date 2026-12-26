@@ -42,6 +42,7 @@ internal fun HouseScreen(vm: AppViewModel, s: UiState) {
     val apps = s.enabledApps
     fun appOn(name: String) = apps == null || name in apps
     var showIntercom by remember { mutableStateOf(false) }
+    val attention = s.attention()
     Column(Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             if (s.neighborhoodUrl != null) IconButton(onClick = { vm.leaveNeighborhood() }) {
@@ -103,7 +104,8 @@ internal fun HouseScreen(vm: AppViewModel, s: UiState) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Icon(Icons.Filled.Kitchen, contentDescription = null, modifier = Modifier.size(28.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(if (vm.isClan()) "Events" else "Kitchen", fontWeight = FontWeight.SemiBold); Text(if (vm.isClan()) "Neighborhood calendar" else "Calendar on the fridge")
+                    TitleWithDot(if (vm.isClan()) "Events" else "Kitchen", NeedsYou.KITCHEN.takeIf { attention.kitchen })
+                    Text(if (vm.isClan()) "Neighborhood calendar" else "Calendar on the fridge")
                 }
                 Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
@@ -114,7 +116,7 @@ internal fun HouseScreen(vm: AppViewModel, s: UiState) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Icon(Icons.Filled.SportsEsports, contentDescription = null, modifier = Modifier.size(28.dp))
                 Column(Modifier.weight(1f)) {
-                    Text("Game Room", fontWeight = FontWeight.SemiBold)
+                    TitleWithDot("Game Room", NeedsYou.GAME_ROOM.takeIf { attention.gameRoom })
                     val lobby = s.lobbyOccupants.takeIf { it.isNotEmpty() }
                     val open = s.games.count { !it.finished }
                     Text(if (lobby != null) "Voice lobby is live" else if (open > 0) "$open game${if (open == 1) "" else "s"} on the table" else "Checkers at the table")
@@ -145,7 +147,7 @@ internal fun HouseScreen(vm: AppViewModel, s: UiState) {
                 Icons.Filled.Home, only?.displayLabel ?: "Neighborhoods", "Your block — members, bulletin, events",
             ) { if (only != null) vm.openNeighborhood(only.hoodBaseUrl) else vm.openNeighborhoodList() }
         }
-        if (vm.isClan()) RoomRow(Icons.Filled.DoorFront, "Front Door", "Invites and membership") { vm.openFrontDoor() }
+        if (vm.isClan()) RoomRow(Icons.Filled.DoorFront, "Front Door", "Invites and membership", NeedsYou.FRONT_DOOR.takeIf { attention.frontDoor }) { vm.openFrontDoor() }
         // The bottom row of the house, like the
         // iPhone's: the front door (letting people in
         // lives there) and the utility room (settings).
@@ -154,7 +156,7 @@ internal fun HouseScreen(vm: AppViewModel, s: UiState) {
             GlassRoomCard(onClick = { vm.openFrontDoor() }, modifier = Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Icon(Icons.Filled.DoorFront, contentDescription = null, modifier = Modifier.size(28.dp))
-                    Column { Text("Front Door", fontWeight = FontWeight.SemiBold); Text("Let someone in") }
+                    Column { TitleWithDot("Front Door", NeedsYou.FRONT_DOOR.takeIf { attention.frontDoor }); Text("Let someone in") }
                 }
             }
             GlassRoomCard(onClick = { vm.openSettings() }, modifier = Modifier.weight(1f)) {

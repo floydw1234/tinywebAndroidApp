@@ -310,6 +310,20 @@ class AttentionTest {
     }
 
     @Test
+    fun eachRoomAndItsItemsReadTheirDotsFromAttention() {
+        val house = screenSection("HouseScreen")
+        assertTrue(house.contains("NeedsYou.GAME_ROOM.takeIf { attention.gameRoom }"))
+        assertTrue(house.contains("NeedsYou.KITCHEN.takeIf { attention.kitchen }"))
+        assertEquals("both Front Door tiles", 2, Regex("""NeedsYou\.FRONT_DOOR\.takeIf \{ attention\.frontDoor \}""").findAll(house).count())
+        assertTrue(screenSection("GameRoomScreen").contains("attention.isYourTurn(g)"))
+        assertTrue(screenSection("FrontDoorInboxCard").contains("attention.awaitsAnswer(invite)"))
+        assertTrue(screenSection("FrontDoorInboxCard").contains("attention.awaitsApproval(invite)"))
+        assertTrue(screenSection("InviteSomeoneSection").contains("attention.isAskingToJoin(nearby.pendingKey())"))
+        assertTrue(screenSection("KitchenScreen").contains("attention.awaitsAnswer(e)"))
+        assertTrue(screenSection("ChoreChartSection").contains("attention.awaitsConfirmation(chore)"))
+    }
+
+    @Test
     fun nothingNeedsAnyoneInAnEmptyHouse() {
         val a = attention(state())
         assertFalse(a.gameRoom)

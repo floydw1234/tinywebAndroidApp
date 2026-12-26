@@ -47,21 +47,30 @@ internal fun InviteSomeoneSection(vm: AppViewModel, s: UiState) {
         vm.lettingIn.parentInviteCaption()?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         Text("Their phone needs to stay on its waiting screen while you let them in.")
         s.bleParentMessage?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-        s.expectedJoinerName?.let { Text("$it is asking to join. They will appear below when nearby.") }
+        val attention = s.attention()
+        s.expectedJoinerName?.let { name ->
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (attention.joinRequests.isNotEmpty()) AttentionDot(NeedsYou.ASKING_TO_JOIN)
+                Text("$name is asking to join. They will appear below when nearby.")
+            }
+        }
         if (s.nearbyJoiners.isEmpty()) {
             Text("Looking for people nearby…", color = MaterialTheme.colorScheme.onSurfaceVariant)
         } else {
             s.nearbyJoiners.forEach { nearby ->
                 Card(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(
-                            buildString {
-                                append(nearby.displayName)
-                                if (nearby.bandLabel.isNotEmpty()) append(" — ${nearby.bandLabel}")
-                            },
-                            fontWeight = FontWeight.SemiBold,
-                            color = if (nearby.isWeak) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
-                        )
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            if (attention.isAskingToJoin(nearby.pendingKey())) AttentionDot(NeedsYou.ASKING_TO_JOIN)
+                            Text(
+                                buildString {
+                                    append(nearby.displayName)
+                                    if (nearby.bandLabel.isNotEmpty()) append(" — ${nearby.bandLabel}")
+                                },
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (nearby.isWeak) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
                         Text("Role", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         win.tinyweb.wire.EnrollApproval.offeredRoles.filter { it in s.approvalsCan.assignableRoles }.forEach { role ->
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
