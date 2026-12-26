@@ -56,10 +56,12 @@ internal fun gameStatusText(s: UiState, g: win.tinyweb.wire.FoldedGame): String 
         g.decidedDraw -> "A draw."
         g.gap -> "Waiting for moves to arrive from the box…"
         else -> {
-            val base = if (g.players.getOrNull(g.seatToMove).equals(meHex, ignoreCase = true)) {
-                "Your move."
-            } else {
-                "Waiting for ${nameOf(g.players.getOrNull(g.seatToMove))}…"
+            // "Your move." exactly when the table's dot says so (Attention).
+            val toMove = g.players.getOrNull(g.seatToMove)
+            val base = when {
+                Attention.needsMyMove(g, meHex, s.games) -> "Your move."
+                toMove.equals(meHex, ignoreCase = true) -> "Waiting for the others…"
+                else -> "Waiting for ${nameOf(toMove)}…"
             }
             val c = g.chess
             if (c != null && win.tinyweb.wire.Chess.isInCheck(c.board, c.seatToMove)) {
