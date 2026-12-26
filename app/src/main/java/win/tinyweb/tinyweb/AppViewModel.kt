@@ -543,6 +543,26 @@ fun monitoringBadgeCount(counts: Map<String, Int>, memberHex: String): Int =
 fun monitoringPreviewFor(groupId: String, previews: Map<String, String>): String? =
     previews.entries.firstOrNull { it.key.equals(groupId, ignoreCase = true) }?.value
 
+/**
+ * The private-chat rows among a GET /messages/conversations answer.
+ * The box's row carries only a partner key, and an older box also
+ * counts group posts (bulletin, other groups) as private chats. A
+ * private chat always has another member's 32-byte key as partner,
+ * so these rows are group posts, never a private chat, and are left
+ * out: the viewer as their own partner (their own group posts), a
+ * partner that is one of [groups]' ids, and a key of the wrong size.
+ */
+fun directConversations(
+    rows: List<ConversationSummary>,
+    myMemberHex: String,
+    groups: List<NodeGroup>,
+): List<ConversationSummary> = rows.filter { row ->
+    val partnerHex = Hex.encode(row.partnerPubkey)
+    row.partnerPubkey.size == 32 &&
+        !partnerHex.equals(myMemberHex, ignoreCase = true) &&
+        groups.none { it.groupIdHex.equals(partnerHex, ignoreCase = true) }
+}
+
 /** Resolves a DM partner from the enrolled member list (case-insensitive pubkey hex). */
 fun memberForDirectChat(members: List<NodeUser>, partnerHex: String): NodeUser? =
     members.firstOrNull { it.pubkeyHex.equals(partnerHex, ignoreCase = true) }
@@ -1237,7 +1257,8 @@ class AppViewModel(
             },
             HouseStep("Conversations", idempotent = true) {
                 val fetched = c.conversations(id, id.memberHex())
-                _state.update { it.copy(conversations = fetched) }
+                val direct = directConversations(fetched, id.memberHex(), groups ?: _state.value.groups)
+                _state.update { it.copy(conversations = direct) }
             },
             HouseStep("Household config", idempotent = true) config@{
                 // Which rooms show is the family's own setting, in its neighborhoods too.
