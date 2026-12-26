@@ -635,6 +635,23 @@ class NeighborhoodModelTest {
     }
 
     /**
+     * Will, Dec 25: no separate page for another family's house, and no
+     * knock until visits exist. The Street lists the houses and sends
+     * nothing to anyone's door; its Visit button only says visits are coming.
+     */
+    @Test
+    fun theStreetKnocksOnNoDoor() {
+        val founder = "dd".repeat(32)
+        val (open, _) = openHoodAs("user", founder)
+        open.hood.openStreet()
+        eventually("street") { open.state.value.screen == Screen.STREET }
+        Thread.sleep(200)
+        assertTrue(sentTo("/a/d/hood/neighborhood/visit/knock").isEmpty())
+        assertEquals("Short home visits available soon", SHORT_VISITS_SOON)
+        assertFalse(Screen.entries.any { it.name == "STREET_HOUSE" })
+    }
+
+    /**
      * The neighborhood home shows the member families but exposes no
      * management; the Front Door exposes exactly the gated management
      * actions, through the same model state (iOS

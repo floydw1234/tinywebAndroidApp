@@ -51,9 +51,6 @@ class NeighborhoodController internal constructor(private val host: FeatureHost,
         return StreetViewModel.houses(state.neighborhoodMembers, state.cachedClanConfig, mine)
     }
 
-    fun streetHouse(forFounderPubkey: String): StreetHouse? =
-        StreetViewModel.house(forFounderPubkey, streetHouses())
-
     fun loadNeighborhoodMembers() {
         if (!state.isClanSpace()) {
             host.update {
@@ -128,17 +125,12 @@ class NeighborhoodController internal constructor(private val host: FeatureHost,
         loadNeighborhoodMembers()
     }
 
-    fun openStreetHouse(founderHex: String) {
-        host.update {
-            it.copy(screen = Screen.STREET_HOUSE, streetFounderHex = founderHex, streetVisit = null, streetVisitError = null)
-        }
-        loadNeighborhoodMembers()
-        val house = streetHouse(founderHex)
-        if (house != null && house.isVisitable) {
-            knockOnHouse(founderHex)
-        }
-    }
-
+    /**
+     * Knock on another family's door. Nothing in the app calls this yet:
+     * the house page that knocked on opening is gone, and the Street's Visit
+     * button only says visits are coming (Will, Dec 25). Kept, with its
+     * tests, for the visits to come; the box's visit routes stay too.
+     */
     fun knockOnHouse(hostHouseholdFounderHex: String) {
         // The knock names this family by its founder's key, never this
         // phone's in its place: for a parent or kid that names no family

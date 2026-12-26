@@ -20,7 +20,6 @@ enum class BackAction {
     OpenPerson,
     OpenMonitoringMember,
     OpenPhotoWall,
-    OpenStreet,
     LeaveNeighborhood,
 }
 
@@ -73,6 +72,5 @@ fun backActionFor(state: UiState): BackAction {
         Screen.PHOTO_WALL -> BackAction.OpenLivingRoom
         Screen.PHOTO_DETAIL -> BackAction.OpenPhotoWall
         Screen.STREET -> BackAction.GoHouse
-        Screen.STREET_HOUSE -> BackAction.OpenStreet
     }
 }

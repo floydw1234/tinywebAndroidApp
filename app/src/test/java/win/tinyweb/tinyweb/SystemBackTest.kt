@@ -129,7 +129,6 @@ class SystemBackTest {
             Screen.PHOTO_WALL to BackAction.OpenLivingRoom,
             Screen.PHOTO_DETAIL to BackAction.OpenPhotoWall,
             Screen.STREET to BackAction.GoHouse,
-            Screen.STREET_HOUSE to BackAction.OpenStreet,
             Screen.NEIGHBORHOODS to BackAction.GoHouse,
         )
         assertEquals(Screen.entries.toSet(), expected.keys)

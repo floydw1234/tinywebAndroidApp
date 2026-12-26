@@ -194,7 +194,6 @@ private fun FamilyApp(vm: AppViewModel) {
             Screen.PHOTO_WALL -> PhotoWallScreen(vm, s)
             Screen.PHOTO_DETAIL -> PhotoDetailScreen(vm, s)
             Screen.STREET -> StreetScreen(vm, s)
-            Screen.STREET_HOUSE -> StreetHouseScreen(vm, s)
             Screen.NEIGHBORHOODS -> NeighborhoodsScreen(vm)
         }
     }

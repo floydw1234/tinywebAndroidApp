@@ -7,8 +7,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.ChevronRight
-import androidx.compose.material.icons.filled.Weekend
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Icon
@@ -23,6 +21,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.layout.size
@@ -41,6 +40,7 @@ internal fun NeighborhoodsScreen(vm: AppViewModel) {
 @Composable
 internal fun StreetScreen(vm: AppViewModel, s: UiState) {
     val houses = vm.hood.streetHouses()
+    val context = androidx.compose.ui.platform.LocalContext.current
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
@@ -89,14 +89,13 @@ internal fun StreetScreen(vm: AppViewModel, s: UiState) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         } else {
+            // A house is not a page of its own: the neighborhood shares one
+            // Bulletin Board and Photo Wall. Visits come later (Will, Dec 25).
             for (house in houses) {
-                if (house.isVisitable) {
-                    GlassRoomCard(onClick = { vm.hood.openStreetHouse(house.householdFounderPubkey) }, modifier = Modifier.fillMaxWidth()) {
-                        StreetHouseCardContent(house, visitable = true)
-                    }
-                } else {
-                    GlassRoomCard(onClick = {}, modifier = Modifier.fillMaxWidth()) {
-                        StreetHouseCardContent(house, visitable = false)
+                // The look of a room card, but not a door: only the button answers.
+                Column(Modifier.fillMaxWidth().glass(androidx.compose.foundation.shape.RoundedCornerShape(24.dp)).padding(14.dp)) {
+                    StreetHouseCardContent(house) {
+                        android.widget.Toast.makeText(context, SHORT_VISITS_SOON, android.widget.Toast.LENGTH_SHORT).show()
                     }
                 }
             }
@@ -104,9 +103,15 @@ internal fun StreetScreen(vm: AppViewModel, s: UiState) {
     }
 }
 
+/** What a tap on a house's Visit button says until home visits exist. */
+const val SHORT_VISITS_SOON = "Short home visits available soon"
+
 @Composable
-private fun StreetHouseCardContent(house: StreetHouse, visitable: Boolean) {
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+private fun StreetHouseCardContent(house: StreetHouse, onVisit: () -> Unit) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
         Icon(Icons.Filled.Home, contentDescription = null, modifier = Modifier.size(28.dp))
         Column(Modifier.weight(1f)) {
             Text(house.householdName, fontWeight = FontWeight.SemiBold)
@@ -119,72 +124,9 @@ private fun StreetHouseCardContent(house: StreetHouse, visitable: Boolean) {
                 }
             }
         }
-        if (visitable) {
-            Text("Knock", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-    }
-}
-
-@Composable
-internal fun StreetHouseScreen(vm: AppViewModel, s: UiState) {
-    val house = vm.hood.streetHouse(s.streetFounderHex)
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        BackTitleRow(house?.householdName ?: "House") { vm.hood.openStreet() }
-        when {
-            house == null -> Text(
-                "This family is no longer on this street. Pull to refresh on the Street.",
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            !house.isVisitable -> {
-                StreetHouseHeader(house)
-                Text(
-                    "This is your house. It is not a place you visit from the Street.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            else -> {
-                StreetHouseHeader(house)
-                s.streetVisitError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                if (s.streetVisitBusy) {
-                    Text("Knocking…", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                val status = s.streetVisit?.status
-                val knock = when (status) {
-                    "pending" -> "Knock sent — waiting for the host family to let you in."
-                    else -> "You knocked and are visiting the ${house.householdName} house."
-                }
-                // Not everyone on a visit may post on the board, so this only says what it is.
-                val body = "$knock The whole street shares one Bulletin Board, and this house has no separate chat or photos."
-                Text(body, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                GlassRoomCard(onClick = { vm.openStreetBulletinBoard() }, modifier = Modifier.fillMaxWidth()) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Icon(Icons.Filled.Weekend, contentDescription = null, modifier = Modifier.size(28.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text("Bulletin Board", fontWeight = FontWeight.SemiBold)
-                            Text("The whole neighborhood's shared board", style = MaterialTheme.typography.bodySmall)
-                        }
-                        Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun StreetHouseHeader(house: StreetHouse) {
-  Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Filled.Home, contentDescription = null, modifier = Modifier.size(28.dp))
-            Text(house.householdName, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-        }
-        if (house.isFounding) {
-            Text("Founding family", color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        if (house.isYours) {
-            Text("Your house", fontWeight = FontWeight.Bold)
+        if (house.isVisitable) {
+            // Looks greyed out but still answers a tap, to say visits are coming.
+            OutlinedButton(onClick = onVisit, modifier = Modifier.alpha(0.45f)) { Text("Visit") }
         }
     }
 }

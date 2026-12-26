@@ -118,7 +118,7 @@ data class ChatMediaResolutionUi(
 enum class Screen {
     FIRST_RUN, PENDING, HOUSE, LIVING_ROOM, KITCHEN, BEDROOM, CHAT, SETTINGS, FRONT_DOOR, ADD_FAMILY,
     SCAN_ENTRY, FAMILY_MAP, TV_PLAYER, GAME_ROOM, GAME_MATCH, TROPHY_SHELF, PERSON, MONITORING_MEMBER,
-    MONITORING_THREAD, PHOTO_WALL, PHOTO_DETAIL, STREET, STREET_HOUSE, NEIGHBORHOODS,
+    MONITORING_THREAD, PHOTO_WALL, PHOTO_DETAIL, STREET, NEIGHBORHOODS,
 }
 
 /** A missed call left at the top of that person's bedroom (persisted per family on this device). */
@@ -376,7 +376,6 @@ data class UiState(
     val neighborhoodMembers: List<win.tinyweb.wire.NeighborhoodMemberRow> = emptyList(),
     val cachedClanConfig: win.tinyweb.wire.ClanConfig? = null,
     val neighborhoodMembersError: String? = null,
-    val streetFounderHex: String = "",
     val streetVisit: win.tinyweb.wire.NeighborhoodGuestVisit? = null,
     val streetVisitError: String? = null,
     val streetVisitBusy: Boolean = false,
@@ -1186,10 +1185,6 @@ class AppViewModel(
     /** True when the active family is a clan (neighborhood) space (P5). */
     fun isClan(): Boolean = _state.value.isClanSpace()
 
-    fun openStreetBulletinBoard() {
-        openLivingRoom()
-    }
-
     fun loadHouse() = run { loadHouseInternal() }
 
     /** Injectable backoff seam for house-step retries; tests replace it so they never sleep. */
@@ -1446,7 +1441,6 @@ class AppViewModel(
             BackAction.OpenPerson -> monitoring.backToPerson()
             BackAction.OpenMonitoringMember -> monitoring.backToMonitoringMember()
             BackAction.OpenPhotoWall -> photos.backToPhotoWall()
-            BackAction.OpenStreet -> hood.openStreet()
             BackAction.LeaveNeighborhood -> leaveNeighborhood()
         }
     }
