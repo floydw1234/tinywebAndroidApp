@@ -103,8 +103,9 @@ class WebSigninTest {
 
     @Test fun thePersonIsToldWhatTheComputerCanAndCantDo() {
         val house = WebPassScope.HOUSEHOLD
-        for (room in listOf("Kitchen", "Game Room", "Living Room")) assertTrue(room, house.canDo.contains(room))
-        for (never in listOf("messages", "photos", "calls", "let anyone or any phone into the family")) assertTrue(never, house.cannotDo.contains(never))
+        for (room in listOf("Kitchen", "Game Room", "Living Room", "photo wall", "family photos")) assertTrue(room, house.canDo.contains(room))
+        for (never in listOf("messages", "group chats", "calls", "let anyone or any phone into the family")) assertTrue(never, house.cannotDo.contains(never))
+        assertTrue(!house.cannotDo.contains("photos"))
         assertTrue(WebPassScope.LIVING_ROOM_UPLOADS.canDo.contains("movies and shows"))
         assertTrue(WebPassScope.LIVING_ROOM_UPLOADS.cannotDo.contains("messages"))
     }

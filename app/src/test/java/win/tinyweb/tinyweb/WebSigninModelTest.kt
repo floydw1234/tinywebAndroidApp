@@ -107,7 +107,7 @@ class WebSigninModelTest {
         val expires = NodeClient.extractJsonLong(body, "expires_at")!!
         val digest = WebSignin.passDigest(me.identity.memberPubkey, Hex.decode(browser), "household", "Chrome on Mac", issued, expires)
         assertTrue(Crypto.ed25519Verify(Hex.decode(NodeClient.extractJsonString(body, "signature")!!), digest, me.identity.memberPubkey))
-        eventually("told") { model.state.value.notice?.contains("Kitchen, the Game Room and the Living Room") == true }
+        eventually("told") { model.state.value.notice?.contains("Kitchen, the Game Room, the Living Room and the photo wall") == true }
     }
 
     @Test

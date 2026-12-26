@@ -11,28 +11,28 @@ import java.net.URLDecoder
 enum class WebPassScope(val wire: String) {
     /** Add movies and shows to the Living Room. */
     LIVING_ROOM_UPLOADS("living-room-uploads"),
-    /** The Kitchen, the Game Room and the Living Room, without what is encrypted. */
+    /** The Kitchen, the Game Room, the Living Room and the photo wall, without what is encrypted. */
     HOUSEHOLD("household");
 
     /** What the computer will be able to do, in plain words, for the person to confirm. */
     val canDo: String
         get() = when (this) {
             LIVING_ROOM_UPLOADS -> "It can add movies and shows to the Living Room."
-            HOUSEHOLD -> "It can do what you do in the Kitchen, the Game Room and the Living Room: events and answers, chores, house announcements, games and their chat, movies and shows, the TV and couch chat."
+            HOUSEHOLD -> "It can do what you do in the Kitchen, the Game Room, the Living Room and on the photo wall: events and answers, chores, house announcements, games and their chat, movies and shows, the TV and couch chat, family photos and their comments."
         }
 
     /** What it can never do, in plain words. */
     val cannotDo: String
         get() = when (this) {
             LIVING_ROOM_UPLOADS -> "It can't read your messages."
-            HOUSEHOLD -> "It can't read your messages or group chats, see family photos, make calls, or let anyone or any phone into the family."
+            HOUSEHOLD -> "It can't read your messages or group chats, make calls, or let anyone or any phone into the family."
         }
 
     /** A short name for a computer signed in now. */
     val shortName: String
         get() = when (this) {
             LIVING_ROOM_UPLOADS -> "Living Room uploads"
-            HOUSEHOLD -> "Kitchen, Game Room and Living Room"
+            HOUSEHOLD -> "Kitchen, Game Room, Living Room and Photos"
         }
 
     companion object {

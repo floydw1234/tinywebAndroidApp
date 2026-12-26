@@ -20,7 +20,7 @@ internal object WebSigninWords {
         val who = request.label.ifBlank { "The computer" }
         return when (request.scope) {
             win.tinyweb.wire.WebPassScope.LIVING_ROOM_UPLOADS -> "$who is signed in. It can add to the Living Room for 30 days."
-            win.tinyweb.wire.WebPassScope.HOUSEHOLD -> "$who is signed in. It can use the Kitchen, the Game Room and the Living Room for 30 days."
+            win.tinyweb.wire.WebPassScope.HOUSEHOLD -> "$who is signed in. It can use the Kitchen, the Game Room, the Living Room and the photo wall for 30 days."
         }
     }
 }
