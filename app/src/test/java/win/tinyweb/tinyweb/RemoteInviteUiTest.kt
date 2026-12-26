@@ -102,7 +102,7 @@ class RemoteInviteUiTest {
         assertTrue(main.contains("Paste the invite link you were sent, then type the 3 words you were told by voice."))
         assertTrue(main.contains("Use this link"))
         assertTrue(main.contains("Type the 3 words"))
-        assertTrue(main.contains("vm.joining.submitRemoteRedeem(words, name)"))
+        assertTrue(main.contains("vm.joining.submitRemoteRedeem(JoinWordBoxes.joined(words), name)"))
         assertTrue(main.contains("vm.joining.clearRemoteJoin()"))
         // Its own button at the door, beside Scan a code.
         assertTrue(main.contains("IconText(Icons.Filled.Link, \"Join with a link\")"))
@@ -111,8 +111,9 @@ class RemoteInviteUiTest {
         assertTrue(main.contains("Family box: \${link.nodeBase"))
         assertTrue(main.contains("autoCorrectEnabled = false"))
         assertTrue(main.contains("KeyboardCapitalization.None"))
-        assertTrue(main.contains("Capitals and commas don't matter."))
-        assertTrue(main.contains("wordsFocus.requestFocus()"))
+        assertTrue(main.contains("label = { Text(\"Word \${box + 1}\") }"))
+        assertTrue(main.contains("onDone = { focusManager.clearFocus() }"))
+        assertTrue(main.contains("wordFocus[0].requestFocus()"))
         assertFalse(main.contains("Check invite"))
         // A link opened with the app reaches the same card, once.
         assertTrue(main.contains("handleRemoteIntent"))

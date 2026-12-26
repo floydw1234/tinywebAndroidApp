@@ -5,6 +5,9 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.material.icons.Icons
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CameraAlt
@@ -186,10 +189,11 @@ internal fun PendingScreen(vm: AppViewModel, s: UiState) {
 @Composable
 private fun RemoteJoinCard(vm: AppViewModel, s: UiState) {
     var pastedLink by remember { mutableStateOf("") }
-    var words by remember(s.remoteJoinLink) { mutableStateOf("") }
+    var words by remember(s.remoteJoinLink) { mutableStateOf(List(JoinWordBoxes.COUNT) { "" }) }
     var name by remember { mutableStateOf("") }
-    val wordsComplete = win.tinyweb.wire.RemoteInviteWords.split(words).size == 3
-    val wordsFocus = remember { androidx.compose.ui.focus.FocusRequester() }
+    val wordsComplete = JoinWordBoxes.complete(words)
+    val wordFocus = remember { List(JoinWordBoxes.COUNT) { androidx.compose.ui.focus.FocusRequester() } }
+    val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Join with a link", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
@@ -204,28 +208,51 @@ private fun RemoteJoinCard(vm: AppViewModel, s: UiState) {
             } else {
                 Text("Family box: ${link.nodeBase ?: "not in the link"}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text("Type the 3 words", fontWeight = FontWeight.SemiBold)
-                OutlinedTextField(
-                    words, { words = it },
-                    label = { Text("The 3 words you were told") },
-                    supportingText = { Text("Capitals and commas don't matter.") },
-                    singleLine = true,
-                    // The words are typed as heard: no autocorrect, no capitals.
-                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
-                        capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.None,
-                        autoCorrectEnabled = false,
-                        keyboardType = androidx.compose.ui.text.input.KeyboardType.Ascii,
-                        imeAction = androidx.compose.ui.text.input.ImeAction.Next,
-                    ),
-                    modifier = Modifier.fillMaxWidth().focusRequester(wordsFocus),
-                )
-                androidx.compose.runtime.LaunchedEffect(link) { wordsFocus.requestFocus() }
+                // One box per word. A space, a comma or Next moves on; three
+                // words pasted into one box spread over the three; backspace
+                // in an empty box goes back one.
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    for (box in 0 until JoinWordBoxes.COUNT) {
+                        val last = box == JoinWordBoxes.COUNT - 1
+                        OutlinedTextField(
+                            words[box],
+                            { typed ->
+                                val result = JoinWordBoxes.type(words, box, typed)
+                                words = result.words
+                                result.moveTo?.let { wordFocus[it].requestFocus() }
+                            },
+                            label = { Text("Word ${box + 1}") },
+                            singleLine = true,
+                            // Typed as heard: no autocorrect, no capitals.
+                            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                                capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.None,
+                                autoCorrectEnabled = false,
+                                keyboardType = androidx.compose.ui.text.input.KeyboardType.Ascii,
+                                imeAction = if (last) androidx.compose.ui.text.input.ImeAction.Done else androidx.compose.ui.text.input.ImeAction.Next,
+                            ),
+                            // Next moves on; Done on the third only closes the keyboard, it never joins.
+                            keyboardActions = androidx.compose.foundation.text.KeyboardActions(
+                                onNext = { wordFocus[box + 1].requestFocus() },
+                                onDone = { focusManager.clearFocus() },
+                            ),
+                            modifier = Modifier.weight(1f).focusRequester(wordFocus[box]).onPreviewKeyEvent { event ->
+                                val back = event.type == androidx.compose.ui.input.key.KeyEventType.KeyDown &&
+                                    event.key == androidx.compose.ui.input.key.Key.Backspace
+                                val to = if (back) JoinWordBoxes.backFrom(words, box) else null
+                                if (to != null) { wordFocus[to].requestFocus(); true } else false
+                            },
+                        )
+                    }
+                }
+                Text("Capitals don't matter.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                androidx.compose.runtime.LaunchedEffect(link) { wordFocus[0].requestFocus() }
                 OutlinedTextField(name, { name = it }, label = { Text("Your name") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
                 Button(
-                    onClick = { vm.joining.submitRemoteRedeem(words, name) },
+                    onClick = { vm.joining.submitRemoteRedeem(JoinWordBoxes.joined(words), name) },
                     enabled = !s.busy && wordsComplete && name.isNotBlank(), modifier = Modifier.fillMaxWidth(),
                 ) { Text("Join") }
                 OutlinedButton(
-                    onClick = { vm.joining.clearRemoteJoin(); pastedLink = ""; words = "" },
+                    onClick = { vm.joining.clearRemoteJoin(); pastedLink = ""; words = List(JoinWordBoxes.COUNT) { "" } },
                     modifier = Modifier.fillMaxWidth(),
                 ) { Text("Start over") }
             }
