@@ -466,6 +466,7 @@ class NodeClient(
                     devicePubkey = extractJsonString(obj, "device_pubkey") ?: "",
                     createdAt = createdAt,
                     announcementId = extractJsonString(obj, "announcement_id") ?: "",
+                    showUntil = extractJsonLong(obj, "show_until") ?: 0L,
                 )
             }
 

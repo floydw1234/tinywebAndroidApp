@@ -63,7 +63,11 @@ internal fun HouseScreen(vm: AppViewModel, s: UiState) {
             Text(HELPER_HOUSE_CAPTION, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         s.announcementsError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-        vm.intercom.houseAnnouncementBanner()?.let { banner ->
+        // Re-checked every half minute, so a message leaves when its time is up while House stays open.
+        val bannerNow by androidx.compose.runtime.produceState(nowSeconds()) {
+            while (true) { kotlinx.coroutines.delay(30_000); value = nowSeconds() }
+        }
+        vm.intercom.houseAnnouncementBanner(bannerNow)?.let { banner ->
             AnnouncementBanner(vm, banner)
         }
         if (!vm.choreChart.iAmHelper()) {

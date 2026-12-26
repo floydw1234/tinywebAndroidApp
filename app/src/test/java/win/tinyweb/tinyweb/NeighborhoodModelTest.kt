@@ -177,8 +177,8 @@ class NeighborhoodModelTest {
         open.intercom.dismissHouseAnnouncement(win.tinyweb.wire.NodeAnnouncement("", "", announcementId = "note"))
         open.location.setLocationPrecise(false)
         val record = saved.families.single()
-        assertEquals(listOf("note", null), record.neighborhoods.map { it.dismissedAnnouncementId })
-        assertNull(record.dismissedAnnouncementId)
+        assertEquals(listOf(setOf("note"), emptySet<String>()), record.neighborhoods.map { it.dismissedAnnouncementIds })
+        assertTrue(record.dismissedAnnouncementIds.isEmpty())
         assertTrue(record.locationPrecise)
         assertEquals("${server.url}/a" to "The Ays", record.identity.nodeBaseUrl to record.householdName)
 
@@ -440,7 +440,7 @@ class NeighborhoodModelTest {
         phone.refreshPermissions()
         eventually("both") { saved.families.single().neighborhoods.size == 2 }
         assertEquals(listOf(hood to "Maple", elm to "Elm Road"), saved.families.single().neighborhoods.map { it.hoodBaseUrl to it.name })
-        assertEquals("note", saved.families.single().neighborhoods.last().dismissedAnnouncementId)
+        assertEquals(setOf("note"), saved.families.single().neighborhoods.last().dismissedAnnouncementIds)
         assertSame(open, home.openNeighborhood.value)
 
         // The family is out of the one on screen: it closes here too.
@@ -536,7 +536,7 @@ class NeighborhoodModelTest {
         // A late change from the neighborhood that left cannot reach the family or bring it back.
         open.intercom.dismissHouseAnnouncement(win.tinyweb.wire.NodeAnnouncement("", "", announcementId = "late"))
         assertTrue(saved.families.single().neighborhoods.isEmpty())
-        assertNull(saved.families.single().dismissedAnnouncementId)
+        assertTrue(saved.families.single().dismissedAnnouncementIds.isEmpty())
     }
 
     /** The neighborhood asks the family's box; the phone tells it nothing. */
@@ -560,7 +560,7 @@ class NeighborhoodModelTest {
         assertEquals(28, FamilyLineCodec.encode(plain).split("|").size)
         val full = plain.copy(
             neighborhoods = listOf(
-                NeighborhoodMembership(hood, "Maple | Elm, \"the block\";\nnorth", mutableMapOf("__init__" to 5L, "ab" to 7L), "note"),
+                NeighborhoodMembership(hood, "Maple | Elm, \"the block\";\nnorth", mutableMapOf("__init__" to 5L, "ab" to 7L), setOf("note")),
                 NeighborhoodMembership(elm),
             ),
         )

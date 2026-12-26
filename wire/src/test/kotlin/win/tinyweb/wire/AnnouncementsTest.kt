@@ -4,6 +4,7 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
@@ -181,22 +182,90 @@ class AnnouncementsTest {
         assertEquals(2, Announcements.merge(listOf(endpoint), listOf(recentDup, older)).size)
     }
 
-    @Test fun bannerCandidateShowsNewestUnlessDismissed() {
+    @Test fun bannerCandidateShowsNewestUnlessClosed() {
         val old = NodeAnnouncement("old", memberPubkey = aliceHex, createdAt = 1L)
         val new = NodeAnnouncement("new", memberPubkey = aliceHex, createdAt = 2L)
         val list = listOf(new, old)
-        assertEquals(new, HouseAnnouncements.bannerCandidate(list, null))
-        assertNull(HouseAnnouncements.bannerCandidate(list, new.id))
-        // Dismissing the older one does not hide the newer.
-        assertEquals(new, HouseAnnouncements.bannerCandidate(list, old.id))
-        assertNull(HouseAnnouncements.bannerCandidate(emptyList(), null))
+        assertEquals(new, HouseAnnouncements.bannerCandidate(list, emptySet(), 3L))
+        // Closing the newest shows the next one still showing.
+        assertEquals(old, HouseAnnouncements.bannerCandidate(list, setOf(new.id), 3L))
+        assertNull(HouseAnnouncements.bannerCandidate(list, setOf(new.id, old.id), 3L))
+        // Closing the older one does not hide the newer.
+        assertEquals(new, HouseAnnouncements.bannerCandidate(list, setOf(old.id), 3L))
+        assertNull(HouseAnnouncements.bannerCandidate(emptyList(), emptySet(), 3L))
     }
 
-    @Test fun bannerCandidateShowsNewerAfterDismiss() {
+    @Test fun bannerCandidateShowsNewerAfterClose() {
         val first = NodeAnnouncement("dinner", memberPubkey = aliceHex, devicePubkey = bobHex, createdAt = 100L)
-        val dismissed = first.id
-        assertNull(HouseAnnouncements.bannerCandidate(listOf(first), dismissed))
+        val closed = setOf(first.id)
+        assertNull(HouseAnnouncements.bannerCandidate(listOf(first), closed, 150L))
         val newer = NodeAnnouncement("movie", memberPubkey = aliceHex, devicePubkey = bobHex, createdAt = 200L)
-        assertEquals(newer, HouseAnnouncements.bannerCandidate(listOf(newer, first), dismissed))
+        assertEquals(newer, HouseAnnouncements.bannerCandidate(listOf(newer, first), closed, 250L))
+    }
+
+    @Test fun anOlderWeekMessageComesBackWhenANewerFourHourOneEnds() {
+        val week = NodeAnnouncement("all week", aliceHex, bobHex, 1_000L, showUntil = 1_000L + Announcements.ONE_WEEK)
+        val short = NodeAnnouncement("soon", aliceHex, bobHex, 2_000L, showUntil = 2_000L + Announcements.FOUR_HOURS)
+        val list = listOf(short, week)
+        assertEquals(short, HouseAnnouncements.bannerCandidate(list, emptySet(), 2_001L))
+        assertEquals(week, HouseAnnouncements.bannerCandidate(list, emptySet(), 2_000L + Announcements.FOUR_HOURS))
+        // Closed here before, it stays closed when it comes back.
+        assertNull(HouseAnnouncements.bannerCandidate(list, setOf(week.id), 2_000L + Announcements.FOUR_HOURS))
+        // And once its week is up it is gone too.
+        assertNull(HouseAnnouncements.bannerCandidate(list, emptySet(), 1_000L + Announcements.ONE_WEEK))
+    }
+
+    @Test fun aMessageWithNoEndShowsForOneDay() {
+        val plain = NodeAnnouncement("plain", aliceHex, bobHex, 1_000L)
+        assertEquals(1_000L + 86_400L, plain.endsAt)
+        assertEquals(true, plain.showsAt(1_000L + 86_399L))
+        assertEquals(false, plain.showsAt(1_000L + 86_400L))
+    }
+
+    @Test fun closedIdsKeepOnlyWhatTheBoxStillLists() {
+        val a = NodeAnnouncement("a", aliceHex, bobHex, 1L)
+        val b = NodeAnnouncement("b", aliceHex, bobHex, 2L)
+        val c = NodeAnnouncement("c", aliceHex, bobHex, 3L)
+        assertEquals(setOf(a.id, c.id), HouseAnnouncements.closedAfter(setOf(a.id, "gone|1|ended"), c, listOf(c, b, a)))
+        assertEquals(setOf(c.id), HouseAnnouncements.closedAfter(emptySet(), c, emptyList()))
+    }
+
+    @Test fun payloadNamesTheTimeOnlyWhenItIsNotOneDay() {
+        assertEquals("{\"text\":\"hi\"}", String(Announcements.encodePayload("hi"), Charsets.UTF_8))
+        assertEquals("{\"text\":\"hi\"}", String(Announcements.encodePayload("hi", 86_400L), Charsets.UTF_8))
+        assertEquals("{\"text\":\"hi\",\"show_for_seconds\":14400}", String(Announcements.encodePayload("hi", 14_400L), Charsets.UTF_8))
+        assertEquals("{\"text\":\"hi\",\"show_for_seconds\":604800}", String(Announcements.encodePayload("hi", 604_800L), Charsets.UTF_8))
+        assertThrows(IllegalArgumentException::class.java) { Announcements.encodePayload("hi", 3_600L) }
+        for (n in listOf(14_400L, 86_400L, 604_800L)) {
+            assertEquals(AnnouncementPayload("hi", n), Announcements.decodePayload(Announcements.encodePayload("hi", n)))
+        }
+    }
+
+    @Test fun decodeReadsTheTimeAsTheBoxDoes() {
+        fun d(json: String) = Announcements.decodePayload(json.toByteArray())
+        assertEquals(AnnouncementPayload("hi", 86_400L), d("{\"text\":\"hi\"}"))
+        assertEquals(AnnouncementPayload("hi", 14_400L), d("{\"show_for_seconds\": 14400 , \"text\":\"hi\"}"))
+        for (bad in listOf(
+            "{\"text\":\"hi\",\"show_for_seconds\":3600}",
+            "{\"text\":\"hi\",\"show_for_seconds\":0}",
+            "{\"text\":\"hi\",\"show_for_seconds\":-86400}",
+            "{\"text\":\"hi\",\"show_for_seconds\":86400.5}",
+            "{\"text\":\"hi\",\"show_for_seconds\":\"86400\"}",
+            "{\"text\":\"hi\",\"show_for_seconds\":null}",
+            "{\"text\":\"hi\",\"show_for_seconds\":[86400]}",
+            "{\"text\":\"hi\",\"show_for_seconds\":14400,\"show_for_seconds\":86400}",
+            "{\"text\":\"hi\",\"until\":1}",
+            "{\"show_for_seconds\":86400}",
+            "{\"text\":\"\",\"show_for_seconds\":86400}",
+        )) {
+            assertThrows(bad, IllegalArgumentException::class.java) { d(bad) }
+        }
+    }
+
+    @Test fun fetchedEnvelopeAndListRowsCarryTheirEnd() {
+        val row = NodeClient.parseAnnouncements("{\"announcements\":[{\"text\":\"t\",\"member_pubkey\":\"$aliceHex\",\"created_at\":10,\"show_until\":14410}]}")
+        assertEquals(14_410L, row.single().endsAt)
+        val old = NodeClient.parseAnnouncements("{\"announcements\":[{\"text\":\"t\",\"member_pubkey\":\"$aliceHex\",\"created_at\":10}]}")
+        assertEquals(10L + 86_400L, old.single().endsAt)
     }
 }

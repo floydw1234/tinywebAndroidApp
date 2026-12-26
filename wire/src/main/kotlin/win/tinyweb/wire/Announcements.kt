@@ -7,8 +7,12 @@ package win.tinyweb.wire
  * is no record-internal signature.
  */
 
-/** JSON payload inside a house-announcement envelope (179): exactly `{"text":"..."}`. */
-data class AnnouncementPayload(val text: String)
+/**
+ * JSON payload inside a house-announcement envelope (179):
+ * `{"text":"..."}`, or with `"show_for_seconds"` naming 4 hours or 1
+ * week. Left out means 1 day, as the box reads it.
+ */
+data class AnnouncementPayload(val text: String, val showForSeconds: Long = Announcements.DEFAULT_SHOW_FOR_SECONDS)
 
 /**
  * One house announcement as `GET /announcements` returns it
@@ -22,9 +26,18 @@ data class NodeAnnouncement(
     val devicePubkey: String = "",
     val createdAt: Long = 0L,
     val announcementId: String = "",
+    /** Unix second it stops showing; 0 when not known, read as 1 day after [createdAt]. */
+    val showUntil: Long = 0L,
 ) {
     val id: String
         get() = if (announcementId.isNotEmpty()) announcementId else "$memberPubkey|$createdAt|$text"
+
+    /** When it stops showing: the box's `show_until`, or 1 day after it was posted. */
+    val endsAt: Long
+        get() = if (showUntil > 0) showUntil else createdAt + Announcements.DEFAULT_SHOW_FOR_SECONDS
+
+    /** Whether it still shows at [now] (Unix seconds). */
+    fun showsAt(now: Long): Boolean = now < endsAt
 }
 
 object Announcements {
@@ -32,29 +45,48 @@ object Announcements {
         .replace("\\", "\\\\").replace("\"", "\\\"")
         .replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")
 
-    /** Canonical JSON bytes for an announcement payload: exactly `{"text":"..."}`. */
-    fun encodePayload(text: String): ByteArray =
-        "{\"text\":\"${esc(text)}\"}".toByteArray(Charsets.UTF_8)
+    const val FOUR_HOURS: Long = 4 * 3600L
+    const val ONE_DAY: Long = 24 * 3600L
+    const val ONE_WEEK: Long = 7 * 24 * 3600L
+    /** How long a poster may ask a message to show, shortest first. */
+    val SHOW_FOR_CHOICES: List<Long> = listOf(FOUR_HOURS, ONE_DAY, ONE_WEEK)
+    /** Picked to start with, and what a message that names no time shows for. */
+    const val DEFAULT_SHOW_FOR_SECONDS: Long = ONE_DAY
 
     /**
-     * Parses payload bytes: one JSON object with only the `text`
-     * field, a non-empty string. Throws on anything else. How long
-     * it may be is the box's to say.
+     * Canonical JSON bytes for an announcement payload. 1 day leaves
+     * `show_for_seconds` out (the box reads that as 1 day), so the
+     * Dec 20 iPhone app, which refuses any other field, still shows it.
+     */
+    fun encodePayload(text: String, showForSeconds: Long = DEFAULT_SHOW_FOR_SECONDS): ByteArray {
+        require(showForSeconds in SHOW_FOR_CHOICES) { "A message shows for 4 hours, 1 day or 1 week." }
+        val time = if (showForSeconds == DEFAULT_SHOW_FOR_SECONDS) "" else ",\"show_for_seconds\":$showForSeconds"
+        return "{\"text\":\"${esc(text)}\"$time}".toByteArray(Charsets.UTF_8)
+    }
+
+    /**
+     * Parses payload bytes: one JSON object with a non-empty `text`
+     * string and, optionally, `show_for_seconds` (14400, 86400 or
+     * 604800). Throws on anything else, as the box does. How long the
+     * text may be is the box's to say.
      */
     fun decodePayload(bytes: ByteArray): AnnouncementPayload {
         val fields = parseObjectFields(String(bytes, Charsets.UTF_8))
             ?: throw IllegalArgumentException("Announcement payload is not a JSON object.")
-        if (fields.size != 1) {
-            throw IllegalArgumentException("Announcement payload must contain only text.")
+        val keys = fields.map { it.key }
+        if (keys.any { it != "text" && it != "show_for_seconds" } || keys.size != keys.toSet().size) {
+            throw IllegalArgumentException("Announcement payload may hold only text and show_for_seconds.")
         }
-        val (key, value) = fields.single()
-        if (key != "text" || value == null) {
-            throw IllegalArgumentException("Announcement payload is missing its text.")
-        }
-        if (value.isEmpty()) {
+        val text = fields.firstOrNull { it.key == "text" }?.text
+            ?: throw IllegalArgumentException("Announcement payload is missing its text.")
+        if (text.isEmpty()) {
             throw IllegalArgumentException("Announcement text is empty.")
         }
-        return AnnouncementPayload(value)
+        val showFor = fields.firstOrNull { it.key == "show_for_seconds" }?.let { f ->
+            f.raw?.takeIf { raw -> raw.all { it.isDigit() } }?.toLongOrNull()?.takeIf { it in SHOW_FOR_CHOICES }
+                ?: throw IllegalArgumentException("show_for_seconds must be 14400, 86400 or 604800.")
+        } ?: DEFAULT_SHOW_FOR_SECONDS
+        return AnnouncementPayload(text, showFor)
     }
 
     /** The JSON payload inside an announcement envelope built locally. */
@@ -66,8 +98,8 @@ object Announcements {
      * no group, no keywraps, zero nonce, and no inner record
      * signature (the box rejects one for type 179).
      */
-    fun buildEnvelope(actor: Identity, text: String, now: Long): Envelope {
-        val payload = encodePayload(text)
+    fun buildEnvelope(actor: Identity, text: String, now: Long, showForSeconds: Long = DEFAULT_SHOW_FOR_SECONDS): Envelope {
+        val payload = encodePayload(text, showForSeconds)
         val header = EnvelopeHeader(1, ContentTypes.ANNOUNCEMENT, 1, now, actor.devicePubkey, emptyList(), ByteArray(0))
         val envSig = Crypto.ed25519Sign(Digests.envelopeDigest(header, payload), actor.deviceSecret)
         return Envelope(header, ByteArray(24), actor.devicePubkey, payload, emptyList(), envSig)
@@ -105,6 +137,7 @@ object Announcements {
             memberPubkey = "",
             devicePubkey = Hex.encode(envelope.header.senderPubkey),
             createdAt = envelope.header.timestamp,
+            showUntil = envelope.header.timestamp + payload.showForSeconds,
         )
     }
 
@@ -147,15 +180,17 @@ object Announcements {
         return out
     }
 
+    /** One top-level field: [text] for a string value, [raw] for a number, true/false/null; both null for an object or array. */
+    private data class JsonField(val key: String, val text: String?, val raw: String?)
+
     /**
-     * Minimal strict JSON-object reader: the top-level key/value
-     * pairs in order, string values decoded (null marks a
-     * non-string value). Null when the text is not one object.
+     * Minimal strict JSON-object reader: the top-level fields in
+     * order. Null when the text is not one object.
      */
-    private fun parseObjectFields(text: String): List<Pair<String, String?>>? {
+    private fun parseObjectFields(text: String): List<JsonField>? {
         val s = text.trim()
         if (s.length < 2 || s.first() != '{' || s.last() != '}') return null
-        val fields = mutableListOf<Pair<String, String?>>()
+        val fields = mutableListOf<JsonField>()
         var i = 1
         fun skipWs() { while (i < s.length && s[i].isWhitespace()) i++ }
         fun parseString(): String? {
@@ -226,14 +261,14 @@ object Announcements {
             if (i >= s.length || s[i] != ':') return null
             i++
             skipWs()
-            val value: String?
             if (i < s.length && s[i] == '"') {
-                value = parseString() ?: return null
+                fields.add(JsonField(key, parseString() ?: return null, null))
             } else {
+                val start = i
+                val scalar = i < s.length && s[i] != '{' && s[i] != '['
                 if (!skipValue()) return null
-                value = null
+                fields.add(JsonField(key, null, if (scalar) s.substring(start, i).trim() else null))
             }
-            fields.add(key to value)
             skipWs()
             if (i < s.length && s[i] == ',') { i++; continue }
             if (i < s.length && s[i] == '}') {
@@ -247,10 +282,21 @@ object Announcements {
 
 /** Which announcement to show on the house home screen (iOS `HouseAnnouncements`). */
 object HouseAnnouncements {
-    /** The newest item unless that exact id was dismissed on this phone. */
-    fun bannerCandidate(announcements: List<NodeAnnouncement>, dismissedId: String?): NodeAnnouncement? {
-        val newest = announcements.firstOrNull() ?: return null
-        if (dismissedId == newest.id) return null
-        return newest
+    /**
+     * The newest message (list is newest first) that still shows at
+     * [now] and was not closed on this phone. An older 1-week message
+     * comes back once a newer 4-hour one ends.
+     */
+    fun bannerCandidate(announcements: List<NodeAnnouncement>, closedIds: Set<String>, now: Long): NodeAnnouncement? =
+        announcements.firstOrNull { it.showsAt(now) && it.id !in closedIds }
+
+    /**
+     * The ids to keep after closing [closing]: it, plus those closed
+     * before that are still in [shown] (what the box lists, which
+     * leaves out ended messages), so the set never grows past the list.
+     */
+    fun closedAfter(closedIds: Set<String>, closing: NodeAnnouncement, shown: List<NodeAnnouncement>): Set<String> {
+        val live = shown.map { it.id }.toSet()
+        return closedIds.filter { it in live }.toSet() + closing.id
     }
 }

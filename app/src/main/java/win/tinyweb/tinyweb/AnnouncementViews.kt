@@ -48,10 +48,18 @@ internal fun AnnouncementBanner(vm: AppViewModel, announcement: win.tinyweb.wire
     }
 }
 
+/** The poster's choices, shortest first; 1 day is picked to start with. */
+internal val INTERCOM_SHOW_FOR: List<Pair<Long, String>> = listOf(
+    win.tinyweb.wire.Announcements.FOUR_HOURS to "4 hours",
+    win.tinyweb.wire.Announcements.ONE_DAY to "1 day",
+    win.tinyweb.wire.Announcements.ONE_WEEK to "1 week",
+)
+
 /** Parent-only composer for a house-wide announcement. */
 @Composable
 internal fun IntercomDialog(vm: AppViewModel, s: UiState, onDismiss: () -> Unit) {
     var draft by remember { mutableStateOf("") }
+    var showFor by remember { mutableStateOf(win.tinyweb.wire.Announcements.DEFAULT_SHOW_FOR_SECONDS) }
     androidx.compose.material3.AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Intercom") },
@@ -65,12 +73,22 @@ internal fun IntercomDialog(vm: AppViewModel, s: UiState, onDismiss: () -> Unit)
                     minLines = 2,
                     maxLines = 6,
                 )
+                Text("Shows for", style = MaterialTheme.typography.labelMedium)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    INTERCOM_SHOW_FOR.forEach { (seconds, label) ->
+                        androidx.compose.material3.FilterChip(
+                            selected = showFor == seconds,
+                            onClick = { showFor = seconds },
+                            label = { Text(label) },
+                        )
+                    }
+                }
                 s.intercomNotice?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
             }
         },
         confirmButton = {
             Button(
-                onClick = { vm.intercom.postAnnouncement(draft) { onDismiss() } },
+                onClick = { vm.intercom.postAnnouncement(draft, showFor) { onDismiss() } },
                 enabled = draft.trim().isNotEmpty(),
             ) { Text("Announce") }
         },

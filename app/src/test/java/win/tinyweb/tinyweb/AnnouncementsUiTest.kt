@@ -51,16 +51,17 @@ class AnnouncementsUiTest {
   }
 
   @Test
-  fun bannerVisibilityFollowsDismissedId() {
+  fun bannerVisibilityFollowsClosedIdsAndTime() {
     val old = NodeAnnouncement("old", aliceHex, bobHex, 1L)
     val new = NodeAnnouncement("new", aliceHex, bobHex, 2L)
     val list = listOf(new, old)
-    assertEquals(new, houseAnnouncementBanner(list, null))
-    assertNull(houseAnnouncementBanner(list, new.id))
-    assertEquals(new, houseAnnouncementBanner(list, old.id))
-    assertNull(houseAnnouncementBanner(emptyList(), null))
-    // A newer announcement after a dismiss shows again.
-    assertEquals(new, houseAnnouncementBanner(list, old.id))
+    assertEquals(new, houseAnnouncementBanner(list, emptySet(), 3L))
+    assertEquals(old, houseAnnouncementBanner(list, setOf(new.id), 3L))
+    assertNull(houseAnnouncementBanner(list, setOf(new.id, old.id), 3L))
+    assertEquals(new, houseAnnouncementBanner(list, setOf(old.id), 3L))
+    assertNull(houseAnnouncementBanner(emptyList(), emptySet(), 3L))
+    // A day after posting, neither shows.
+    assertNull(houseAnnouncementBanner(list, emptySet(), 2L + 86_400L))
   }
 
   @Test
@@ -79,7 +80,7 @@ class AnnouncementsUiTest {
     // Banner sits at the top of the House, above Bedrooms.
     assertTrue(house.contains("AnnouncementBanner"))
     assertTrue(house.indexOf("AnnouncementBanner") < house.indexOf("\"Bedrooms\""))
-    assertTrue(house.contains("vm.intercom.houseAnnouncementBanner()"))
+    assertTrue(house.contains("vm.intercom.houseAnnouncementBanner(bannerNow)"))
     // The Intercom button shows to whoever the box says may post.
     assertTrue(house.contains("Capability.POST in s.announcementsCan"))
     assertTrue(house.contains("\"Intercom\""))
@@ -130,15 +131,17 @@ class AnnouncementsUiTest {
     assertTrue(post.contains("announcementPostNotice"))
     assertTrue(post.contains("Announcements.buildEnvelope"))
     assertTrue(post.contains("submitAnnouncement"))
-    assertTrue(post.contains("dismissedAnnouncementId = null"))
+    // Posting never reopens messages closed before.
+    assertTrue(!post.contains("dismissedAnnouncementIds"))
+    assertTrue(post.contains("Announcements.buildEnvelope(id, text.trim(), nowSeconds(), showForSeconds)"))
     assertTrue(post.contains("loadAnnouncementsInternal"))
     assertTrue(post.contains("HumanError.forThrowable(e)"))
-    assertTrue(vmFunction(vm, "dismissHouseAnnouncement").contains("dismissedAnnouncementId = announcement.id"))
-    assertTrue(vm.contains("houseAnnouncementBanner(state.announcements, host.family()?.dismissedAnnouncementId)"))
+    assertTrue(vmFunction(vm, "dismissHouseAnnouncement").contains("HouseAnnouncements.closedAfter(it.dismissedAnnouncementIds, announcement, state.announcements)"))
+    assertTrue(vm.contains("houseAnnouncementBanner(state.announcements, host.family()?.dismissedAnnouncementIds.orEmpty(), now)"))
     // Dismissed id lives on the Family record at index 25, saved as base64 (see DismissedAnnouncementSaveTest).
     val store = source("FamilyStore.kt")
-    assertTrue(store.contains("dismissedAnnouncementId"))
-    assertTrue(store.contains("dismissedIdField(p.getOrNull(25))"))
+    assertTrue(store.contains("dismissedAnnouncementIds"))
+    assertTrue(store.contains("dismissedIdsField(p.getOrNull(25))"))
   }
 
   @Test

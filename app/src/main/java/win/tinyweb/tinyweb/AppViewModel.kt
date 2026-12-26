@@ -518,9 +518,9 @@ fun leftGroupState(state: UiState, groups: List<NodeGroup>, bulletin: NodeGroup?
         screen = Screen.LIVING_ROOM,
     )
 
-/** Which announcement shows at the top of the House: the newest unless its id was dismissed (iOS `HouseAnnouncements.bannerCandidate`). */
-fun houseAnnouncementBanner(announcements: List<NodeAnnouncement>, dismissedId: String?): NodeAnnouncement? =
-    HouseAnnouncements.bannerCandidate(announcements, dismissedId)
+/** Which announcement shows at the top of the House at [now]: the newest still showing and not closed (iOS `HouseAnnouncements.bannerCandidate`). */
+fun houseAnnouncementBanner(announcements: List<NodeAnnouncement>, closedIds: Set<String>, now: Long): NodeAnnouncement? =
+    HouseAnnouncements.bannerCandidate(announcements, closedIds, now)
 
 /** Shown when a knock is tried before the family's founder is known. */
 const val FAMILY_NOT_LOADED_FOR_KNOCK = "Your family's details are still loading. Try knocking again in a moment."

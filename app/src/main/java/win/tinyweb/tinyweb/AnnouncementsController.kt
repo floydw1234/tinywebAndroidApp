@@ -8,15 +8,16 @@ import win.tinyweb.wire.ContentTypes
 import win.tinyweb.wire.NodeAnnouncement
 import win.tinyweb.wire.Identity
 import win.tinyweb.wire.HumanError
+import win.tinyweb.wire.HouseAnnouncements
 
 /** The house intercom: announcements to everyone in the house. */
 class AnnouncementsController internal constructor(private val host: FeatureHost) {
 
     private val state: UiState get() = host.state.value
 
-    /** Newest announcement to show at the top of the House, or null when dismissed / none. */
-    fun houseAnnouncementBanner(): NodeAnnouncement? =
-        houseAnnouncementBanner(state.announcements, host.family()?.dismissedAnnouncementId)
+    /** The message to show at the top of the House at [now]: the newest still showing and not closed, or null. */
+    fun houseAnnouncementBanner(now: Long = nowSeconds()): NodeAnnouncement? =
+        houseAnnouncementBanner(state.announcements, host.family()?.dismissedAnnouncementIds.orEmpty(), now)
 
     /** The banner author's name, from the loaded members; "Announcement" when unknown. */
     fun announcementAuthorName(announcement: NodeAnnouncement): String =
@@ -82,8 +83,12 @@ class AnnouncementsController internal constructor(private val host: FeatureHost
         }
     }
 
-    /** Posts one house-wide announcement. The box says who may; [onSuccess] clears what was typed. */
-    fun postAnnouncement(text: String, onSuccess: () -> Unit = {}) {
+    /**
+     * Posts one house-wide announcement that shows for [showForSeconds]
+     * (4 hours, 1 day or 1 week). The box says who may; [onSuccess]
+     * clears what was typed. Messages closed before stay closed.
+     */
+    fun postAnnouncement(text: String, showForSeconds: Long = Announcements.DEFAULT_SHOW_FOR_SECONDS, onSuccess: () -> Unit = {}) {
         val notice = announcementPostNotice(text)
         host.update { it.copy(intercomNotice = notice) }
         if (notice != null) return
@@ -94,16 +99,21 @@ class AnnouncementsController internal constructor(private val host: FeatureHost
             },
         ) { id ->
             withContext(Dispatchers.IO) {
-                host.client().submitAnnouncement(id, Announcements.buildEnvelope(id, text.trim(), nowSeconds()))
+                host.client().submitAnnouncement(id, Announcements.buildEnvelope(id, text.trim(), nowSeconds(), showForSeconds))
             }
-            host.updateFamily { it.copy(dismissedAnnouncementId = null) }
             onSuccess()
             loadAnnouncementsInternal(id)
         }
     }
 
-    /** Dismisses the banner: the announcement's id is kept per family on this device. */
+    /**
+     * Closes the banner: the id is kept per family on this phone, with
+     * the ids closed before that the box still lists, so an older
+     * message that comes back is one never closed here.
+     */
     fun dismissHouseAnnouncement(announcement: NodeAnnouncement) {
-        host.updateFamily { it.copy(dismissedAnnouncementId = announcement.id) }
+        host.updateFamily {
+            it.copy(dismissedAnnouncementIds = HouseAnnouncements.closedAfter(it.dismissedAnnouncementIds, announcement, state.announcements))
+        }
     }
 }

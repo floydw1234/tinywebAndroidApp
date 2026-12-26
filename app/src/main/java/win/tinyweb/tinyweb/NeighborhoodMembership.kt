@@ -13,7 +13,7 @@ data class NeighborhoodMembership(
     val hoodBaseUrl: String,
     val name: String? = null,
     val lastEntered: MutableMap<String, Long> = mutableMapOf(),
-    val dismissedAnnouncementId: String? = null,
+    val dismissedAnnouncementIds: Set<String> = emptySet(),
 ) {
     val displayLabel: String get() = name?.trim()?.ifEmpty { null } ?: "Neighborhood"
     val dataset: String get() = NeighborhoodUrls.datasetOf(hoodBaseUrl) ?: NeighborhoodUrls.DEFAULT_DATASET
@@ -27,7 +27,7 @@ fun Family.inNeighborhood(hoodBaseUrl: String): Family? {
         kind = FamilyKind.CLAN,
         householdName = membership.displayLabel,
         lastEntered = membership.lastEntered,
-        dismissedAnnouncementId = membership.dismissedAnnouncementId,
+        dismissedAnnouncementIds = membership.dismissedAnnouncementIds,
     )
 }
 
@@ -41,7 +41,7 @@ fun Family.updatedInNeighborhood(hoodBaseUrl: String, transform: (Family) -> Fam
     return copy(
         neighborhoods = neighborhoods.map {
             if (it.hoodBaseUrl != hoodBaseUrl) it
-            else it.copy(lastEntered = changed.lastEntered, dismissedAnnouncementId = changed.dismissedAnnouncementId)
+            else it.copy(lastEntered = changed.lastEntered, dismissedAnnouncementIds = changed.dismissedAnnouncementIds)
         },
     )
 }

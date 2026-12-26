@@ -99,7 +99,8 @@ data class Family(
     /** Game Room redesign: the voice-lobby explanation shows only until a join lands for this family. */
     val hasJoinedLobbyOnce: Boolean = false,
     /** House intercom: the dismissed announcement id for this family (device-only; absent = none). */
-    val dismissedAnnouncementId: String? = null,
+    /** Intercom messages closed on this phone (only those the box still lists are kept). */
+    val dismissedAnnouncementIds: Set<String> = emptySet(),
     /** Where this family's dataset lives; defaults to its own box (see [FamilyKind]). */
     val kind: FamilyKind = FamilyKind.HOME,
     /** Node-side household name from `GET /household/config`, cached per family for the switcher. */
@@ -189,15 +190,43 @@ class FamilyWriteQueue {
  * separator characters in present free-text fields (after splitting, only
  * `\r` can survive to that check), so a loaded family can always be
  * re-encoded. The dismissed
- * announcement id owns index 25 (base64, so it may hold anything), kind index 26 and the cached household
+ * announcement ids own index 25 (see [ClosedAnnouncementIds]), kind index 26 and the cached household
  * name index 27: lines without them load with the defaults, and saves
  * always write all three. Neighborhoods own index 28, written only when
  * there are any, so a family without one keeps the line it always had.
  */
+/**
+ * The intercom messages closed on this phone, as one stored value.
+ * An id is any text (the app makes it from "member|createdAt|text"
+ * when the box sends none), so each is base64: "b64:" then the ids'
+ * base64 joined by ",". Empty means none. A value without "b64:" was
+ * saved before Dec 26 as one plain id and loads as that one id; a
+ * "b64:" value with one id (Dec 26's first fix) loads as that one id.
+ */
+object ClosedAnnouncementIds {
+    const val PREFIX = "b64:"
+
+    fun encode(ids: Set<String>): String =
+        if (ids.isEmpty()) "" else PREFIX + ids.sorted().joinToString(",") {
+            java.util.Base64.getEncoder().encodeToString(it.toByteArray(Charsets.UTF_8))
+        }
+
+    /** Throws [IllegalArgumentException] when a "b64:" value does not decode. */
+    fun decode(raw: String?): Set<String> {
+        if (raw.isNullOrEmpty()) return emptySet()
+        if (!raw.startsWith(PREFIX)) return setOf(raw)
+        val body = raw.removePrefix(PREFIX)
+        require(body.isNotEmpty()) { "no ids after b64:" }
+        return body.split(",").map {
+            require(it.isNotEmpty()) { "an empty id" }
+            String(java.util.Base64.getDecoder().decode(it), Charsets.UTF_8)
+        }.toSet()
+    }
+}
+
 object FamilyLineCodec {
     private const val SEP = "|"
     private const val FIELD_COUNT = 29
-    private const val DISMISSED_B64 = "b64:"
     private val LOCATION_MODES = setOf(LocationModes.OFF, LocationModes.WHILE_USING, LocationModes.ALWAYS)
 
     fun encode(f: Family): String {
@@ -224,7 +253,7 @@ object FamilyLineCodec {
             MissedCallNotesCodec.encode(f.missedCalls),
             optText("tlsCertSha256", f.tlsCertSha256),
             if (f.hasJoinedLobbyOnce) "1" else "0",
-            dismissedIdText(f.dismissedAnnouncementId),
+            ClosedAnnouncementIds.encode(f.dismissedAnnouncementIds),
             f.kind.wire,
             optText("householdName", f.householdName),
             neighborhoodsText(f.neighborhoods),
@@ -265,30 +294,20 @@ object FamilyLineCodec {
             missedCalls = p.getOrNull(22)?.let { MissedCallNotesCodec.decode(it) } ?: mutableMapOf(),
             tlsCertSha256 = optField(p, 23, "tlsCertSha256"),
             hasJoinedLobbyOnce = optBoolField("hasJoinedLobbyOnce", p.getOrNull(24), false),
-            dismissedAnnouncementId = dismissedIdField(p.getOrNull(25)),
+            dismissedAnnouncementIds = dismissedIdsField(p.getOrNull(25)),
             kind = kindField(p.getOrNull(26)),
             householdName = optField(p, 27, "householdName"),
             neighborhoods = neighborhoods(p.getOrNull(28)),
         )
     }
 
-    /**
-     * The closed announcement's id is any text: the app makes it from
-     * "member|createdAt|text" when the box sends none, so it holds `|` and
-     * may hold line breaks. It is saved as [DISMISSED_B64] + base64. A
-     * value without that start is a line saved before Dec 26 and loads as
-     * it was (always plain text, since those saves refused separators).
-     */
-    private fun dismissedIdText(value: String?): String =
-        value?.let { DISMISSED_B64 + java.util.Base64.getEncoder().encodeToString(it.toByteArray(Charsets.UTF_8)) } ?: ""
-
-    private fun dismissedIdField(raw: String?): String? {
-        if (raw.isNullOrEmpty()) return null
-        if (!raw.startsWith(DISMISSED_B64)) return textField("dismissedAnnouncementId", raw)
+    /** Index 25; a plain value from before Dec 26 must still pass the separator check. */
+    private fun dismissedIdsField(raw: String?): Set<String> {
+        if (!raw.isNullOrEmpty() && !raw.startsWith(ClosedAnnouncementIds.PREFIX)) textField("dismissedAnnouncementId", raw)
         return try {
-            String(java.util.Base64.getDecoder().decode(raw.removePrefix(DISMISSED_B64)), Charsets.UTF_8)
+            ClosedAnnouncementIds.decode(raw)
         } catch (e: IllegalArgumentException) {
-            malformed("dismissedAnnouncementId", "not valid base64")
+            malformed("dismissedAnnouncementId", e.message ?: "not valid")
         }
     }
 
@@ -299,7 +318,7 @@ object FamilyLineCodec {
     private fun neighborhoodsText(all: List<NeighborhoodMembership>): String? =
         all.takeIf { it.isNotEmpty() }?.joinToString(";") { n ->
             if (n.hoodBaseUrl.isEmpty()) malformed("neighborhoods", "address is empty")
-            listOf(n.hoodBaseUrl, n.name.orEmpty(), lastEnteredText(n.lastEntered), n.dismissedAnnouncementId.orEmpty())
+            listOf(n.hoodBaseUrl, n.name.orEmpty(), lastEnteredText(n.lastEntered), ClosedAnnouncementIds.encode(n.dismissedAnnouncementIds))
                 .joinToString(",") { java.util.Base64.getEncoder().encodeToString(it.toByteArray(Charsets.UTF_8)) }
         }
 
@@ -311,7 +330,8 @@ object FamilyLineCodec {
                 catch (e: IllegalArgumentException) { malformed("neighborhoods", "entry is not valid base64") }
             }
             if (parts.size != 4 || parts[0].isEmpty()) malformed("neighborhoods", "malformed entry")
-            NeighborhoodMembership(parts[0], parts[1].ifEmpty { null }, lastEntered(parts[2]), parts[3].ifEmpty { null })
+            val closed = try { ClosedAnnouncementIds.decode(parts[3]) } catch (e: IllegalArgumentException) { malformed("neighborhoods", "closed messages: ${e.message}") }
+            NeighborhoodMembership(parts[0], parts[1].ifEmpty { null }, lastEntered(parts[2]), closed)
         }
         if (all.distinctBy { it.hoodBaseUrl }.size != all.size) malformed("neighborhoods", "duplicate address")
         return all

@@ -190,7 +190,7 @@ class FamilyNameIngressTest {
         }
         // The untouched valid line still loads, field 25 included.
         val decoded = FamilyLineCodec.decode(line { f -> f[25] = "ann-9" })
-        assertEquals("ann-9", decoded.dismissedAnnouncementId)
+        assertEquals(setOf("ann-9"), decoded.dismissedAnnouncementIds)
         assertEquals("The House", decoded.householdName)
         assertTrue(FamilyLineCodec.isStorableText("The House"))
     }

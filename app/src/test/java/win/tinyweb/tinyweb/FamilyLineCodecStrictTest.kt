@@ -40,7 +40,7 @@ class FamilyLineCodecStrictTest {
         missedCalls = mutableMapOf("peerff" to MissedCallNote("peerFF", 42L, isVideo = true)),
         tlsCertSha256 = "a".repeat(64),
         hasJoinedLobbyOnce = true,
-        dismissedAnnouncementId = "ann-9",
+        dismissedAnnouncementIds = setOf("ann-9"),
         kind = FamilyKind.HOSTED,
         householdName = "The House",
     )
@@ -78,7 +78,7 @@ class FamilyLineCodecStrictTest {
         assertEquals(MissedCallNote("peerFF", 42L, true), decoded.missedCalls["peerff"])
         assertEquals("a".repeat(64), decoded.tlsCertSha256)
         assertEquals(true, decoded.hasJoinedLobbyOnce)
-        assertEquals("ann-9", decoded.dismissedAnnouncementId)
+        assertEquals(setOf("ann-9"), decoded.dismissedAnnouncementIds)
         assertEquals(FamilyKind.HOSTED, decoded.kind)
         assertEquals("The House", decoded.householdName)
         assertEquals(28, fields().size)
