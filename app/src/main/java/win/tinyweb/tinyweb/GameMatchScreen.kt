@@ -111,7 +111,7 @@ internal fun GameMatchScreen(vm: AppViewModel, s: UiState) {
                 )
                 FilledIconButton(
                     onClick = { val sent = chatText; vm.games.sendGameChat(g.gameIdHex, sent) { if (chatText == sent) chatText = "" } },
-                    enabled = !s.busy && chatText.isNotBlank(),
+                    enabled = !s.isSendingGameChat && chatText.isNotBlank(),
                     shape = CircleShape,
                 ) { Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send") }
             }

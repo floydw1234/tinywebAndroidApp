@@ -255,12 +255,18 @@ class ChatsController internal constructor(private val host: FeatureHost, privat
         }
     }
 
-    /** [onSent] runs once the box has the message, so the composer keeps its text on failure. */
+    /**
+     * Sends one text. One tap is one message: while one is on its way
+     * ([UiState.isSendingText]) another tap does nothing, whatever else
+     * the app is doing. [onSent] runs once the box has the message, so the
+     * composer keeps its text on failure, and Send works again either way.
+     */
     fun sendMessage(text: String, onSent: () -> Unit = {}) {
         val trimmed = text.trim(); if (trimmed.isEmpty()) return
+        if (state.isSendingText) return
+        host.update { it.copy(isSendingText = true, error = null) }
         val s = state; val replyId = s.replyTo?.id; val payload = PayloadV2.encode(trimmed, replyId)
-        host.run {
-            val id = host.signedIn()
+        host.request(always = { host.update { it.copy(isSendingText = false) } }) { id -> withContext(Dispatchers.IO) {
             val c = host.client(); val now = System.currentTimeMillis() / 1000
             val group = s.chatGroup
             if (group != null) {
@@ -284,7 +290,7 @@ class ChatsController internal constructor(private val host: FeatureHost, privat
             }
             host.update { it.copy(replyTo = null) }
             loadChatInternal()
-        }
+        } }
     }
 
     /** Decrypted chat-media bytes in memory only, keyed by owning

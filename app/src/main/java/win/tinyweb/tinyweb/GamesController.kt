@@ -633,10 +633,15 @@ class GamesController internal constructor(private val host: FeatureHost, privat
         refreshNow()
     }
 
-    fun sendGameChat(gameIdHex: String, text: String, onSent: () -> Unit = {}) = host.run {
-        val id = host.signedIn()
+    /** One tap, one line: while one is on its way another tap does nothing; the words stay on failure. */
+    fun sendGameChat(gameIdHex: String, text: String, onSent: () -> Unit = {}) {
         val trimmed = text.trim()
-        if (trimmed.isEmpty()) return@run
+        if (trimmed.isEmpty() || state.isSendingGameChat) return
+        host.update { it.copy(isSendingGameChat = true, error = null) }
+        host.request(always = { host.update { it.copy(isSendingGameChat = false) } }) { id -> withContext(Dispatchers.IO) { sendGameChatLine(id, gameIdHex, trimmed, onSent) } }
+    }
+
+    private suspend fun sendGameChatLine(id: win.tinyweb.wire.Identity, gameIdHex: String, trimmed: String, onSent: () -> Unit) {
         val chat = GameChat(
             gameId = Hex.decode(gameIdHex),
             chatId = Crypto.randomBytes(16),

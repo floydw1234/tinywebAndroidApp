@@ -343,6 +343,10 @@ data class UiState(
     val chatMediaImages: Map<String, android.graphics.Bitmap> = emptyMap(),
     val chatMediaVideoUris: Map<String, String> = emptyMap(),
     val isSendingChatMedia: Boolean = false,
+    /** A text message is on its way to the box: Send stays off until it lands or fails. */
+    val isSendingText: Boolean = false,
+    /** A game chat line is on its way: Send stays off until it lands or fails. */
+    val isSendingGameChat: Boolean = false,
     // Remote invites (link + 3 words): founder card on the Front Door, joiner card on first run.
     val remoteAddEnabled: Boolean? = null,
     // What this phone's person may do, as the box last said (people,

@@ -378,7 +378,7 @@ internal fun ChatScreen(vm: AppViewModel, s: UiState) {
                             vm.chats.sendMessage(sent) { if (draft == sent) draft = "" }
                         }
                     },
-                    enabled = !s.busy && !s.isSendingChatMedia && (draft.isNotBlank() || chatAttachment != null),
+                    enabled = !s.isSendingText && !s.isSendingChatMedia && (draft.isNotBlank() || chatAttachment != null),
                     shape = CircleShape,
                 ) {
                     Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send")
