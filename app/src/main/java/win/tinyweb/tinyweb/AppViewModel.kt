@@ -106,7 +106,39 @@ data class ChatLine(
     val replyToId: String? = null, val replyPreview: String? = null,
     /** Blob id (hex) of attached chat media, when the sealed payload was a DirectMessage carrying media_ref. Direct threads only. */
     val mediaRefHex: String? = null,
+    /** What shows beneath one of your messages ("Delivered", "Not Delivered"), or null. */
+    val delivery: Delivery? = null,
+    /** Set on a text still in this phone's outbox: not yet in what the box lists. */
+    val localId: String? = null,
 )
+
+/** The words beneath your own message, as iOS Messages has them. */
+enum class Delivery(val words: String?) { SENDING(null), DELIVERED("Delivered"), NOT_DELIVERED("Not Delivered") }
+
+/**
+ * One text on its way from this phone. It shows in the chat at once. The
+ * signed message is built once and kept, so trying again sends the very
+ * same bytes, which the box takes as a duplicate if the first try landed.
+ */
+data class OutgoingText(
+    val localId: String,
+    /** The chat it belongs to ([UiState.chatContext]). */
+    val context: String,
+    val text: String,
+    val createdAt: Long,
+    val status: OutgoingStatus = OutgoingStatus.SENDING,
+    val partnerHex: String? = null,
+    val groupIdHex: String? = null,
+    val groupMembersHex: List<String> = emptyList(),
+    val replyId: String? = null,
+    val replyTimestamp: Long = 0L,
+    /** The built message, once built; null until then, or after the box refused it (so a retry builds anew). */
+    val message: win.tinyweb.wire.TinyMessage? = null,
+    /** The id the box's copy will have ([ThreadIds.itemId]), once built. */
+    val itemId: String? = null,
+)
+
+enum class OutgoingStatus { SENDING, SENT, FAILED }
 
 /** One message's resolved chat media, keyed by blob id hex (mirrors iOS ChatMediaResolution). */
 data class ChatMediaResolutionUi(
@@ -343,8 +375,8 @@ data class UiState(
     val chatMediaImages: Map<String, android.graphics.Bitmap> = emptyMap(),
     val chatMediaVideoUris: Map<String, String> = emptyMap(),
     val isSendingChatMedia: Boolean = false,
-    /** A text message is on its way to the box: Send stays off until it lands or fails. */
-    val isSendingText: Boolean = false,
+    /** Texts sent from this phone that the box does not list yet, every chat of this family. */
+    val outbox: List<OutgoingText> = emptyList(),
     /** A game chat line is on its way: Send stays off until it lands or fails. */
     val isSendingGameChat: Boolean = false,
     // Remote invites (link + 3 words): founder card on the Front Door, joiner card on first run.

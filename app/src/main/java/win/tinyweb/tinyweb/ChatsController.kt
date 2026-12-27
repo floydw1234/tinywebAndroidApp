@@ -33,6 +33,32 @@ internal interface BesideTheChats {
     fun groupOpened()
 }
 
+/**
+ * The open chat as it shows: the box's lines, then this phone's texts the
+ * box doesn't list yet, oldest first. "Delivered" goes beneath your newest
+ * delivered message only; "Not Delivered" beneath every one that failed.
+ */
+fun chatLinesWithOutbox(lines: List<ChatLine>, outbox: List<OutgoingText>, context: String): List<ChatLine> {
+    val listed = lines.map { it.id }.toSet()
+    val waiting = outbox
+        .filter { it.context == context && (it.itemId == null || it.itemId !in listed) }
+        .sortedBy { it.createdAt }
+        .map {
+            ChatLine(
+                id = "local:${it.localId}", text = it.text, mine = true, senderName = "You", timestamp = it.createdAt,
+                delivery = when (it.status) {
+                    OutgoingStatus.SENDING -> Delivery.SENDING
+                    OutgoingStatus.SENT -> Delivery.DELIVERED
+                    OutgoingStatus.FAILED -> Delivery.NOT_DELIVERED
+                },
+                localId = it.localId,
+            )
+        }
+    val all = lines.map { if (it.mine) it.copy(delivery = Delivery.DELIVERED) else it } + waiting
+    val newestDelivered = all.indexOfLast { it.delivery == Delivery.DELIVERED }
+    return all.mapIndexed { i, l -> if (l.delivery == Delivery.DELIVERED && i != newestDelivered) l.copy(delivery = null) else l }
+}
+
 /** The open conversation, one to one or a group: its messages, pictures, reactions and members. */
 class ChatsController internal constructor(private val host: FeatureHost, private val beside: BesideTheChats) {
 
@@ -211,7 +237,14 @@ class ChatsController internal constructor(private val host: FeatureHost, privat
                 }.toMutableList()
             }
         } catch (e: Exception) { }
-        host.update { it.copy(chatLines = lines.map { l -> l.copy(reactions = badgesByTarget[l.id] ?: emptyList()) }) }
+        val listed = lines.map { it.id }.toSet()
+        host.update { st ->
+            st.copy(
+                chatLines = lines.map { l -> l.copy(reactions = badgesByTarget[l.id] ?: emptyList()) },
+                // A sent text the box now lists is that line from here on.
+                outbox = st.outbox.filterNot { it.status == OutgoingStatus.SENT && it.itemId in listed },
+            )
+        }
     }
 
     /**
@@ -256,41 +289,85 @@ class ChatsController internal constructor(private val host: FeatureHost, privat
     }
 
     /**
-     * Sends one text. One tap is one message: while one is on its way
-     * ([UiState.isSendingText]) another tap does nothing, whatever else
-     * the app is doing. [onSent] runs once the box has the message, so the
-     * composer keeps its text on failure, and Send works again either way.
+     * Sends one text the way iOS Messages does: it goes into the open
+     * chat at once (the composer empties at the tap, so a second tap has
+     * nothing to send), "Delivered" shows beneath it once the box has it,
+     * and "Not Delivered" if it didn't land; [retrySend] tries again.
      */
-    fun sendMessage(text: String, onSent: () -> Unit = {}) {
+    fun sendMessage(text: String) {
         val trimmed = text.trim(); if (trimmed.isEmpty()) return
-        if (state.isSendingText) return
-        host.update { it.copy(isSendingText = true, error = null) }
-        val s = state; val replyId = s.replyTo?.id; val payload = PayloadV2.encode(trimmed, replyId)
-        host.request(always = { host.update { it.copy(isSendingText = false) } }) { id -> withContext(Dispatchers.IO) {
-            val c = host.client(); val now = System.currentTimeMillis() / 1000
-            val group = s.chatGroup
-            if (group != null) {
-                val gs = beside.groupSessions
-                val session = ensureOwnGroupSessionForSend(gs, c, id, group.groupIdHex)
-                val replyTs = s.replyTo?.timestamp ?: 0L
-                val groupIdBytes = Hex.decode(group.groupIdHex)
-                val msg = Chat.buildSessionMessage(
-                    id, session, group.membersHex.map { Hex.decode(it) }, trimmed, now,
-                    replyToTimestamp = replyTs,
-                )
-                gs.rememberPayload(msg, GroupMessagePayload(trimmed, groupIdBytes, replyToTimestamp = replyTs))
-                host.updateFamily { it.ownTexts[ThreadIds.itemId(msg)] = trimmed; it }
-                submitGroupMessage(gs, c, id, group.groupIdHex, msg)
-                onSent()
-                beside.save()
-            } else {
-                val partner = checkNotNull(s.chatPartner) { "Open a chat first, then send your message." }
-                c.submitMessage(id, Chat.buildDirectMessage(id, Hex.decode(partner.pubkeyHex), payload, now))
-                onSent()
+        val s = state
+        val group = s.chatGroup; val partner = s.chatPartner
+        if (group == null && partner == null) return
+        val out = OutgoingText(
+            localId = java.util.UUID.randomUUID().toString(), context = s.chatContext, text = trimmed,
+            createdAt = System.currentTimeMillis() / 1000,
+            partnerHex = partner?.pubkeyHex, groupIdHex = group?.groupIdHex, groupMembersHex = group?.membersHex.orEmpty(),
+            replyId = s.replyTo?.id, replyTimestamp = s.replyTo?.timestamp ?: 0L,
+        )
+        host.update { it.copy(outbox = it.outbox + out, replyTo = null) }
+        attemptSend(out.localId)
+    }
+
+    /** Tapping "Not Delivered": the same message again (the same bytes when it was built and not refused). */
+    fun retrySend(localId: String) {
+        if (state.outbox.none { it.localId == localId && it.status == OutgoingStatus.FAILED }) return
+        changeOutgoing(localId) { it.copy(status = OutgoingStatus.SENDING) }
+        attemptSend(localId)
+    }
+
+    private fun changeOutgoing(localId: String, change: (OutgoingText) -> OutgoingText) =
+        host.update { s -> s.copy(outbox = s.outbox.map { if (it.localId == localId) change(it) else it }) }
+
+    private fun attemptSend(localId: String) {
+        host.scope.launch {
+            withContext(Dispatchers.IO) {
+                val out = state.outbox.firstOrNull { it.localId == localId } ?: return@withContext
+                try {
+                    val id = host.signedIn(); val c = host.client()
+                    val msg = out.message ?: buildOutgoing(out, id, c).also { built ->
+                        changeOutgoing(localId) { it.copy(message = built, itemId = ThreadIds.itemId(built)) }
+                    }
+                    if (out.groupIdHex != null) {
+                        submitGroupMessage(beside.groupSessions, c, id, out.groupIdHex, msg)
+                        beside.save()
+                    } else {
+                        c.submitMessage(id, msg)
+                    }
+                    changeOutgoing(localId) { it.copy(status = OutgoingStatus.SENT) }
+                } catch (e: Exception) {
+                    // A refusal means the box kept nothing, so a retry may
+                    // build anew (a retired group session needs that); any
+                    // other failure keeps the bytes, which the box would take
+                    // as a duplicate if this try did land.
+                    val refused = (e is NodeHttpException && e.statusCode in 400..499) || e.message == GROUP_KEYS_ROTATED
+                    android.util.Log.w("TinyWeb", "send failed (${if (refused) "refused" else "not known to have landed"}): ${HumanError.detail(e)}")
+                    changeOutgoing(localId) { it.copy(status = OutgoingStatus.FAILED, message = if (refused) null else it.message) }
+                    return@withContext
+                }
+                try { readOpenChat() } catch (e: Exception) { }
             }
-            host.update { it.copy(replyTo = null) }
-            loadChatInternal()
-        } }
+        }
+    }
+
+    /** Builds the signed message for [out] once; a group's own session is made first if needed. */
+    private fun buildOutgoing(out: OutgoingText, id: Identity, c: NodeClient): TinyMessage {
+        val now = out.createdAt
+        val groupIdHex = out.groupIdHex
+        if (groupIdHex != null) {
+            val gs = beside.groupSessions
+            val session = ensureOwnGroupSessionForSend(gs, c, id, groupIdHex)
+            val groupIdBytes = Hex.decode(groupIdHex)
+            val msg = Chat.buildSessionMessage(
+                id, session, out.groupMembersHex.map { Hex.decode(it) }, out.text, now,
+                replyToTimestamp = out.replyTimestamp,
+            )
+            gs.rememberPayload(msg, GroupMessagePayload(out.text, groupIdBytes, replyToTimestamp = out.replyTimestamp))
+            host.updateFamily { it.ownTexts[ThreadIds.itemId(msg)] = out.text; it }
+            return msg
+        }
+        val partnerHex = checkNotNull(out.partnerHex) { "Open a chat first, then send your message." }
+        return Chat.buildDirectMessage(id, Hex.decode(partnerHex), PayloadV2.encode(out.text, out.replyId), now)
     }
 
     /** Decrypted chat-media bytes in memory only, keyed by owning

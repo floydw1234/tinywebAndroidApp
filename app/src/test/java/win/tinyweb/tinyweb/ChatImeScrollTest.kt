@@ -18,7 +18,8 @@ class ChatImeScrollTest {
             chat.contains("wasAtBottom") && chat.contains("prevViewportHeight"),
         )
         assertTrue(
-            chat.contains("animateScrollToItem(s.chatLines.lastIndex)"),
+            // The list is the box's lines plus texts still on their way (OneTapOneMessageTest).
+            chat.contains("animateScrollToItem(shown.lastIndex)") && chat.contains("chatLinesWithOutbox(s.chatLines, s.outbox, s.chatContext)"),
         )
     }
 }

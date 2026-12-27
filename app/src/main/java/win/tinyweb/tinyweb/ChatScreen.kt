@@ -29,6 +29,7 @@ import androidx.compose.ui.Alignment
 import kotlinx.coroutines.delay
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -207,22 +208,24 @@ internal fun ChatScreen(vm: AppViewModel, s: UiState) {
         snapshotFlow { chatListState.layoutInfo.visibleItemsInfo.lastOrNull()?.index to chatListState.layoutInfo.totalItemsCount }
             .collect { (last, total) -> if (total > 0 && last != null) wasAtBottom = last >= total - 2 }
     }
-    LaunchedEffect(s.chatLines.size) {
-        if (s.chatLines.isNotEmpty() && (wasAtBottom || s.chatLines.last().mine)) {
-            chatListState.animateScrollToItem(s.chatLines.lastIndex)
+    // The box's lines plus this phone's texts on their way, with the words beneath.
+    val shown = remember(s.chatLines, s.outbox, s.chatContext) { chatLinesWithOutbox(s.chatLines, s.outbox, s.chatContext) }
+    LaunchedEffect(shown.size) {
+        if (shown.isNotEmpty() && (wasAtBottom || shown.last().mine)) {
+            chatListState.animateScrollToItem(shown.lastIndex)
         }
     }
     // When the keyboard opens, imePadding shrinks the list viewport
     // but the scroll offset stays put — pin the tail back in view if
     // you were already at the bottom (William, Nov 20, 2026).
-    LaunchedEffect(chatListState, s.chatLines.size) {
+    LaunchedEffect(chatListState, shown.size) {
         var prevViewportHeight: Int? = null
         snapshotFlow { chatListState.layoutInfo.viewportSize.height }
             .collect { height ->
                 if (prevViewportHeight != null && height != prevViewportHeight &&
-                    wasAtBottom && s.chatLines.isNotEmpty()
+                    wasAtBottom && shown.isNotEmpty()
                 ) {
-                    chatListState.animateScrollToItem(s.chatLines.lastIndex)
+                    chatListState.animateScrollToItem(shown.lastIndex)
                 }
                 prevViewportHeight = height
             }
@@ -240,8 +243,9 @@ internal fun ChatScreen(vm: AppViewModel, s: UiState) {
             }
         }) {
             LazyColumn(Modifier.fillMaxSize(), state = chatListState, verticalArrangement = Arrangement.spacedBy(6.dp), contentPadding = PaddingValues(top = 76.dp, bottom = 132.dp)) {
-                items(s.chatLines, key = { it.id }) { line ->
-                    Box(Modifier.fillMaxWidth()) {
+                items(shown, key = { it.id }) { line ->
+                    // A column, so the words beneath sit under the bubble.
+                    androidx.compose.foundation.layout.Column(Modifier.fillMaxWidth()) {
                         val extras = LocalTinyWebColors.current
                         val bubbleColor = if (line.mine) extras.ownBubble else extras.theirBubble
                         val bubbleText = if (line.mine) extras.ownBubbleText else extras.theirBubbleText
@@ -252,7 +256,8 @@ internal fun ChatScreen(vm: AppViewModel, s: UiState) {
                         ) {
                         Surface(
                             modifier = Modifier.widthIn(max = 300.dp).pointerInput(line.id) {
-                                detectTapGestures(
+                                // A text still on its way can't be reacted or replied to yet.
+                                if (line.localId == null) detectTapGestures(
                                     onLongPress = { menuFor = line },
                                     onDoubleTap = { vm.chats.setReply(line) },
                                 )
@@ -284,6 +289,17 @@ internal fun ChatScreen(vm: AppViewModel, s: UiState) {
                                 }
                             }
                         } }
+                        }
+                        line.delivery?.words?.let { words ->
+                            val failed = line.delivery == Delivery.NOT_DELIVERED
+                            Row(Modifier.fillMaxWidth().padding(top = 2.dp, end = 6.dp), horizontalArrangement = Arrangement.End) {
+                                Text(
+                                    if (failed) "$words · Tap to try again" else words,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = if (failed) Modifier.clickable { line.localId?.let { vm.chats.retrySend(it) } } else Modifier,
+                                )
+                            }
                         }
                         DropdownMenu(expanded = menuFor?.id == line.id, onDismissRequest = { menuFor = null }) {
                             Records.EMOJIS.forEach { e ->
@@ -374,11 +390,10 @@ internal fun ChatScreen(vm: AppViewModel, s: UiState) {
                                 }
                             }
                         } else {
-                            val sent = draft
-                            vm.chats.sendMessage(sent) { if (draft == sent) draft = "" }
+                            draft = sendFromComposer(vm, draft)
                         }
                     },
-                    enabled = !s.isSendingText && !s.isSendingChatMedia && (draft.isNotBlank() || chatAttachment != null),
+                    enabled = !s.isSendingChatMedia && (draft.isNotBlank() || chatAttachment != null),
                     shape = CircleShape,
                 ) {
                     Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send")
@@ -476,4 +491,15 @@ private fun AddGroupMembersDialog(vm: AppViewModel, s: UiState, group: win.tinyw
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
+}
+
+/**
+ * The composer's Send for a text: the words go into the chat (and its
+ * outbox) and the box empties at once, as on iOS, so a quick second tap
+ * finds nothing to send. Returns what the box holds afterwards.
+ */
+internal fun sendFromComposer(vm: AppViewModel, draft: String): String {
+    if (draft.isBlank()) return draft
+    vm.chats.sendMessage(draft)
+    return ""
 }

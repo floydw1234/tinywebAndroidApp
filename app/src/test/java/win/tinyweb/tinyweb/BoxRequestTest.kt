@@ -48,8 +48,7 @@ class BoxRequestTest {
         val model = model()
         model.calendar.createEvent("Picnic", 100, 200)
         model.eventually("event error") { it.error == HumanError.NOT_CONNECTED && !it.busy }
-        model.chats.sendMessage("hello")
-        model.eventually("message error") { it.error == HumanError.NOT_CONNECTED && !it.busy }
+        // Chat texts say "Not Delivered" beneath themselves (OneTapOneMessageTest).
     }
 
     @Test
@@ -76,8 +75,7 @@ class BoxRequestTest {
     fun typedTextIsKeptWhenSendingFails() {
         val model = model()
         val cleared = mutableListOf<String>()
-        model.chats.sendMessage("hello") { cleared += "message" }
-        model.eventually("message") { it.error != null && !it.busy }
+        // Chat texts go into the chat at once and say "Not Delivered" (OneTapOneMessageTest).
         model.calendar.createEvent("Picnic", 100, 200) { cleared += "event" }
         model.eventually("event") { it.error != null && !it.busy }
         model.games.sendGameChat(member, "gg") { cleared += "game chat" }
@@ -87,10 +85,11 @@ class BoxRequestTest {
         assertEquals(emptyList<String>(), cleared)
     }
 
+    /** Chat texts are the one exception: like iOS they leave the box at the tap and wait in the chat. */
     @Test
     fun noComposerClearsItsTextBeforeTheBoxAnswers() {
         val screens = screenSources()
-        for (call in listOf("sendMessage", "sendFeedComment", "sendGameChat", "sendCouchChat", "createEvent", "updateEvent", "createChore", "postTelephonePhrase", "postPromptGuess")) {
+        for (call in listOf("sendFeedComment", "sendGameChat", "sendCouchChat", "createEvent", "updateEvent", "createChore", "postTelephonePhrase", "postPromptGuess")) {
             val uses = Regex("""vm\.(?:\w+\.)?$call\([^\n]*""").findAll(screens).map { it.value }.filter { "emoji" !in it }.toList()
             assertTrue("$call is used", uses.isNotEmpty())
             uses.forEach { assertTrue("$call must clear from its callback: $it", Regex("""\) \{ (if \(|onDismiss\(\))""").containsMatchIn(it)) }
