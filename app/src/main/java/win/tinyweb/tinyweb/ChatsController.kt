@@ -309,7 +309,12 @@ class ChatsController internal constructor(private val host: FeatureHost, privat
         attemptSend(out.localId)
     }
 
-    /** Tapping "Not Delivered": the same message again (the same bytes when it was built and not refused). */
+    /**
+     * Tapping "Not Delivered": the same bytes again when the last try may
+     * have landed. If the box refuses them as too old (after a minute), the
+     * app looks in the chat for that copy and sends a new one only if it
+     * isn't there; if it can't look, the text stays "Not Delivered".
+     */
     fun retrySend(localId: String) {
         if (state.outbox.none { it.localId == localId && it.status == OutgoingStatus.FAILED }) return
         changeOutgoing(localId) { it.copy(status = OutgoingStatus.SENDING) }
@@ -322,37 +327,113 @@ class ChatsController internal constructor(private val host: FeatureHost, privat
     private fun attemptSend(localId: String) {
         host.scope.launch {
             withContext(Dispatchers.IO) {
-                val out = state.outbox.firstOrNull { it.localId == localId } ?: return@withContext
-                try {
-                    val id = host.signedIn(); val c = host.client()
-                    val msg = out.message ?: buildOutgoing(out, id, c).also { built ->
-                        changeOutgoing(localId) { it.copy(message = built, itemId = ThreadIds.itemId(built)) }
+                // At most two copies a tap: a stale one the box refuses, then a new one.
+                repeat(2) {
+                    val out = state.outbox.firstOrNull { it.localId == localId } ?: return@withContext
+                    when (sendOnce(out)) {
+                        TryResult.SENT -> {
+                            try { readOpenChat() } catch (e: Exception) { }
+                            return@withContext
+                        }
+                        TryResult.FAILED -> return@withContext
+                        TryResult.BUILD_AGAIN -> Unit
                     }
-                    if (out.groupIdHex != null) {
-                        submitGroupMessage(beside.groupSessions, c, id, out.groupIdHex, msg)
-                        beside.save()
-                    } else {
-                        c.submitMessage(id, msg)
-                    }
-                    changeOutgoing(localId) { it.copy(status = OutgoingStatus.SENT) }
-                } catch (e: Exception) {
-                    // A refusal means the box kept nothing, so a retry may
-                    // build anew (a retired group session needs that); any
-                    // other failure keeps the bytes, which the box would take
-                    // as a duplicate if this try did land.
-                    val refused = (e is NodeHttpException && e.statusCode in 400..499) || e.message == GROUP_KEYS_ROTATED
-                    android.util.Log.w("TinyWeb", "send failed (${if (refused) "refused" else "not known to have landed"}): ${HumanError.detail(e)}")
-                    changeOutgoing(localId) { it.copy(status = OutgoingStatus.FAILED, message = if (refused) null else it.message) }
-                    return@withContext
                 }
-                try { readOpenChat() } catch (e: Exception) { }
+                changeOutgoing(localId) { it.copy(status = OutgoingStatus.FAILED) }
             }
         }
     }
 
-    /** Builds the signed message for [out] once; a group's own session is made first if needed. */
+    private enum class TryResult { SENT, FAILED, BUILD_AGAIN }
+
+    /**
+     * One copy of [out] to the box. The same bytes again are safe within a
+     * minute (the box answers "duplicate"); after that it refuses them as
+     * too old. So a new copy is built only after a refusal, and only once
+     * the app has looked in the chat and found no copy that may have
+     * landed; if it can't look, the text stays "Not Delivered".
+     */
+    private fun sendOnce(out: OutgoingText): TryResult {
+        val localId = out.localId
+        val id: Identity; val c: NodeClient
+        try { id = host.signedIn(); c = host.client() } catch (e: Exception) {
+            changeOutgoing(localId) { it.copy(status = OutgoingStatus.FAILED) }
+            return TryResult.FAILED
+        }
+        if (out.message == null && out.maybeLandedIds.isNotEmpty()) {
+            val found = try { landedCopy(out, id, c) } catch (e: Exception) {
+                android.util.Log.w("TinyWeb", "send: couldn't look for an earlier copy, so no new one: ${HumanError.detail(e)}")
+                changeOutgoing(localId) { it.copy(status = OutgoingStatus.FAILED) }
+                return TryResult.FAILED
+            }
+            if (found != null) {
+                changeOutgoing(localId) { it.copy(status = OutgoingStatus.SENT, itemId = found, maybeLandedIds = emptyList()) }
+                return TryResult.SENT
+            }
+            changeOutgoing(localId) { it.copy(maybeLandedIds = emptyList()) }
+        }
+        val msg: TinyMessage
+        try {
+            msg = out.message ?: buildOutgoing(out, id, c).also { built ->
+                changeOutgoing(localId) { it.copy(message = built, itemId = ThreadIds.itemId(built)) }
+            }
+        } catch (e: Exception) {
+            android.util.Log.w("TinyWeb", "send: couldn't build the message: ${HumanError.detail(e)}")
+            changeOutgoing(localId) { it.copy(status = OutgoingStatus.FAILED) }
+            return TryResult.FAILED
+        }
+        val msgId = ThreadIds.itemId(msg)
+        try {
+            if (out.groupIdHex != null) {
+                submitGroupMessage(beside.groupSessions, c, id, out.groupIdHex, msg)
+                beside.save()
+            } else {
+                c.submitMessage(id, msg)
+            }
+            changeOutgoing(localId) { it.copy(status = OutgoingStatus.SENT, maybeLandedIds = emptyList()) }
+            return TryResult.SENT
+        } catch (e: Exception) {
+            val refused = (e is NodeHttpException && e.statusCode in 400..499) || e.message == GROUP_KEYS_ROTATED
+            android.util.Log.w("TinyWeb", "send failed (${if (refused) "refused" else "not known to have landed"}): ${HumanError.detail(e)}")
+            if (!refused) {
+                // Maybe on the box: keep the bytes, and remember the copy.
+                changeOutgoing(localId) { it.copy(status = OutgoingStatus.FAILED, maybeLandedIds = (it.maybeLandedIds + msgId).distinct()) }
+                return TryResult.FAILED
+            }
+            // The box kept nothing of this copy. An earlier one may have
+            // landed, though (the box refuses the same bytes as too old
+            // after a minute), so look for it before building again.
+            val earlier = state.outbox.firstOrNull { it.localId == localId }?.maybeLandedIds.orEmpty()
+            if (earlier.isNotEmpty()) {
+                changeOutgoing(localId) { it.copy(message = null) }
+                return TryResult.BUILD_AGAIN
+            }
+            // Nothing of this text is on the box: the next tap builds anew
+            // (a retired group session needs that).
+            changeOutgoing(localId) { it.copy(status = OutgoingStatus.FAILED, message = null) }
+            return TryResult.FAILED
+        }
+    }
+
+    /**
+     * The id of a copy of [out] that may have landed and is in the chat on
+     * the box, or null if none is. Throws when the box can't be asked.
+     */
+    private fun landedCopy(out: OutgoingText, id: Identity, c: NodeClient): String? {
+        val listed = if (out.groupIdHex != null) {
+            c.recentMessages(id, id.memberHex(), 100).filter { Hex.encode(it.header.groupId).equals(out.groupIdHex, true) }
+        } else {
+            c.conversation(id, id.memberHex(), checkNotNull(out.partnerHex))
+        }
+        val ids = listed.map { ThreadIds.itemId(it) }.toSet()
+        return out.maybeLandedIds.firstOrNull { it in ids }
+    }
+
+    /** Builds a signed copy of [out]; a group's own session is made first if needed. */
     private fun buildOutgoing(out: OutgoingText, id: Identity, c: NodeClient): TinyMessage {
-        val now = out.createdAt
+        // Stamped now, not at the tap: the box takes a new message only
+        // within a minute of its stamp.
+        val now = System.currentTimeMillis() / 1000
         val groupIdHex = out.groupIdHex
         if (groupIdHex != null) {
             val gs = beside.groupSessions

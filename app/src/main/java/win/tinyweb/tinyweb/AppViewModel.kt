@@ -136,6 +136,13 @@ data class OutgoingText(
     val message: win.tinyweb.wire.TinyMessage? = null,
     /** The id the box's copy will have ([ThreadIds.itemId]), once built. */
     val itemId: String? = null,
+    /**
+     * Ids of copies sent without an answer, so they may be on the box.
+     * The box refuses a resend older than a minute, so before a new copy
+     * goes out the app looks for these in the chat; one found there is
+     * the message, delivered.
+     */
+    val maybeLandedIds: List<String> = emptyList(),
 )
 
 enum class OutgoingStatus { SENDING, SENT, FAILED }

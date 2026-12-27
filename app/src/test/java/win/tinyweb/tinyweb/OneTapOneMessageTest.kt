@@ -35,10 +35,14 @@ class OneTapOneMessageTest {
     }
 
     /** How the box answers the next message submit. */
-    private enum class Answer { OK, REFUSE, LOSE_THE_ANSWER }
+    private enum class Answer { OK, REFUSE, LOSE_THE_ANSWER, NEVER_ARRIVES }
 
     @Volatile private var hold: CountDownLatch? = null
     @Volatile private var answer = Answer.OK
+    /** Messages stamped before this are older than the box's minute, as after a long wait. */
+    @Volatile private var staleBefore = 0L
+    /** The box can't list the chat (no connection, say). */
+    @Volatile private var listingDown = false
     /**
      * What the box kept, as the real one does: a refused message is not
      * kept, and the same bytes again are a duplicate, not a second copy.
@@ -49,10 +53,16 @@ class OneTapOneMessageTest {
         when {
             path.endsWith("/messages/submit") -> {
                 hold?.await()
+                // As the box does: the age check comes before the duplicate check.
+                if (win.tinyweb.wire.TinyMessage.parse(server.sentBytes.last().second).header.timestamp < staleBefore) {
+                    return@LocalBox """400 {"error":"Message expired (outside 60s window)"}"""
+                }
                 when (answer) {
                     Answer.REFUSE -> """403 {"error":"Refused for the test"}"""
                     // The box keeps it, then the answer never reaches the phone.
                     Answer.LOSE_THE_ANSWER -> { keep(server.sentBytes.last().second); throw IllegalStateException("dropped") }
+                    // Lost on the way: the box never had it.
+                    Answer.NEVER_ARRIVES -> throw IllegalStateException("dropped")
                     Answer.OK -> { keep(server.sentBytes.last().second); "{}" }
                 }
             }
@@ -62,7 +72,7 @@ class OneTapOneMessageTest {
             else -> null
         }
     }.also { box ->
-        box.bytesAnswer = { path -> if (path.endsWith("/messages/conversation") || path.endsWith("/messages/recent")) listing() else null }
+        box.bytesAnswer = { path -> if (!listingDown && (path.endsWith("/messages/conversation") || path.endsWith("/messages/recent"))) listing() else null }
     }
 
     @Synchronized private fun keep(bytes: ByteArray) { if (kept.none { it.contentEquals(bytes) }) kept.add(bytes) }
@@ -105,6 +115,14 @@ class OneTapOneMessageTest {
     }
 
     private fun submitsSent() = server.sentBytes.filter { it.first == "/a/messages/submit" }.map { it.second }
+
+    /**
+     * Each different copy sent, in order. The HTTP connection itself may
+     * repeat a POST whose connection dropped (the same bytes), so the late
+     * tests count copies, not requests.
+     */
+    private fun copiesSent(): List<ByteArray> =
+        submitsSent().fold(mutableListOf()) { acc, b -> if (acc.none { it.contentEquals(b) }) acc.add(b); acc }
 
     private fun AppViewModel.shown(): List<ChatLine> =
         state.value.let { chatLinesWithOutbox(it.chatLines, it.outbox, it.chatContext) }
@@ -219,6 +237,94 @@ class OneTapOneMessageTest {
         assertEquals(1, kept.size)
         assertEquals("Delivered", model.mineShown().single().delivery?.words)
         assertEquals("hello all", model.mineShown().single().text)
+    }
+
+    /** Over a minute passes: everything stamped so far is too old for the box. */
+    private fun aMinuteLater() {
+        staleBefore = System.currentTimeMillis() / 1000 + 1
+        while (System.currentTimeMillis() / 1000 < staleBefore) Thread.sleep(20)
+    }
+
+    private fun lostAnswerThenLateRetryGivesOne(open: (AppViewModel) -> Unit, words: String) {
+        val model = model()
+        open(model)
+        answer = Answer.LOSE_THE_ANSWER
+        sendFromComposer(model, words)
+        eventually("not known to have landed") { model.mineShown().singleOrNull()?.delivery == Delivery.NOT_DELIVERED }
+        assertEquals(1, kept.size)
+        aMinuteLater()
+        answer = Answer.OK
+        model.chats.retrySend(model.mineShown().single().localId!!)
+        eventually("delivered") { model.state.value.outbox.isEmpty() && model.mineShown().size == 1 }
+        assertEquals("only the first copy: the late retry sent the same bytes, refused as too old", 1, copiesSent().size)
+        assertTrue("it did try them again", submitsSent().size >= 2)
+        assertEquals("the family sees it once", 1, kept.size)
+        assertEquals("Delivered", model.mineShown().single().delivery?.words)
+        assertEquals(words, model.mineShown().single().text)
+    }
+
+    @Test
+    fun aLostAnswerAndARetryOverAMinuteLaterGiveOneMessage() =
+        lostAnswerThenLateRetryGivesOne({ it.chats.openDirectChat(partner) }, "hello")
+
+    @Test
+    fun aLostAnswerAndARetryOverAMinuteLaterGiveOneMessageInAGroup() =
+        lostAnswerThenLateRetryGivesOne({ it.chats.openGroupChat(group) }, "hello all")
+
+    private fun neverArrivedStillGoesOutLate(open: (AppViewModel) -> Unit, words: String) {
+        val model = model()
+        open(model)
+        answer = Answer.NEVER_ARRIVES
+        sendFromComposer(model, words)
+        eventually("not delivered") { model.mineShown().singleOrNull()?.delivery == Delivery.NOT_DELIVERED }
+        assertEquals(0, kept.size)
+        aMinuteLater()
+        answer = Answer.OK
+        model.chats.retrySend(model.mineShown().single().localId!!)
+        eventually("delivered") { model.state.value.outbox.isEmpty() && model.mineShown().size == 1 }
+        val copies = copiesSent()
+        assertEquals("the lost copy (tried again, refused as too old), then a new one", 2, copies.size)
+        assertEquals(1, kept.size)
+        assertArrayEquals(copies[1], kept.single())
+        assertEquals("Delivered", model.mineShown().single().delivery?.words)
+        assertEquals(words, model.mineShown().single().text)
+    }
+
+    @Test
+    fun aMessageThatNeverArrivedStillGoesOutOnALateRetry() =
+        neverArrivedStillGoesOutLate({ it.chats.openDirectChat(partner) }, "hello")
+
+    @Test
+    fun aMessageThatNeverArrivedStillGoesOutOnALateRetryInAGroup() =
+        neverArrivedStillGoesOutLate({ it.chats.openGroupChat(group) }, "hello all")
+
+    @Test
+    fun whenTheAppCantLookItStaysNotDeliveredRatherThanRiskASecondCopy() {
+        for (open in listOf<(AppViewModel) -> Unit>({ it.chats.openDirectChat(partner) }, { it.chats.openGroupChat(group) })) {
+            kept.clear(); server.sentBytes.clear(); staleBefore = 0; listingDown = false
+            val model = model()
+            open(model)
+            answer = Answer.LOSE_THE_ANSWER
+            sendFromComposer(model, "hello")
+            eventually("not known to have landed") { model.mineShown().singleOrNull()?.delivery == Delivery.NOT_DELIVERED }
+            aMinuteLater()
+            answer = Answer.OK
+            listingDown = true
+            val localId = model.state.value.outbox.single().localId
+            val before = submitsSent().size
+            model.chats.retrySend(localId)
+            eventually("tried") { submitsSent().size > before && model.state.value.outbox.single().status == OutgoingStatus.FAILED }
+            Thread.sleep(200)
+            assertEquals("no new copy went out", 1, copiesSent().size)
+            assertEquals(1, kept.size)
+            assertEquals(Delivery.NOT_DELIVERED, model.mineShown().last().delivery)
+            // Once the box can be asked again, the next tap finds the first copy.
+            listingDown = false
+            model.chats.retrySend(localId)
+            eventually("delivered") { model.state.value.outbox.isEmpty() }
+            assertEquals(1, copiesSent().size)
+            assertEquals(1, kept.size)
+        }
     }
 
     @Test
