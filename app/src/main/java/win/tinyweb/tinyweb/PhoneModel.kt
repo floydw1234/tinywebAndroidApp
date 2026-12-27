@@ -106,19 +106,23 @@ class PhoneModel(
      */
     fun storeBecameFatal(e: FamilyStoreOpenException) {
         Log.e("TinyWeb", "family store could not be opened; blocking: ${e.cause?.message ?: e.message}", e)
-        val stopping = synchronized(lock) {
-            if (storeIsFatal) return
-            storeIsFatal = true
-            families = emptyList(); activeId = null
-            models.values.toList().also { models.clear() }
-        }
+        // The blocked screen goes up in the same step that marks the store
+        // unreadable: a second caller that finds it marked (a save on
+        // another thread, say) returns only once the screen is blocked.
+        val blocked = AppViewModel(this, null)
+        blocked.blockOnUnreadableStore()
+        val (stopping, before) = synchronized(lock) {
+            if (storeIsFatal) null else {
+                storeIsFatal = true
+                families = emptyList(); activeId = null
+                val before = _current.value
+                _current.value = blocked
+                models.values.toList().also { models.clear() } to before
+            }
+        } ?: run { blocked.retire(); return }
         stopping.forEach { it.retire() }
         unregisterWhileListener()
         try { app.stopService(Intent(app, LocationService::class.java)) } catch (err: Exception) { }
-        val blocked = AppViewModel(this, null)
-        blocked.blockOnUnreadableStore()
-        val before = _current.value
-        _current.value = blocked
         if (before !in stopping) before.retire()
     }
 
