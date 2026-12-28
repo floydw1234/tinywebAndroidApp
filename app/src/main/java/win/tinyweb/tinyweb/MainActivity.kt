@@ -52,6 +52,9 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         // The app itself stays behind the lock screen. Only a call shows
         // over it, on its own screen: [IncomingCallActivity].
+        // The list of recent apps shows no chat, map or invite words.
+        // Screenshots a person takes still work.
+        if (android.os.Build.VERSION.SDK_INT >= 33) setRecentsScreenshotEnabled(false)
         setContent {
             TinyWebTheme {
                 // Root inset: no screen (first-run, waiting, house, players,

@@ -51,7 +51,7 @@ internal fun TelephoneDrawingImage(vm: AppViewModel, blobIdHex: String) {
         requested = true
         vm.games.loadTelephoneDrawing(blobIdHex) { bytes ->
             if (bytes != null) {
-                bitmap = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                bitmap = decodeReceivedImage(bytes)
             }
         }
     }

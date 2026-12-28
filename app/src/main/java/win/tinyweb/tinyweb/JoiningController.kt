@@ -85,20 +85,20 @@ class JoiningController internal constructor(private val host: FeatureHost, priv
     }
 
     fun beginJoin(name: String, inviteCode: String?, inviteId: String?) = host.run {
-        android.util.Log.i(BLE_LOG_TAG, "join flow: enroll begin requested name=${name.trim()} inviteIdPrefix=${inviteId?.take(8)} hasInviteCode=${inviteCode != null} inviteCodePrefix=${inviteCode?.take(8)}")
+        BleLog.i("join flow: enroll begin requested name=${name.trim()} inviteIdPrefix=${inviteId?.take(8)} hasInviteCode=${inviteCode != null} inviteCodePrefix=${inviteCode?.take(8)}")
         require(inviteCode != null || inviteId != null) { "Scan a code first." }
         val trimmed = name.trim(); require(trimmed.isNotEmpty()) { "Enter your name first." }
         require(displayNameRefusal(trimmed) == null) { DISPLAY_NAME_SEPARATOR_MESSAGE }
         val nodeUrl = scannedBoxUrl() ?: throw NodeUrlMissingException()
         val id = Identity.generate(trimmed)
         val c = NodeClient(nodeUrl, BuildConfig.TW_DEV_KEY)
-        android.util.Log.i(BLE_LOG_TAG, "join flow: calling enroll begin on the family box now inviteIdPrefix=${inviteId?.take(8)} hasInviteCode=${inviteCode != null} name=$trimmed")
+        BleLog.i("join flow: calling enroll begin on the family box now inviteIdPrefix=${inviteId?.take(8)} hasInviteCode=${inviteCode != null} name=$trimmed")
         val result = c.enrollBegin(id, inviteId = inviteId)
         // This begin's enrollment now owns the presence answer: a challenge
         // is signed with this identity's device key over this pairing code,
         // even if advertising started under an earlier begin.
         pendingPresence.begin(id, result.code)
-        android.util.Log.i(BLE_LOG_TAG, "join flow: enroll begin succeeded inviteIdPrefix=${inviteId?.take(8)} status=${result.status} expiresAt=${result.expiresAt} (pairing code kept off the log)")
+        BleLog.i("join flow: enroll begin succeeded inviteIdPrefix=${inviteId?.take(8)} status=${result.status} expiresAt=${result.expiresAt} (pairing code kept off the log)")
         // BeginResult's pin is already the owner's learned pin for this
         // handshake; a reply hash alone never creates one here.
         val pin = c.requireSetupPin(result.tlsCertSha256)
@@ -111,7 +111,7 @@ class JoiningController internal constructor(private val host: FeatureHost, priv
             kind = FamilyKind.fromNodeBase(nodeUrl),
         )
         fam.lastEntered["__init__"] = System.currentTimeMillis() / 1000
-        android.util.Log.i(BLE_LOG_TAG, "join flow: enroll begin finished, showing pending waiting screen and starting pending poll (every 2 seconds)")
+        BleLog.i("join flow: enroll begin finished, showing pending waiting screen and starting pending poll (every 2 seconds)")
         phone.addFamily(fam, notice = "Keep this screen open. A parent nearby will let you in.")
     }
 
@@ -120,39 +120,39 @@ class JoiningController internal constructor(private val host: FeatureHost, priv
     private suspend fun pollEnrollmentInternal() {
         val code = state.pairingCode ?: host.family()?.pairingCode ?: error("No pairing in progress.")
         val id = host.identity() ?: error("No identity.")
-        android.util.Log.i(BLE_LOG_TAG, "join flow: pending poll tick, asking the family box for this join's status now")
+        BleLog.i("join flow: pending poll tick, asking the family box for this join's status now")
         val status = host.client().enrollStatus(code)
-        android.util.Log.i(BLE_LOG_TAG, "join flow: pending poll result status=${status.status} expiresAt=${status.expiresAt} (count=1 join checked)")
+        BleLog.i("join flow: pending poll result status=${status.status} expiresAt=${status.expiresAt} (count=1 join checked)")
         host.update { it.copy(enrollmentStatus = status.status) }
         if (status.status == "approved") {
-            android.util.Log.i(BLE_LOG_TAG, "join flow: pending poll says APPROVED, stopping poll and joiner advertising and opening the house")
+            BleLog.i("join flow: pending poll says APPROVED, stopping poll and joiner advertising and opening the house")
             stopPolling(); stopJoinerPresence()
             host.updateFamily { it.copy(identity = id.copy(enrolled = true)) }
             host.update { it.copy(screen = Screen.HOUSE, notice = "Approved — welcome to the family.", pairingCode = null) }
             PushRegistrar.registerCurrentToken(host.app); beside.loadHouseNow()
         } else if (status.status == "expired" || status.status == "unknown") {
-            android.util.Log.i(BLE_LOG_TAG, "join flow: pending poll says ${status.status}, stopping poll and joiner advertising")
+            BleLog.i("join flow: pending poll says ${status.status}, stopping poll and joiner advertising")
             stopPolling(); stopJoinerPresence()
             host.update { it.copy(notice = if (status.status == "expired") "This join request has expired. Join again to get a fresh one." else "This join request is no longer open. Join again to try once more.") }
         } else {
-            android.util.Log.i(BLE_LOG_TAG, "join flow: pending poll says ${status.status}, still waiting for a parent to approve")
+            BleLog.i("join flow: pending poll says ${status.status}, still waiting for a parent to approve")
         }
     }
 
     private fun startPolling() {
         if (state.storeFatalMessage != null) return
-        android.util.Log.i(BLE_LOG_TAG, "join flow: pending poll started (ticks every 2 seconds)")
+        BleLog.i("join flow: pending poll started (ticks every 2 seconds)")
         pollJob?.cancel()
         pollJob = host.scope.launch {
             while (true) {
                 kotlinx.coroutines.delay(2000)
-                try { withContext(Dispatchers.IO) { pollEnrollmentInternal() } } catch (e: FamilyStoreOpenException) { host.storeBecameFatal(e); break } catch (e: Exception) { android.util.Log.e(BLE_LOG_TAG, "join flow: pending poll tick failed, will retry on the next tick: ${e.message}", e) /* next tick retries; Check now surfaces errors */ }
+                try { withContext(Dispatchers.IO) { pollEnrollmentInternal() } } catch (e: FamilyStoreOpenException) { host.storeBecameFatal(e); break } catch (e: Exception) { BleLog.e("join flow: pending poll tick failed, will retry on the next tick: ${e.message}", e) /* next tick retries; Check now surfaces errors */ }
                 if (state.identity?.enrolled == true) break
             }
         }
     }
 
-    private fun stopPolling() { android.util.Log.i(BLE_LOG_TAG, "join flow: pending poll stopped"); pollJob?.cancel(); pollJob = null }
+    private fun stopPolling() { BleLog.i("join flow: pending poll stopped"); pollJob?.cancel(); pollJob = null }
 
     /**
      * Escape from a pending join at any stage (live, expired or unknown):
@@ -163,7 +163,7 @@ class JoiningController internal constructor(private val host: FeatureHost, priv
      * family's data is wiped.
      */
     fun abandonJoin() {
-        android.util.Log.i(BLE_LOG_TAG, "join flow: abandon join requested, stopping pending poll and joiner advertising")
+        BleLog.i("join flow: abandon join requested, stopping pending poll and joiner advertising")
         stopPolling(); stopJoinerPresence()
         if (state.identity?.enrolled == true) return
         beside.abandon()
@@ -206,36 +206,36 @@ class JoiningController internal constructor(private val host: FeatureHost, priv
 
     fun startJoinerPresence() {
         val id = host.identity()
-        if (id == null) { android.util.Log.e(BLE_LOG_TAG, "join flow: joiner presence start skipped, no identity yet"); return }
+        if (id == null) { BleLog.e("join flow: joiner presence start skipped, no identity yet"); return }
         val code = state.pairingCode ?: host.family()?.pairingCode
-        if (code == null) { android.util.Log.e(BLE_LOG_TAG, "join flow: joiner presence start skipped, no pairing code (enroll begin has not happened)"); return }
+        if (code == null) { BleLog.e("join flow: joiner presence start skipped, no pairing code (enroll begin has not happened)"); return }
         val identityToken = Presence.serviceDataForCode(code)
-        android.util.Log.i(BLE_LOG_TAG, "join flow: joiner presence start requested name=${id.displayName} identityTokenHex=${Hex.encode(identityToken)}")
+        BleLog.i("join flow: joiner presence start requested name=${id.displayName} identityTokenHex=${Hex.encode(identityToken)}")
         bleAdvertiser.onState = { state, detail ->
-            android.util.Log.i(BLE_LOG_TAG, "join flow: joiner presence Bluetooth state changed state=$state detail=$detail message=${state.joinerMessage(detail)}")
+            BleLog.i("join flow: joiner presence Bluetooth state changed state=$state detail=$detail message=${state.joinerMessage(detail)}")
             host.update { it.copy(bleJoinerMessage = state.joinerMessage(detail)) }
         }
-        bleAdvertiser.onError = { msg -> android.util.Log.e(BLE_LOG_TAG, "join flow: joiner presence error: $msg"); host.update { it.copy(bleJoinerMessage = msg) } }
+        bleAdvertiser.onError = { msg -> BleLog.e("join flow: joiner presence error: $msg"); host.update { it.copy(bleJoinerMessage = msg) } }
         // Advertising starts for the enrollment pending now; the signer
         // below asks that same owner again at answer time, so a re-begin
         // between start and challenge signs the current enrollment.
         pendingPresence.begin(id, code)
         bleAdvertiser.start(id.displayName, identityToken) { nonce, parentPubkey ->
             val answerCode = pendingPresence.currentPairingCode()
-            android.util.Log.i(BLE_LOG_TAG, "join flow: joiner signing presence challenge nonceHex=${Hex.encode(nonce)} nonceBytes=${nonce.size} parentPubkeyHex=${Hex.encode(parentPubkey)} pairingCodeHashHex=${answerCode?.let { Hex.encode(Digests.pairingCodeHash(it)) } ?: "<no pending enrollment>"}")
+            BleLog.i("join flow: joiner signing presence challenge nonceHex=${Hex.encode(nonce)} nonceBytes=${nonce.size} parentPubkeyHex=${Hex.encode(parentPubkey)} pairingCodeHashHex=${answerCode?.let { Hex.encode(Digests.pairingCodeHash(it)) } ?: "<no pending enrollment>"}")
             val signature = pendingPresence.sign(nonce, parentPubkey)
             if (signature == null) {
-                android.util.Log.e(BLE_LOG_TAG, "join flow: joiner presence challenge not signed, no pending enrollment at answer time nonceBytes=${nonce.size}")
+                BleLog.e("join flow: joiner presence challenge not signed, no pending enrollment at answer time nonceBytes=${nonce.size}")
                 ByteArray(0)
             } else {
-                android.util.Log.i(BLE_LOG_TAG, "join flow: joiner presence signature created signatureBytes=${signature.size}")
+                BleLog.i("join flow: joiner presence signature created signatureBytes=${signature.size}")
                 signature
             }
         }
-        android.util.Log.i(BLE_LOG_TAG, "join flow: joiner presence start call returned (advertising/GATT callbacks will log what happens next)")
+        BleLog.i("join flow: joiner presence start call returned (advertising/GATT callbacks will log what happens next)")
     }
 
-    fun stopJoinerPresence() { android.util.Log.i(BLE_LOG_TAG, "join flow: joiner presence stop requested"); pendingPresence.clear(); try { bleAdvertiser.stop(reason = "stopJoinerPresence() called (join approved, expired, abandoned, or screen closed)") } catch (e: Exception) { android.util.Log.e(BLE_LOG_TAG, "join flow: joiner presence stop threw: ${e.message}", e) } }
+    fun stopJoinerPresence() { BleLog.i("join flow: joiner presence stop requested"); pendingPresence.clear(); try { bleAdvertiser.stop(reason = "stopJoinerPresence() called (join approved, expired, abandoned, or screen closed)") } catch (e: Exception) { BleLog.e("join flow: joiner presence stop threw: ${e.message}", e) } }
 
     /** The box's refusal in plain words, with who to ask; other failures as usual. */
     private fun remoteJoinMessage(error: Exception): String {

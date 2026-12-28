@@ -40,7 +40,7 @@ class WatchController internal constructor(private val host: FeatureHost) {
                     if (posterHex.isEmpty() || state.posters.containsKey(posterHex)) continue
                     try {
                         val bytes = withContext(Dispatchers.IO) { c.getBlob(id, posterHex) }
-                        val bmp = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: continue
+                        val bmp = decodeReceivedImage(bytes) ?: continue
                         host.update { it.copy(posters = it.posters + (posterHex to bmp)) }
                     } catch (e: Exception) { /* poster is decorative; the title tile covers it */ }
                 }

@@ -121,7 +121,7 @@ class PhotosController internal constructor(private val host: FeatureHost) {
             try {
                 val bytes = withContext(Dispatchers.IO) { host.client().getBlob(id, idHex) }
                 if (Hex.encode(Crypto.sha256(bytes)) != idHex) throw IllegalStateException("blob $idHex failed its content-hash check")
-                val bmp = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                val bmp = decodeReceivedImage(bytes)
                     ?: throw IllegalStateException("blob $idHex could not be decoded as an image")
                 host.update { it.copy(photoImages = it.photoImages + (idHex to bmp), wallPhotoFailedIds = it.wallPhotoFailedIds - idHex) }
             } catch (e: Exception) {

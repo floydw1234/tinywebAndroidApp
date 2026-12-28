@@ -536,7 +536,12 @@ class PhoneModel(
     }
 
     // Last: opening starts things that everything above must exist for.
-    init { open() }
+    init {
+        // Decrypted videos and voice notes from an earlier run: whatever is
+        // opened again is fetched and decrypted again.
+        try { FamilyStateManifest.clearAllTempFiles(app) } catch (e: Exception) { Log.w("TinyWeb", "temporary files not cleared: ${e.message}") }
+        open()
+    }
 
     companion object {
         /** How often the light check runs while the app is in front. */
