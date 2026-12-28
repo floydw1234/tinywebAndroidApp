@@ -60,21 +60,25 @@ class JoiningController internal constructor(private val host: FeatureHost, priv
      */
     private fun scannedBoxUrl(): String? = state.entryRoute?.nodeUrl
 
-    fun setupFounder(name: String) = host.run {
+    fun setupFounder(name: String, code: String = "") = host.run {
         val trimmed = name.trim(); require(trimmed.isNotEmpty()) { "Enter your name first." }
         require(displayNameRefusal(trimmed) == null) { DISPLAY_NAME_SEPARATOR_MESSAGE }
         val nodeUrl = scannedBoxUrl() ?: throw NodeUrlMissingException()
         val id = Identity.generate(trimmed)
         val bootstrap = NodeClient(nodeUrl, BuildConfig.TW_DEV_KEY)
-        val (fresh, count) = bootstrap.setupStatus()
-        check(fresh && count == 0) { "This box is already set up. Joining happens in person — ask a parent in the family to let you in." }
+        val status = bootstrap.setupStatus()
+        check(status.fresh && status.memberCount == 0) { "This box is already set up. Joining happens in person — ask a parent in the family to let you in." }
+        if (status.needsCode && code.isBlank()) {
+            host.update { it.copy(setupNeedsCode = true) }
+            throw IllegalArgumentException(SETUP_CODE_MISSING)
+        }
         // First join: the founder POST below must not go to an unvetted box.
         // The shared probe (also used before a remote redeem consumes its
         // invite) learns a trusted leaf or the published fingerprint.
         var pin = bootstrap.requireSetupPin(bootstrap.learnSetupPin())
         val c = NodeClient(nodeUrl, BuildConfig.TW_DEV_KEY, pin)
         val (recoveryPub, recoverySec) = Crypto.generateEd25519Keypair()
-        c.setupFounder(id, recoveryPub)
+        c.setupFounder(id, recoveryPub, code)
         pin = c.tlsPinFromResponse(null) ?: pin
         val fam = Family(
             id.copy(enrolled = true, nodeBaseUrl = nodeUrl), Hex.encode(recoverySec), tlsCertSha256 = pin,
@@ -187,17 +191,19 @@ class JoiningController internal constructor(private val host: FeatureHost, priv
         host.update { it.withScannedEntryRoute(route) }
         if (route is EntryRoute.Setup) {
             host.run {
-                val (fresh, _) = NodeClient(route.nodeUrl, BuildConfig.TW_DEV_KEY).setupStatus()
+                val status = NodeClient(route.nodeUrl, BuildConfig.TW_DEV_KEY).setupStatus()
+                val fresh = status.fresh
                 host.update {
-                    it.copy(setupFresh = fresh, notice = if (fresh) "This box is ready to set up your family." else "This box is already set up. Joining happens in person — ask a parent in the family to let you in.", entryRoute = if (fresh) route else null)
+                    it.copy(setupFresh = fresh, setupNeedsCode = fresh && status.needsCode, notice = if (fresh) "This box is ready to set up your family." else "This box is already set up. Joining happens in person — ask a parent in the family to let you in.", entryRoute = if (fresh) route else null)
                 }
             }
         }
     }
 
-    fun submitScannedEntry(name: String) {
+    /** [setupCode] is what was scanned or typed for a new box that asks for its code. */
+    fun submitScannedEntry(name: String, setupCode: String = "") {
         when (val route = state.entryRoute) {
-            is EntryRoute.Setup -> setupFounder(name)
+            is EntryRoute.Setup -> setupFounder(name, setupCode.ifBlank { route.setupCode.orEmpty() })
             is EntryRoute.Join -> beginJoin(name, route.inviteCode, null)
             is EntryRoute.Invite -> beginJoin(name, null, route.inviteId)
             null -> Unit // No scanned payload: there is no enrollment to begin.

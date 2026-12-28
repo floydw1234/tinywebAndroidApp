@@ -194,7 +194,8 @@ sealed class EntryRoute {
      */
     abstract val nodeUrl: String
 
-    data class Setup(override val nodeUrl: String) : EntryRoute()
+    /** [setupCode] is the code a new box shows, when its QR carries it. */
+    data class Setup(override val nodeUrl: String, val setupCode: String? = null) : EntryRoute()
     data class Join(override val nodeUrl: String, val inviteCode: String) : EntryRoute()
     data class Invite(override val nodeUrl: String, val inviteId: String) : EntryRoute()
 }
@@ -213,7 +214,7 @@ class EntryCodeException(val error: EntryCodeError) : Exception(error.plainMessa
 
 /**
  * Builds and reads `tinyweb://v1/...` entry strings.
- * Setup:  tinyweb://v1/setup?node=<base-url>
+ * Setup:  tinyweb://v1/setup?node=<base-url>, with &code=<setup-code> from a new box
  * Join:   tinyweb://v1/join?node=<base-url>&code=<invite-code>
  * Invite: tinyweb://v1/invite?node=<base-url>&inv=<invite-id-hex>
  * A neighborhood's codes are the same two as `clan-setup` and
@@ -282,7 +283,7 @@ object EntryCode {
             ?: throw EntryCodeException(EntryCodeError.MISSING_NODE)
         if (!isValidNodeUrl(nodeText)) throw EntryCodeException(EntryCodeError.BAD_NODE)
         val box = if (isNeighborhood) NeighborhoodUrls.primaryBase(nodeText) else nodeText
-        if (isSetup) return EntryRoute.Setup(box)
+        if (isSetup) return EntryRoute.Setup(box, items["code"]?.takeIf { it.isNotEmpty() })
         if (isInvite) {
             val inv = items["inv"]?.takeIf { it.isNotEmpty() }
                 ?: throw EntryCodeException(EntryCodeError.MISSING_INVITE_ID)

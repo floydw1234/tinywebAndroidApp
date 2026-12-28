@@ -89,7 +89,37 @@ class JoiningModelTest {
         assertNotNull(fam.recoverySecretHex)
         assertEquals(fam.id, phone.model.familyId)
         assertTrue(sentTo("/b/setup/founder").single().contains("\"display_name\":\"Bee\""))
+        assertFalse(sentTo("/b/setup/founder").single().contains("setup_code"))
         assertTrue("the first family's box is not asked", server.asked.none { it.startsWith("POST /a/setup") })
+    }
+
+    @Test
+    fun aNewBoxGetsTheCodeItShows() {
+        val saved = Saved(emptyList()); val phone = phone(saved)
+        answers["/b/setup/status"] = """{"fresh":true,"member_count":0,"needs_setup_code":true}"""
+        answers["/b/node/info"] = """{"tls_cert_sha256":"${"ab".repeat(32)}"}"""
+        answers["/b/setup/founder"] = LocalBox.refusal("setup_code_needed", "That is not this box's setup code. The box shows it when it starts.")
+        on { scanned(phone, EntryRoute.Setup(newBox)) }
+        assertFalse(phone.state.setupNeedsCode)
+        on { phone.model.joining.submitScannedEntry("Bee") }
+        eventually("asked") { phone.state.setupNeedsCode && !phone.state.busy }
+        assertEquals(SETUP_CODE_MISSING, phone.state.error)
+        assertTrue("nothing is tried without it", sentTo("/b/setup/founder").isEmpty())
+
+        on { phone.model.joining.submitScannedEntry("Bee", " abcd-efgh ") }
+        eventually("refused") { sentTo("/b/setup/founder").size == 1 && !phone.state.busy }
+        assertEquals("That is not this box's setup code. The box shows it when it starts.", phone.state.error)
+        assertTrue(sentTo("/b/setup/founder").single().contains("\"setup_code\":\"abcd-efgh\""))
+        assertNotNull("the person can correct it", phone.state.entryRoute)
+        assertTrue(saved.families.isEmpty())
+
+        // From the QR there is nothing to type.
+        answers["/b/setup/founder"] = "{}"
+        on { scanned(phone, EntryRoute.Setup(newBox, "WXYZ-2345")) }
+        assertFalse(phone.state.setupNeedsCode)
+        on { phone.model.joining.submitScannedEntry("Bee") }
+        eventually("in") { saved.families.size == 1 }
+        assertTrue(sentTo("/b/setup/founder").last().contains("\"setup_code\":\"WXYZ-2345\""))
     }
 
     @Test

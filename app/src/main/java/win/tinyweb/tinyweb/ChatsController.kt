@@ -260,7 +260,7 @@ class ChatsController internal constructor(private val host: FeatureHost, privat
     ): SenderSession {
         gs.ownSession(groupIdHex)?.let { return it }
         val recipients = Chat.fetchGroupShareRecipientsForNewSession(c, id, groupIdHex)
-        noteNewPhones(recipients.devices)
+        noteNewReaders(id, groupIdHex, recipients)
         val groupIdBytes = Hex.decode(groupIdHex)
         val now = System.currentTimeMillis() / 1000
         val (created, root) = gs.createOwn(groupIdBytes)
@@ -271,13 +271,17 @@ class ChatsController internal constructor(private val host: FeatureHost, privat
         return created
     }
 
-    /** Says so when the box hands the chat's keys to a phone of someone's that this phone has not seen. */
-    private fun noteNewPhones(devices: List<Pair<String, String>>) {
+    /** Says so when the box hands the chat's keys to a person or a phone that this phone has not seen, or tried to with one that is not theirs. */
+    private fun noteNewReaders(me: Identity, groupIdHex: String, recipients: win.tinyweb.wire.ShareRecipientSet) {
         val familyId = host.family()?.id ?: return
         val names = state.members.associate { it.pubkeyHex.lowercase() to it.username }
         try {
             val known = KnownPhones(PrefsKnownPhones(host.app.getSharedPreferences(FamilyStateManifest.KNOWN_PHONES_PREFS, android.content.Context.MODE_PRIVATE)))
-            val said = KnownPhones.notice(known.newPhonesOf(familyId, devices).map { names[it] ?: "A family member" })
+            val said = KnownPhones.notice(
+                phonesOf = known.newPhonesOf(familyId, recipients.devices, me.memberHex()),
+                people = known.newPeopleIn(familyId, groupIdHex, recipients.devices.map { it.first }, me.memberHex()),
+                refused = recipients.refused, me = me.memberHex(),
+            ) { names[it] ?: "Someone new" }
             if (said != null) host.update { it.copy(notice = said) }
         } catch (e: Exception) {
             // Never in the way of a message.

@@ -28,7 +28,7 @@ data class Capabilities(
         }
 
         /** The object under [key] at the top level of [json], or null. */
-        private fun ownObject(json: String, key: String): String? {
+        internal fun ownObject(json: String, key: String): String? {
             var depth = 0
             var i = 0
             var start = -1

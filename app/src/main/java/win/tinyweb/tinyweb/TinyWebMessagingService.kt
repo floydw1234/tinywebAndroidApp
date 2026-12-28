@@ -113,7 +113,9 @@ class TinyWebMessagingService : FirebaseMessagingService() {
             Log.i(PUSH_LOG_TAG, "push: call-wake skipped — family box URL not set")
             return null
         }
-        fun ask() = NodeClient(nodeUrl, BuildConfig.TW_DEV_KEY, family.tlsCertSha256).callSignals(family.identity, since = 0L)
+        fun ask() = NodeClient(nodeUrl, BuildConfig.TW_DEV_KEY, family.tlsCertSha256)
+            .apply { vouching = PrefsBoxVouching(applicationContext, family.id) }
+            .callSignals(family.identity, since = 0L)
         try { return ask() } catch (e: Exception) {
             Log.w(PUSH_LOG_TAG, "push: call-wake could not ask the family box for waiting calls (will retry once): ${e.message}")
         }

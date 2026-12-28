@@ -78,9 +78,12 @@ fun List<NearbyJoinerUi>.withApprovalSponsor(address: String, sponsorHex: String
 fun UiState.showsNameStepSheet(): Boolean =
     identity?.enrolled == true && entryRoute != null
 
+/** A new box asks for its setup code and none was scanned or typed. */
+const val SETUP_CODE_MISSING = "Enter the setup code that your family box shows."
+
 /** State after dismissing or starting over from the name step: the route is cleared, the screen is unchanged. */
 fun UiState.afterEntryRouteCleared(): UiState = copy(
-    entryRoute = null, scanMessage = null, setupFresh = null,
+    entryRoute = null, scanMessage = null, setupFresh = null, setupNeedsCode = false,
     scannedJoinInvite = null, scannedInviteId = null,
 )
 
@@ -99,7 +102,7 @@ fun UiState.withScannedEntryRoute(route: win.tinyweb.wire.EntryRoute): UiState {
     }
     return when (route) {
         is win.tinyweb.wire.EntryRoute.Setup -> copy(
-            nodeUrl = route.nodeUrl, entryRoute = route, scanMessage = null, screen = nameStepScreen,
+            nodeUrl = route.nodeUrl, entryRoute = route, scanMessage = null, setupNeedsCode = false, screen = nameStepScreen,
         )
         is win.tinyweb.wire.EntryRoute.Join -> copy(
             nodeUrl = route.nodeUrl, entryRoute = route, scannedJoinInvite = route.inviteCode,

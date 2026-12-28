@@ -79,6 +79,10 @@ data class CallSignalRow(
     val mediaFingerprint: String,
     val payload: String,
     val createdAt: Long,
+    /** Hex of the [CallSignal] as the caller's phone signed it; null from an older box. */
+    val recordHex: String? = null,
+    /** What shows that phone is the caller's. */
+    val fromVoucher: PhoneVoucher? = null,
 )
 
 object Calls {
@@ -337,6 +341,14 @@ class CallStateMachine(
         if (wasActive && reason != null) listener.onCallEnded(reason)
     }
 
+    /**
+     * For everything but an invite: it belongs to this call and comes from
+     * the person in it. Knowing the call's id is not enough, or someone else
+     * could answer in their place.
+     */
+    private fun isFromPeer(callIdIn: ByteArray, fromMember: ByteArray): Boolean =
+        matchesActive(callIdIn) && peerMember.contentEquals(fromMember)
+
     private fun matchesActive(callIdIn: ByteArray): Boolean =
         callId.size == 16 && callIdIn.contentEquals(callId)
 
@@ -551,7 +563,7 @@ class CallStateMachine(
             Calls.KIND_ACCEPT -> {
                 val isInitialAccept = snapshot.phase == CallPhase.OUTGOING
                 val isRestartAnswer = (snapshot.phase == CallPhase.IN_CALL || snapshot.phase == CallPhase.CONNECTING) && snapshot.reconnecting
-                if ((!isInitialAccept && !isRestartAnswer) || !matchesActive(callIdIn)) return
+                if ((!isInitialAccept && !isRestartAnswer) || !isFromPeer(callIdIn, fromMember)) return
                 if (payload.isEmpty() || !CallFingerprint.matches(fingerprint, payload)) {
                     // Signed fingerprint does not match the SDP text: end it.
                     logger(
@@ -580,7 +592,7 @@ class CallStateMachine(
                 queued.forEach { listener.onRemoteCandidate(it) }
             }
             Calls.KIND_RESTART -> {
-                if (!matchesActive(callIdIn)) return
+                if (!isFromPeer(callIdIn, fromMember)) return
                 if (snapshot.phase != CallPhase.IN_CALL && snapshot.phase != CallPhase.CONNECTING) return
                 if (payload.isEmpty() || !CallFingerprint.matches(fingerprint, payload)) {
                     logger(
@@ -600,11 +612,11 @@ class CallStateMachine(
                 listener.onRemoteRestart(payload)
             }
             Calls.KIND_DECLINE -> {
-                if (!matchesActive(callIdIn)) return
+                if (!isFromPeer(callIdIn, fromMember)) return
                 if (snapshot.phase == CallPhase.OUTGOING || snapshot.phase == CallPhase.CONNECTING) goIdle("declined")
             }
             Calls.KIND_END -> {
-                if (!matchesActive(callIdIn)) return
+                if (!isFromPeer(callIdIn, fromMember)) return
                 when (snapshot.phase) {
                     CallPhase.INCOMING -> {
                         val peer = snapshot.peerMemberHex; val id = snapshot.callIdHex; val video = snapshot.isVideo
@@ -616,7 +628,7 @@ class CallStateMachine(
                 }
             }
             Calls.KIND_CANDIDATE -> {
-                if (!matchesActive(callIdIn) || payload.isEmpty()) return
+                if (!isFromPeer(callIdIn, fromMember) || payload.isEmpty()) return
                 when (snapshot.phase) {
                     CallPhase.CONNECTING, CallPhase.IN_CALL, CallPhase.OUTGOING -> listener.onRemoteCandidate(payload)
                     CallPhase.INCOMING -> queuedCandidates.add(payload)

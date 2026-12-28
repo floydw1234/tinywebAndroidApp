@@ -65,7 +65,7 @@ class PhoneSignatureLiveScratchTest {
         assumeTrue("TW_LIVE_BASE_URL not set; skipping live check", !base.isNullOrBlank())
         val root = base!!.trimEnd('/')
         val client = client(root)
-        assertTrue("scratch box must start fresh", client.setupStatus().first)
+        assertTrue("scratch box must start fresh", client.setupStatus().fresh)
         val founder = Identity.generate("Founder")
         client.setupFounder(founder, Crypto.generateEd25519Keypair().first)
         val kid = Identity.generate("Kid")

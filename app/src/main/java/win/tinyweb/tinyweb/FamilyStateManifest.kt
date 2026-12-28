@@ -43,6 +43,8 @@ object FamilyStateManifest {
     const val KNOWN_PHONES_PREFS: String = "known_phones"
 
     fun knownPhonesKey(familyId: String): String = "phones.v1.${familyId.lowercase()}"
+    /** Whether the family's box has shown whose phones are whose ([PrefsBoxVouching]). */
+    fun boxVouchesKey(familyId: String): String = "vouches.v1.${familyId.lowercase()}"
 
     fun dotsMarkKey(familyId: String): String = "dots.mark.v1.${familyId.lowercase()}"
     fun dotsNewKey(familyId: String): String = "dots.new.v1.${familyId.lowercase()}"
@@ -131,7 +133,7 @@ object FamilyStateManifest {
         context.getSharedPreferences(DOTS_PREFS, Context.MODE_PRIVATE)
             .edit().remove(dotsMarkKey(fid)).remove(dotsNewKey(fid)).apply()
         context.getSharedPreferences(KNOWN_PHONES_PREFS, Context.MODE_PRIVATE)
-            .edit().remove(knownPhonesKey(fid)).apply()
+            .edit().remove(knownPhonesKey(fid)).remove(boxVouchesKey(fid)).apply()
     }
 
     /** Clears every manifest prefs file whole (erase-all / reset). */

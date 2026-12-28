@@ -261,6 +261,8 @@ data class UiState(
     val houseLoadBanner: String? = null,
     // K3: first-run entry + Bluetooth presence.
     val entryRoute: EntryRoute? = null, val scanMessage: String? = null,
+    /** The box being set up asks for the code it shows. */
+    val setupNeedsCode: Boolean = false,
     val setupFresh: Boolean? = null, val scannedJoinInvite: String? = null,
     val scannedInviteId: String? = null,
     val bleJoinerMessage: String? = null, val bleParentMessage: String? = null,
@@ -1004,6 +1006,7 @@ class AppViewModel(
         val famId = fam?.id
         if (famId != null) {
             c.onVerifiedPinRotation = { newPin -> phone.persistVerifiedPin(famId, newPin) }
+            c.vouching = PrefsBoxVouching(app, famId)
         }
         return c
     }

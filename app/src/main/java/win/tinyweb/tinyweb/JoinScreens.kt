@@ -132,13 +132,17 @@ internal fun FirstRunScreen(vm: AppViewModel, s: UiState) {
 /** The scanned-code name step, shared by the full-screen first-run flow and the enrolled sheet. */
 @Composable private fun ScannedNameStepContent(vm: AppViewModel, s: UiState) {
     var name by remember { mutableStateOf("") }
+    var setupCode by remember(s.entryRoute) { mutableStateOf((s.entryRoute as? win.tinyweb.wire.EntryRoute.Setup)?.setupCode.orEmpty()) }
     val scannedSetup = s.entryRoute is win.tinyweb.wire.EntryRoute.Setup
     val scannedJoin = s.entryRoute is win.tinyweb.wire.EntryRoute.Join || s.entryRoute is win.tinyweb.wire.EntryRoute.Invite
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         if (scannedSetup) {
             Text("This phone will look after your family. You can add everyone else next.")
             OutlinedTextField(name, { name = it }, label = { Text("Your name") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-            Button(onClick = { vm.joining.submitScannedEntry(name) }, enabled = !s.busy && name.isNotBlank(), modifier = Modifier.fillMaxWidth()) { IconText(Icons.Filled.Home, "Set up my family") }
+            if (s.setupNeedsCode) {
+                OutlinedTextField(setupCode, { setupCode = it }, label = { Text("Setup code") }, supportingText = { Text("Your family box shows this code when it starts.") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+            }
+            Button(onClick = { vm.joining.submitScannedEntry(name, setupCode) }, enabled = !s.busy && name.isNotBlank(), modifier = Modifier.fillMaxWidth()) { IconText(Icons.Filled.Home, "Set up my family") }
         } else if (scannedJoin) {
             Text("Nearly there — we just need your name.")
             OutlinedTextField(name, { name = it }, label = { Text("Your name") }, modifier = Modifier.fillMaxWidth(), singleLine = true)

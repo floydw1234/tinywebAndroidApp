@@ -31,6 +31,10 @@ data class NodeGroup(
 data class ShareRecipientSet(
     val devices: List<Pair<String, String>>,
     val boxReaderPubkeys: List<String>,
+    /** What shows each of [devices] is its member's, as the box sent it; an older box sends none. */
+    val vouchers: Map<Pair<String, String>, PhoneVoucher> = emptyMap(),
+    /** Members the box listed a phone for that they never signed for. It is in no list here. */
+    val refused: List<String> = emptyList(),
 ) {
     /** Every (member, device) share target: device shares first, then one per box reader. */
     val shareTargets: List<Pair<String, String>>
@@ -98,6 +102,9 @@ data class PendingInfo(
     }
 }
 
+/** Reply of `GET /setup/status`; an older box never asks for a code. */
+data class SetupStatus(val fresh: Boolean, val memberCount: Int, val needsCode: Boolean = false)
+
 data class FetchedEnvelope(val contentType: Int, val timestamp: Long, val envelope: Envelope)
 
 /** An HTTP failure from the family box: status plus raw body, for the log. The screen only ever sees [HumanError]. */
@@ -142,6 +149,9 @@ class NodeClient(
         ) ?: return
         onVerifiedPinRotation?.invoke(candidate)
     }
+
+    /** What this family's box has shown before; its owner gives one that is kept ([BoxVouching]). */
+    var vouching: BoxVouching = BoxVouching.ForNow()
 
     /** The developer's key goes to the developer's own box and to no other. */
     private fun applyApiKey(conn: HttpURLConnection) {
@@ -406,19 +416,19 @@ class NodeClient(
          */
         fun parseShareRecipients(json: String): ShareRecipientSet {
             val devices = mutableListOf<Pair<String, String>>()
-            for (obj in extractJsonObjects(json, "recipients")) {
-                val m = extractJsonString(obj, "member_pubkey")
-                val d = extractJsonString(obj, "device_pubkey")
-                if (m != null && d != null) devices.add(m to d)
-            }
-            if (devices.isEmpty()) {
-                for (obj in extractJsonObjects(json, "devices")) {
+            val vouchers = mutableMapOf<Pair<String, String>, PhoneVoucher>()
+            fun read(key: String) {
+                for (obj in extractJsonObjects(json, key)) {
                     val m = extractJsonString(obj, "member_pubkey")
                     val d = extractJsonString(obj, "device_pubkey")
-                    if (m != null && d != null) devices.add(m to d)
+                    if (m == null || d == null) continue
+                    devices.add(m to d)
+                    PhoneVoucher.parse(obj, "voucher")?.let { vouchers[m to d] = it }
                 }
             }
-            return ShareRecipientSet(devices, extractJsonStringArray(json, "box_reader_pubkeys"))
+            read("recipients")
+            if (devices.isEmpty()) read("devices")
+            return ShareRecipientSet(devices, extractJsonStringArray(json, "box_reader_pubkeys"), vouchers)
         }
 
         /** Row of a GET /watch/tv reply (box `handle_watch_tv`): hex ids; the off shape is empty ids with status "off". */
@@ -790,18 +800,23 @@ class NodeClient(
         )
     }
 
-    fun setupStatus(): Pair<Boolean, Int> {
+    /** GET /setup/status: whether nobody has founded this box, and whether it asks its founder for the code it shows. */
+    fun setupStatus(): SetupStatus {
         val (code, bytes) = openConnection("GET", "/setup/status", "", null, null, null)
         if (!(code == 200)) throw httpFailure("setup/status", bytes, code)
         val text = String(bytes, Charsets.UTF_8)
-        return (extractJsonBool(text, "fresh") ?: false) to (extractJsonLong(text, "member_count") ?: 0).toInt()
+        return SetupStatus(
+            extractJsonBool(text, "fresh") ?: false, (extractJsonLong(text, "member_count") ?: 0).toInt(),
+            extractJsonBool(text, "needs_setup_code") ?: false,
+        )
     }
 
     /**
      * POST /setup/founder. Generates a recovery key locally; only its pubkey
      * is sent. The family is founded with its id, made and signed here.
+     * [setupCode] is the code a new box shows, for one that asks for it.
      */
-    fun setupFounder(identity: Identity, recoveryPubkey: ByteArray): String {
+    fun setupFounder(identity: Identity, recoveryPubkey: ByteArray, setupCode: String? = null): String {
         val now = System.currentTimeMillis() / 1000
         val cert = identity.deviceCertificate(now)
         val body = buildString {
@@ -814,6 +829,7 @@ class NodeClient(
             for ((field, value) in NeighborhoodFounding.foundingFamilyIdFields(identity, now)) {
                 append("\"$field\":${if (value is String) "\"$value\"" else value},")
             }
+            if (!setupCode.isNullOrBlank()) append("\"setup_code\":\"${jsonEscape(setupCode.trim())}\",")
             append("\"recovery_pubkey\":\"${Hex.encode(recoveryPubkey)}\"")
             append("}")
         }
@@ -1061,12 +1077,16 @@ class NodeClient(
             ?: throw IllegalStateException("The family box sent an incomplete reply. Try again.")
     }
 
-    /** GET /groups/:id/share-recipients?sender_device=<hex> -> devices + box reader pubkeys for share distribution. */
+    /**
+     * GET /groups/:id/share-recipients?sender_device=<hex> -> devices + box
+     * reader pubkeys for share distribution, without any phone its member
+     * never signed for ([GenuinePhones]).
+     */
     fun groupShareRecipients(identity: Identity, groupIdHex: String): ShareRecipientSet {
         val q = "sender_device=${identity.deviceHex()}"
         val (code, bytes) = openConnection("GET", "/groups/$groupIdHex/share-recipients", q, identity, null, null)
         if (!(code == 200)) throw httpFailure("share-recipients", bytes, code)
-        return parseShareRecipients(String(bytes, Charsets.UTF_8))
+        return GenuinePhones.sort(parseShareRecipients(String(bytes, Charsets.UTF_8)), vouching, System.currentTimeMillis() / 1000)
     }
 
     // ---- Content path ----
@@ -1418,7 +1438,7 @@ class NodeClient(
         val (code, bytes) = openConnection("GET", "/calls/signals", "since=$since", identity, null, null)
         if (!(code == 200)) throw httpFailure("call signals", bytes, code)
         val text = String(bytes, Charsets.UTF_8)
-        return extractJsonObjects(text, "signals").mapNotNull { obj ->
+        val signals = extractJsonObjects(text, "signals").mapNotNull { obj ->
             val id = extractJsonString(obj, "call_id") ?: return@mapNotNull null
             CallSignalRow(
                 callIdHex = id,
@@ -1428,8 +1448,13 @@ class NodeClient(
                 mediaFingerprint = extractJsonString(obj, "media_fingerprint") ?: "",
                 payload = extractJsonString(obj, "payload") ?: "",
                 createdAt = extractJsonLong(obj, "created_at") ?: 0L,
+                recordHex = extractJsonString(obj, "record"),
+                fromVoucher = PhoneVoucher.parse(obj, "from_voucher"),
             )
         }
+        // Anything its caller did not sign is dropped here, before it can
+        // ring, connect or end a call.
+        return GenuinePhones.sort(signals, identity.memberPubkey, vouching, System.currentTimeMillis() / 1000)
     }
 
     /**
