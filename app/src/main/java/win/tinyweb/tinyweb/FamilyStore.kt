@@ -519,6 +519,8 @@ interface FamilyStorage {
  * last-entered, own group texts) never leaks across families.
  */
 class FamilyStore(context: Context) : FamilyStorage {
+    init { BoxMemory.open(context) }
+
     private val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
     private val legacy = IdentityStore(context)
 

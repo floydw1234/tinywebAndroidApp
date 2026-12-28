@@ -1,6 +1,8 @@
 package win.tinyweb.wire
 
 import java.net.HttpURLConnection
+import java.net.InetAddress
+import java.net.Proxy
 import java.net.URL
 import java.net.URLEncoder
 import javax.net.ssl.HttpsURLConnection
@@ -120,6 +122,15 @@ class NodeHttpException(
     val serverError: String? get() = NodeClient.extractJsonString(responseBody, "error")
 }
 
+/** Why the family's address was not changed, in words for the person changing it. */
+class BoxAddressException(message: String) : Exception(message) {
+    companion object {
+        const val NOT_AN_ADDRESS = "That isn't an address phones can use. It should look like https://family.example.com"
+        const val NOT_THERE = "Your family's box doesn't answer at that address yet. Set the address up first, then try again. Nothing was changed."
+        const val OLD_BOX = "Your family's box needs an update before its address can be changed."
+    }
+}
+
 /**
  * Node HTTP client. Pure JVM (HttpURLConnection) so JVM tests and the
  * live-check harness use exactly the code the app ships.
@@ -128,6 +139,8 @@ class NodeClient(
     var baseUrl: String,
     val apiKey: String = "",
     val tlsCertSha256: String? = null,
+    /** Finds the box when its address doesn't reach it. */
+    private val routes: BoxRoutes = BoxRoutes.shared,
 ) {
 
     /** SHA-256 (hex) of the leaf certificate from the last HTTPS request, if any. */
@@ -202,63 +215,53 @@ class NodeClient(
         return pin
     }
 
+    /** The box's own answer to one request, wherever the box is now ([BoxRoutes]). */
     private fun openConnection(
         method: String, path: String, query: String,
         identity: Identity?, body: ByteArray?, contentType: String?,
-    ): Pair<Int, ByteArray> {
-        val urlStr = requestUrl(baseUrl, path, query)
-        val conn = URL(urlStr).openConnection() as HttpURLConnection
-        conn.requestMethod = method
-        conn.connectTimeout = 10_000
-        conn.readTimeout = 15_000
-        conn.doInput = true
-        var pinning: NodeTlsPin.PinningTrustManager? = null
-        if (conn is HttpsURLConnection && usesHttps()) {
-            pinning = NodeTlsPin.apply(conn, tlsCertSha256, URL(urlStr).host)
-        }
+    ): Pair<Int, ByteArray> =
+        routes.carry(baseUrl, tlsCertSha256, rereads = method == "GET") { place ->
+            exchange(place, method, path, query) { conn ->
+                if (identity != null) sign(conn, identity, method, path, query, body ?: ByteArray(0))
+                if (body != null) {
+                    conn.doOutput = true
+                    if (contentType != null) conn.setRequestProperty("Content-Type", contentType)
+                    conn.outputStream.use { it.write(body) }
+                }
+            }
+        }.let { it.code to it.bytes }
+
+    private fun sign(conn: HttpURLConnection, identity: Identity, method: String, path: String, query: String, body: ByteArray) {
+        val now = System.currentTimeMillis() / 1000
+        for ((k, v) in identity.signedHeaders(method, path, query, now, body, datasetPath(baseUrl))) conn.setRequestProperty(k, v)
+    }
+
+    /** One request to one [place]. [prepare] adds what is particular to it and writes the body. */
+    private fun exchange(
+        place: BoxPlace, method: String, path: String, query: String = "",
+        readTimeoutMs: Int = 15_000, prepare: (HttpURLConnection) -> Unit = {},
+    ): BoxReply {
+        val conn = open(place, method, path, query, readTimeoutMs)
+        val pinning = (conn as? HttpsURLConnection)?.let { NodeTlsPin.apply(it, place.pin, it.url.host, place.onlyPin) }
         applyApiKey(conn)
-        if (identity != null) {
-            val now = System.currentTimeMillis() / 1000
-            val signBody = body ?: ByteArray(0)
-            val headers = identity.signedHeaders(method, path, query, now, signBody, datasetPath(baseUrl))
-            for ((k, v) in headers) conn.setRequestProperty(k, v)
-        }
-        val code: Int
-        val bytes: ByteArray
         var tlsExchangeCompleted = false
         try {
             // Inside the try: writing opens the connection, and a refused
             // certificate must surface in its own words here too.
-            if (body != null) {
-                conn.doOutput = true
-                if (contentType != null) conn.setRequestProperty("Content-Type", contentType)
-                conn.outputStream.use { it.write(body) }
-            }
-            code = conn.responseCode
+            prepare(conn)
+            val code = conn.responseCode
             tlsExchangeCompleted = true
-            bytes = try {
-                (if (code in 200..299) conn.inputStream else conn.errorStream)?.readBytes() ?: ByteArray(0)
-            } catch (e: Exception) {
-                ByteArray(0)
-            }
-        } catch (e: TlsPinException) {
-            throw e
+            return reply(conn, code)
         } catch (e: Exception) {
-            var cur: Throwable? = e
-            val seen = mutableSetOf<Throwable>()
-            while (cur != null && seen.add(cur)) {
-                if (cur is TlsPinException) throw cur
-                cur = cur.cause
-            }
-            throw e
+            throw pinRefusal(e) ?: e
         } finally {
-            pinning?.let {
-                it.observedPin?.let { observed -> lastObservedTlsCertSha256 = observed }
-                lastSystemTrustPassed = it.systemTrustPassed
+            // What the box's local name shows is not the address's certificate.
+            if (pinning != null && !place.onlyPin) {
+                pinning.observedPin?.let { observed -> lastObservedTlsCertSha256 = observed }
+                lastSystemTrustPassed = pinning.systemTrustPassed
+                if (tlsExchangeCompleted) notifyVerifiedPinRotation()
             }
-            if (tlsExchangeCompleted && pinning != null) notifyVerifiedPinRotation()
         }
-        return code to bytes
     }
 
     private fun jsonEscape(s: String): String = s
@@ -270,6 +273,65 @@ class NodeClient(
 
     // Minimal JSON parsing: enough for the node's flat response shapes.
     companion object {
+        private const val PROOF_MS = 4_000
+
+        private fun open(
+            place: BoxPlace, method: String, path: String, query: String, readTimeoutMs: Int,
+            lookUp: (String) -> InetAddress = LocalNames::recent,
+        ): HttpURLConnection {
+            var url = URL(requestUrl(place.base, path, query))
+            // Android before 12 looks up no `.local` names; the certificate, not the name, says which box this is.
+            if (place.onlyPin && LocalNames.isLocal(url.host)) {
+                url = URL(url.protocol, lookUp(url.host).hostAddress, url.port, url.file)
+            }
+            // The home network's own addresses are never a proxy's to reach.
+            val conn = (if (place.onlyPin) url.openConnection(Proxy.NO_PROXY) else url.openConnection()) as HttpURLConnection
+            conn.requestMethod = method
+            conn.connectTimeout = 10_000
+            conn.readTimeout = readTimeoutMs
+            conn.doInput = true
+            return conn
+        }
+
+        private fun reply(conn: HttpURLConnection, code: Int): BoxReply {
+            val bytes = try {
+                (if (code in 200..299) conn.inputStream else conn.errorStream)?.readBytes() ?: ByteArray(0)
+            } catch (e: Exception) {
+                ByteArray(0)
+            }
+            return BoxReply(
+                code, bytes, conn.getHeaderField(BoxPlaces.HEADER)?.trim()?.lowercase(),
+                contentType = conn.getHeaderField("Content-Type"), contentRange = conn.getHeaderField("Content-Range"),
+            )
+        }
+
+        private fun pinRefusal(e: Exception): TlsPinException? {
+            var cur: Throwable? = e
+            val seen = mutableSetOf<Throwable>()
+            while (cur != null && seen.add(cur)) {
+                if (cur is TlsPinException) return cur
+                cur = cur.cause
+            }
+            return null
+        }
+
+        /**
+         * What the box at [place] says of itself, with its signature
+         * checked; null when nothing there can say. Unsigned: nothing of
+         * this phone's goes to a place before the box has proved itself.
+         * [shown] gets the certificate met there.
+         */
+        fun boxPlacesAt(place: BoxPlace, shown: (String) -> Unit = {}): BoxPlaces? {
+            if (!place.base.trim().startsWith("https://", ignoreCase = true)) return null
+            val conn = open(place, "GET", BoxPlaces.PATH, "", PROOF_MS, LocalNames::find)
+            conn.connectTimeout = PROOF_MS
+            conn.instanceFollowRedirects = false
+            val pinning = NodeTlsPin.apply(conn as HttpsURLConnection, place.pin, conn.url.host, place.onlyPin)
+            val reply = try { reply(conn, conn.responseCode) } catch (e: Exception) { throw pinRefusal(e) ?: e }
+            pinning.observedPin?.let(shown)
+            return reply.takeIf { it.code == 200 }?.let { BoxPlaces.verified(String(it.bytes, Charsets.UTF_8)) }
+        }
+
         /** The one box that asks for the developer's key (its developer pages). */
         const val API_KEY_HOST: String = "devbox.tinyweb.win"
 
@@ -1263,60 +1325,58 @@ class NodeClient(
 
     /** Playback URL for a player: the stream token rides in the query, the player plays it as-is. */
     fun blobStreamUrl(blobIdHex: String, streamToken: String): String =
-        baseUrl.trimEnd('/') + "/blobs/$blobIdHex?stream_token=$streamToken"
+        routes.place(baseUrl, tlsCertSha256).base.trimEnd('/') + "/blobs/$blobIdHex?stream_token=$streamToken"
+
+    /**
+     * Where the box says it is, asked at this client's own address and
+     * believed only with its signature. Null from a box too old to say.
+     */
+    fun boxPlaces(): BoxPlaces? = boxPlacesAt(BoxPlace(BoxBase.box(baseUrl), tlsCertSha256))
+
+    /**
+     * POST /box/address (founder only): moves the family to [typed]. The box
+     * must already answer there, so that a slip of the finger sends nobody
+     * to a place without it. This phone moves at once, the others when
+     * they next hear from the box.
+     */
+    fun changeBoxAddress(identity: Identity, typed: String): BoxPlaces {
+        val address = typed.trim().trimEnd('/').let { if ("://" in it) it else "https://$it" }
+        if (!BoxBase.isUsable(address) || LocalNames.isLocal(URL(address).host)) throw BoxAddressException(BoxAddressException.NOT_AN_ADDRESS)
+        val box = routes.placesOf(baseUrl) ?: boxPlaces() ?: throw BoxAddressException(BoxAddressException.OLD_BOX)
+        val there = try { boxPlacesAt(BoxPlace(address, box.tlsCertSha256)) } catch (e: Exception) { null }
+        if (there?.boxKeyHex != box.boxKeyHex) throw BoxAddressException(BoxAddressException.NOT_THERE)
+        val body = """{"address":"${jsonEscape(address)}"}"""
+        val (code, bytes) = openConnection("POST", BoxPlaces.PATH, "", identity, body.toByteArray(Charsets.UTF_8), "application/json")
+        if (code != 200) throw httpFailure("family address", bytes, code)
+        val said = BoxPlaces.verified(String(bytes, Charsets.UTF_8))
+            ?: throw IllegalStateException("The family box sent an incomplete reply. Try again.")
+        routes.heard(baseUrl, said)
+        return said
+    }
 
     /** PUT /blobs/:id with honest upload progress (bytes sent / total). */
     fun putBlob(identity: Identity, blobIdHex: String, bytes: ByteArray, onProgress: ((Long, Long) -> Unit)? = null) {
-        val urlStr = baseUrl.trimEnd('/') + "/blobs/$blobIdHex"
-        val conn = URL(urlStr).openConnection() as HttpURLConnection
-        conn.requestMethod = "PUT"
-        conn.connectTimeout = 10_000
-        conn.readTimeout = 120_000
-        conn.doInput = true
-        conn.doOutput = true
-        var pinning: NodeTlsPin.PinningTrustManager? = null
-        if (conn is HttpsURLConnection && usesHttps()) {
-            pinning = NodeTlsPin.apply(conn, tlsCertSha256, URL(urlStr).host)
-        }
-        applyApiKey(conn)
-        val now = System.currentTimeMillis() / 1000
-        for ((k, v) in identity.signedHeaders("PUT", "/blobs/$blobIdHex", "", now, bytes, datasetPath(baseUrl))) conn.setRequestProperty(k, v)
-        conn.setRequestProperty("Content-Type", "application/octet-stream")
-        conn.setFixedLengthStreamingMode(bytes.size)
-        var tlsExchangeCompleted = false
-        try {
-            conn.outputStream.use { out ->
-                var sent = 0L
-                var off = 0
-                while (off < bytes.size) {
-                    val n = minOf(64 * 1024, bytes.size - off)
-                    out.write(bytes, off, n)
-                    off += n; sent += n
-                    onProgress?.invoke(sent, bytes.size.toLong())
+        val path = "/blobs/$blobIdHex"
+        val reply = routes.carry(baseUrl, tlsCertSha256, rereads = false) { place ->
+            exchange(place, "PUT", path, readTimeoutMs = 120_000) { conn ->
+                conn.doOutput = true
+                sign(conn, identity, "PUT", path, "", bytes)
+                conn.setRequestProperty("Content-Type", "application/octet-stream")
+                conn.setFixedLengthStreamingMode(bytes.size)
+                conn.outputStream.use { out ->
+                    var sent = 0L
+                    var off = 0
+                    while (off < bytes.size) {
+                        val n = minOf(64 * 1024, bytes.size - off)
+                        out.write(bytes, off, n)
+                        off += n; sent += n
+                        onProgress?.invoke(sent, bytes.size.toLong())
+                    }
+                    if (bytes.isEmpty()) onProgress?.invoke(0L, 0L)
                 }
-                if (bytes.isEmpty()) onProgress?.invoke(0L, 0L)
             }
-            val code = conn.responseCode
-            tlsExchangeCompleted = true
-            val resp = try { (if (code in 200..299) conn.inputStream else conn.errorStream)?.readBytes() ?: ByteArray(0) } catch (e: Exception) { ByteArray(0) }
-            if (!(code in 200..299)) throw httpFailure("blob upload", resp, code)
-        } catch (e: TlsPinException) {
-            throw e
-        } catch (e: Exception) {
-            var cur: Throwable? = e
-            val seen = mutableSetOf<Throwable>()
-            while (cur != null && seen.add(cur)) {
-                if (cur is TlsPinException) throw cur
-                cur = cur.cause
-            }
-            throw e
-        } finally {
-            pinning?.let {
-                it.observedPin?.let { observed -> lastObservedTlsCertSha256 = observed }
-                lastSystemTrustPassed = it.systemTrustPassed
-            }
-            if (tlsExchangeCompleted && pinning != null) notifyVerifiedPinRotation()
         }
+        if (reply.code !in 200..299) throw httpFailure("blob upload", reply.bytes, reply.code)
     }
 
     /** GET /blobs/:id (signed): the raw bytes, e.g. a poster image. */
@@ -1372,40 +1432,10 @@ class NodeClient(
 
     /** Unauthenticated ranged GET with a stream token (exactly what a player does to seek). */
     fun rangedBlobGet(blobIdHex: String, streamToken: String, rangeHeader: String): RangedResult {
-        val urlStr = baseUrl.trimEnd('/') + "/blobs/$blobIdHex?stream_token=$streamToken"
-        val conn = URL(urlStr).openConnection() as HttpURLConnection
-        conn.requestMethod = "GET"
-        conn.connectTimeout = 10_000
-        conn.readTimeout = 15_000
-        var pinning: NodeTlsPin.PinningTrustManager? = null
-        if (conn is HttpsURLConnection && usesHttps()) {
-            pinning = NodeTlsPin.apply(conn, tlsCertSha256, URL(urlStr).host)
+        val reply = routes.carry(baseUrl, tlsCertSha256, rereads = true) { place ->
+            exchange(place, "GET", "/blobs/$blobIdHex", "stream_token=$streamToken") { it.setRequestProperty("Range", rangeHeader) }
         }
-        applyApiKey(conn)
-        conn.setRequestProperty("Range", rangeHeader)
-        var tlsExchangeCompleted = false
-        try {
-            val code = conn.responseCode
-            tlsExchangeCompleted = true
-            val bytes = try { (if (code in 200..299) conn.inputStream else conn.errorStream)?.readBytes() ?: ByteArray(0) } catch (e: Exception) { ByteArray(0) }
-            return RangedResult(code, bytes, conn.getHeaderField("Content-Range"), conn.getHeaderField("Content-Type"))
-        } catch (e: TlsPinException) {
-            throw e
-        } catch (e: Exception) {
-            var cur: Throwable? = e
-            val seen = mutableSetOf<Throwable>()
-            while (cur != null && seen.add(cur)) {
-                if (cur is TlsPinException) throw cur
-                cur = cur.cause
-            }
-            throw e
-        } finally {
-            pinning?.let {
-                it.observedPin?.let { observed -> lastObservedTlsCertSha256 = observed }
-                lastSystemTrustPassed = it.systemTrustPassed
-            }
-            if (tlsExchangeCompleted && pinning != null) notifyVerifiedPinRotation()
-        }
+        return RangedResult(reply.code, reply.bytes, reply.contentRange, reply.contentType)
     }
 
     // ---- Watch Together (K6): TV state, couch seats, couch chat ----

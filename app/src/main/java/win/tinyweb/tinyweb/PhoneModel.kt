@@ -26,6 +26,7 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import win.tinyweb.wire.BoxBase
 import win.tinyweb.wire.CallPhase
 import win.tinyweb.wire.CallSnapshot
 
@@ -165,6 +166,18 @@ class PhoneModel(
     fun persistVerifiedPin(familyId: String, newPin: String) {
         if (family(familyId)?.tlsCertSha256 == newPin) return
         updateFamily(familyId) { it.copy(tlsCertSha256 = newPin) }
+    }
+
+    /** The box at [from] is at [to] now and proved it there: every family on it, with its neighborhoods, goes along. */
+    fun boxMoved(from: String, to: String, pin: String) {
+        for (family in families.filter { BoxBase.box(it.identity.nodeBaseUrl).equals(from, ignoreCase = true) }) {
+            Log.i("TinyWeb", "the family's box has a new address")
+            family.neighborhoods.forEach {
+                FamilyStateManifest.moveNeighborhoodDurableState(app, family.id, it.hoodBaseUrl, to + BoxBase.dataset(it.hoodBaseUrl))
+            }
+            updateFamily(family.id) { it.movedTo(to, pin) }
+        }
+        BoxMemory.keepOnly(app, families)
     }
 
     fun persist() {
@@ -352,6 +365,7 @@ class PhoneModel(
         remove(id)
         FamilyStateManifest.eraseFamilyDurableState(app, id)
         FamilyStateManifest.deleteChatMediaFiles(app.cacheDir, id)
+        BoxMemory.keepOnly(app, families)
     }
 
     /** "Start over" on a join nobody has approved yet: only that family goes. */

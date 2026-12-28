@@ -251,6 +251,8 @@ data class UiState(
     val webSigninRequest: win.tinyweb.wire.WebSigninRequest? = null,
     /** Why a computer's sign-in did not go through, said in the Utility Room. */
     val webSigninMessage: String? = null,
+    /** Where the family's box is, for Settings ([BoxAddressController]). */
+    val boxAddress: BoxAddressState = BoxAddressState(),
     /** The computers this member let in from this phone's family. */
     val webPasses: List<win.tinyweb.wire.WebPassRow> = emptyList(),
     val enabledApps: List<String>? = null, val configWarning: Boolean = false,
@@ -903,6 +905,7 @@ class AppViewModel(
     val calendar = EventsController(Host())
     val intercom = AnnouncementsController(Host())
     val webSignin = WebSigninController(Host())
+    val boxAddress = BoxAddressController(Host())
     val photos = PhotosController(Host())
     val backupKeys = BackupKeysController(Host())
     val watch = WatchController(Host())
@@ -1610,6 +1613,9 @@ class AppViewModel(
 
     /** Whose key signs for the family in its neighborhoods. Who may do what is the box's to say, not this. */
     private fun isFamilyFounder(): Boolean = home?.isFamilyFounder() ?: (myFamilyRole() == "founder")
+
+    /** The box's own family's founder; the box decides again when asked. */
+    fun mayChangeBoxAddress(): Boolean = neighborhoodUrl == null && !isClan() && isFamilyFounder()
 
     /** This family's founder, by whose key neighborhoods know it; null until this family's roles have loaded. */
     private fun householdFounder(): String? {

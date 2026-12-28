@@ -144,9 +144,11 @@ object NodeTlsPin {
     }
 
     /** Configure [conn] for HTTPS to the family box; returns a trust manager that records the peer pin. */
-    fun apply(conn: HttpsURLConnection, expectedPinHex: String?, peerHost: String): PinningTrustManager {
+    fun apply(
+        conn: HttpsURLConnection, expectedPinHex: String?, peerHost: String, onlyPin: Boolean = false,
+    ): PinningTrustManager {
         val defaultTm = defaultTrustManager()
-        val pinning = PinningTrustManager(normalizePin(expectedPinHex), peerHost, defaultTm)
+        val pinning = PinningTrustManager(normalizePin(expectedPinHex), peerHost, defaultTm, onlyPin)
         val ctx = SSLContext.getInstance("TLS")
         ctx.init(null, arrayOf<TrustManager>(pinning), null)
         conn.sslSocketFactory = ctx.socketFactory
@@ -164,6 +166,8 @@ object NodeTlsPin {
         private val expectedPin: String?,
         private val peerHost: String,
         private val defaultTm: X509TrustManager,
+        /** Public trust counts for nothing here ([BoxPlace.onlyPin]). */
+        private val onlyPin: Boolean = false,
     ) : X509TrustManager {
         var observedPin: String? = null
             private set
@@ -179,7 +183,7 @@ object NodeTlsPin {
             }
             val pin = sha256Hex(chain[0])
             observedPin = pin
-            val systemOk = try {
+            val systemOk = !onlyPin && try {
                 defaultTm.checkServerTrusted(chain, authType)
                 true
             } catch (_: CertificateException) {

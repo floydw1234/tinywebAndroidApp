@@ -44,6 +44,7 @@ object HumanError {
         if (error == null) return SOMETHING_WRONG
         if (error is NotConnectedException) return NOT_CONNECTED
         if (error is NodeUrlMissingException) return NodeUrlGate.MISSING_MESSAGE
+        if (error is BoxAddressException) return error.message ?: SOMETHING_WRONG
         if (error is NodeHttpException) return forHttp(error.statusCode, error.responseBody)
         if (error is TlsPinException) {
             val msg = error.message?.trim().orEmpty()

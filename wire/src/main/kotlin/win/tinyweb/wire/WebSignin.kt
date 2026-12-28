@@ -123,9 +123,10 @@ object WebSignin {
     }
 
     /** Whether the code is for this family's box. */
-    fun isForBox(request: WebSigninRequest, familyBaseUrl: String): Boolean {
+    fun isForBox(request: WebSigninRequest, familyBaseUrl: String, places: BoxPlaces? = null): Boolean {
         val theirs = origin(request.box) ?: return false
-        return theirs == origin(familyBaseUrl)
+        // A computer at home may have the box open by its local name.
+        return listOfNotNull(familyBaseUrl, places?.address, places?.local).any { origin(it) == theirs }
     }
 
     /** The host to name to the person when the code is for another box. */

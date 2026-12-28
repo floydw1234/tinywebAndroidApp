@@ -88,6 +88,13 @@ object FamilyStateManifest {
         context.getSharedPreferences(PHOTO_SEEN_PREFS, Context.MODE_PRIVATE)
             .edit().remove(photoSeenKey(familyId, hoodBaseUrl)).apply()
 
+    /** The neighborhood is the same one at another address: what was seen there stays seen. */
+    fun moveNeighborhoodDurableState(context: Context, familyId: String, from: String, to: String) {
+        val photos = context.getSharedPreferences(PHOTO_SEEN_PREFS, Context.MODE_PRIVATE)
+        val seen = photos.getString(photoSeenKey(familyId, from), null) ?: return
+        photos.edit().putString(photoSeenKey(familyId, to), seen).apply()
+    }
+
     /**
      * The value under [namespacedKey], adopting a pre-manifest
      * [legacyKey] value on first read: copied to the owner-keyed name
@@ -138,7 +145,7 @@ object FamilyStateManifest {
 
     /** Clears every manifest prefs file whole (erase-all / reset). */
     fun clearAllDurableState(context: Context) {
-        for (name in listOf(EIGHTS_PREFS, BATTLESHIP_PREFS, PHOTO_SEEN_PREFS, NOTICES_SEEN_PREFS, DOTS_PREFS, KNOWN_PHONES_PREFS)) {
+        for (name in listOf(EIGHTS_PREFS, BATTLESHIP_PREFS, PHOTO_SEEN_PREFS, NOTICES_SEEN_PREFS, DOTS_PREFS, KNOWN_PHONES_PREFS, BoxMemory.PREFS)) {
             context.getSharedPreferences(name, Context.MODE_PRIVATE).edit().clear().apply()
         }
     }

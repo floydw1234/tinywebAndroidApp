@@ -2,6 +2,7 @@ package win.tinyweb.tinyweb
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import win.tinyweb.wire.BoxRoutes
 import win.tinyweb.wire.HumanError
 import win.tinyweb.wire.Identity
 import win.tinyweb.wire.WebPassRow
@@ -36,7 +37,7 @@ class WebSigninController internal constructor(private val host: FeatureHost) {
                 "That computer is asking for something this version of TinyWeb can't give. Update TinyWeb on this phone, then scan again."
             request == null -> "That isn't a complete sign-in code. Show a new one on the computer and scan it again."
             family == null || !family.enrolled -> "Join a family on this phone before signing in on a computer."
-            !WebSignin.isForBox(request, family.nodeBaseUrl) ->
+            !WebSignin.isForBox(request, family.nodeBaseUrl, BoxRoutes.shared.placesOf(family.nodeBaseUrl)) ->
                 "That sign-in is for ${WebSignin.boxHost(request)}, which isn't this family's box. Switch to that family and scan again."
             else -> null
         }
