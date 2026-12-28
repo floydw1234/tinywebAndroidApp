@@ -1533,11 +1533,12 @@ class NodeClient(
         if (!(code == 202 || code == 200)) throw httpFailure("message submit", bytes, code)
     }
 
-    fun conversation(identity: Identity, userHex: String, withHex: String): List<TinyMessage> {
+    /** GET /messages/conversation?user=&with=: the messages between two people, and who else reads them. */
+    fun conversation(identity: Identity, userHex: String, withHex: String): MessageList {
         val q = "user=$userHex&with=$withHex"
         val (code, bytes) = openConnection("GET", "/messages/conversation", q, identity, null, null)
         if (!(code == 200)) throw httpFailure("conversation", bytes, code)
-        return TinyMessage.parseList(bytes)
+        return MessageList.parse(bytes)
     }
 
     /** GET /messages/conversations?user= (signed, ConversationList protobuf). The box fixes the limit at 100. */
@@ -1899,13 +1900,19 @@ class NodeClient(
         return Monitoring.parseConversationsResponse(String(bytes, Charsets.UTF_8))
     }
 
-    /** GET /monitoring/thread?member=&group=&limit=&before= (signed, Full only). `before` is the oldest held row id. */
+    /**
+     * GET /monitoring/thread?member=&group=&limit=&before= (signed, Full only), with `with=` in place of
+     * `group=` for a one-on-one chat. `before` is the oldest held row id.
+     */
     fun monitoringThread(
-        identity: Identity, memberHex: String, groupHex: String,
+        identity: Identity, memberHex: String, chat: MonitoringChat,
         limit: Int = MonitoringLogic.threadPageLimit, before: Long? = null,
     ): MonitoringThreadResponse {
         var q = "member=${URLEncoder.encode(memberHex.trim().lowercase(), "UTF-8")}" +
-            "&group=${URLEncoder.encode(groupHex.trim().lowercase(), "UTF-8")}&limit=$limit"
+            when (chat) {
+                is MonitoringChat.Group -> "&group=${URLEncoder.encode(chat.groupId.trim().lowercase(), "UTF-8")}"
+                is MonitoringChat.Direct -> "&with=${URLEncoder.encode(chat.withHex.trim().lowercase(), "UTF-8")}"
+            } + "&limit=$limit"
         if (before != null) q += "&before=$before"
         val (code, bytes) = openConnection("GET", "/monitoring/thread", q, identity, null, null)
         if (!(code == 200)) throw httpFailure("monitoring thread", bytes, code)

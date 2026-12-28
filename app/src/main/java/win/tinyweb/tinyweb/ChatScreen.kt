@@ -19,6 +19,7 @@ import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Chat
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Done
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.Videocam
@@ -77,7 +78,7 @@ private data class ChatPick(
 
 /** Inline chat media for one blob: image, video player, or one of the bench placeholder/removed/failed states with Retry. */
 @Composable
-private fun ChatMediaBubble(vm: AppViewModel, s: UiState, blobIdHex: String) {
+internal fun ChatMediaBubble(vm: AppViewModel, s: UiState, blobIdHex: String) {
     val blobId = blobIdHex.lowercase()
     val resolution = s.chatMediaByBlob[blobId] ?: ChatMediaResolutionUi(ChatMediaState.PENDING)
     LaunchedEffect(blobId) { vm.chats.resolveChatMedia(blobId) }
@@ -355,6 +356,13 @@ internal fun ChatScreen(vm: AppViewModel, s: UiState) {
             Modifier.align(Alignment.BottomCenter).fillMaxWidth().glass(RoundedCornerShape(28.dp)).padding(horizontal = 12.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            // Whoever else reads this chat, said to both people in it.
+            chatReadersNote(s)?.let {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Icon(Icons.Filled.Info, contentDescription = null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
             s.replyTo?.let { r ->
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Text("Replying to ${r.senderName}: ${(r.text ?: "").take(40)}", modifier = Modifier.weight(1f))

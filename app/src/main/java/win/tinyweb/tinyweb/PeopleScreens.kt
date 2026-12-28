@@ -35,6 +35,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.graphics.Color
 import win.tinyweb.wire.Capability
+import win.tinyweb.wire.FamilyVisibilityPresentation
 import win.tinyweb.wire.VisibilityLevel
 
 /** People & permissions in the Utility Room: household members, flag badges, person pages. */
@@ -87,6 +88,7 @@ internal fun PeoplePermissionsSection(vm: AppViewModel, s: UiState) {
                 Row(Modifier.fillMaxWidth()) { Text("Your visibility level", Modifier.weight(1f)); Text(state.storedLevel.displayName) }
                 Row(Modifier.fillMaxWidth()) { Text("Sharing right now", Modifier.weight(1f)); Text(state.liveLevel.displayName) }
                 state.note?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                if (state.liveLevel == VisibilityLevel.FULL) Text(FamilyVisibilityPresentation.fullForKidNote, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             } else {
                 Text("Your role will appear here once the box answers.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
@@ -248,6 +250,7 @@ internal fun PersonScreen(vm: AppViewModel, s: UiState) {
                         }
                         Text("Sharing right now: ${state.liveLevel.displayName}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         state.note?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                        if (state.liveLevel == VisibilityLevel.FULL) Text(FamilyVisibilityPresentation.fullForParentNote, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         s.familyVisibilityNotice?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                     }
                     if (Capability.MONITOR in target.can) {

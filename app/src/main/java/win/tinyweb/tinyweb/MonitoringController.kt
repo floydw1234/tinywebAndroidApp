@@ -5,12 +5,13 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import win.tinyweb.wire.Capability
-import win.tinyweb.wire.Chat
 import win.tinyweb.wire.ContentTypes
 import win.tinyweb.wire.GroupSessions
 import win.tinyweb.wire.Identity
 import win.tinyweb.wire.HumanError
 import win.tinyweb.wire.Monitoring
+import win.tinyweb.wire.Hex
+import win.tinyweb.wire.MonitoringChat
 import win.tinyweb.wire.MonitoringLogic
 import win.tinyweb.wire.MonitoringRecord
 import win.tinyweb.wire.NodeHttpException
@@ -41,7 +42,7 @@ class MonitoringController internal constructor(private val host: FeatureHost, p
         host.update {
             it.copy(
                 monitoringMemberHex = memberHex, monitoringMemberName = memberDisplayName(memberHex),
-                monitoringLevel = null, monitoringConversations = emptyList(), monitoringFlags = emptyList(),
+                monitoringLevel = null, monitoringChats = emptyList(), monitoringFlags = emptyList(),
                 monitoringFeed = emptyList(), monitoringTexts = emptyMap(), monitoringPreviews = emptyMap(),
                 monitoringNotViewable = false, monitoringError = null, screen = Screen.MONITORING_MEMBER,
             )
@@ -71,7 +72,7 @@ class MonitoringController internal constructor(private val host: FeatureHost, p
             host.update {
                 it.copy(
                     monitoringLevel = conversationsReply.level,
-                    monitoringConversations = MonitoringLogic.sortedConversations(conversationsReply.conversations),
+                    monitoringChats = conversationsReply.chats,
                     monitoringNotViewable = false, monitoringError = null,
                 )
             }
@@ -92,10 +93,10 @@ class MonitoringController internal constructor(private val host: FeatureHost, p
                 val feedReply = withContext(Dispatchers.IO) { host.client().monitoringMessages(id, memberHex, MonitoringLogic.searchIndexLimit) }
                 acceptGroupShares(id)
                 val texts = mutableMapOf<Long, String>()
-                for (record in feedReply.messages) decryptMonitoringText(record)?.let { texts[record.id] = it }
-                val previews = mutableMapOf<String, String>()
-                for ((groupId, record) in MonitoringLogic.newestRecordByGroup(feedReply.messages)) {
-                    texts[record.id]?.let { previews[groupId] = it }
+                for (record in feedReply.messages) openMonitoringRecord(record)?.let { texts[record.id] = it.words }
+                val previews = mutableMapOf<MonitoringChat, String>()
+                for ((chat, record) in MonitoringLogic.newestRecordByChat(feedReply.messages)) {
+                    texts[record.id]?.let { previews[chat] = it }
                 }
                 host.update { it.copy(monitoringFeed = feedReply.messages, monitoringTexts = texts, monitoringPreviews = previews) }
             } catch (e: Exception) { /* feed is best-effort, like iOS try? */ }
@@ -110,31 +111,40 @@ class MonitoringController internal constructor(private val host: FeatureHost, p
         } catch (e: Exception) { }
     }
 
+    /** What a parent reads of one message: its text, and its photo or video if it has one. */
+    private class Opened(val text: String, val mediaHex: String?) {
+        /** For a list, where the picture itself is not shown. */
+        val words: String get() = text.ifEmpty { if (mediaHex != null) "Photo or video" else "" }
+    }
+
     /**
-     * Decrypts one monitoring record by reusing the existing chat path:
-     * `Chat.decryptDirectMessage` (keywrap records, session_id null) or
-     * `GroupSessions.decrypt` (sender-session records), then `PayloadV2`
-     * text extraction exactly as the normal chat path does. Null when
-     * undecryptable with held keys — callers render "[could not decrypt]".
+     * Opens one record with this phone's keys: a one-on-one message with
+     * the copy sealed for this parent, a group's with its session. Null
+     * when none of them opens it.
      */
-    fun decryptMonitoringText(record: MonitoringRecord): String? {
+    private fun openMonitoringRecord(record: MonitoringRecord): Opened? {
         val id = host.identity() ?: return null
-        val message = try { Monitoring.recordToMessage(record) } catch (e: Exception) { return null }
-        val raw: String? = if (message.sessionId.isEmpty()) {
-            Chat.decryptDirectMessage(message, id)
-        } else {
-                groupSessions().decrypt(message)
-        }
-        return raw?.let { PayloadV2.parse(it).text }
+        return try {
+            val message = Monitoring.recordToMessage(record)
+            if (message.sessionId.isEmpty()) {
+                val opened = Monitoring.openDirect(record, id)
+                if (opened.text == null && opened.mediaRef == null) null
+                else Opened(opened.text.orEmpty(), opened.mediaRef?.let { Hex.encode(it) })
+            } else {
+                groupSessions().decryptPayload(message)?.let { payload ->
+                    Opened(PayloadV2.parse(payload.text).text, payload.mediaRef.takeIf { it.isNotEmpty() }?.let { Hex.encode(it) })
+                }
+            }
+        } catch (e: Exception) { null }
     }
 
     fun openMonitoringThread(
-        groupHex: String, targetMessageId: String? = null, targetRecordId: Long? = null, targetIsJumpable: Boolean = true,
+        chat: MonitoringChat, targetMessageId: String? = null, targetRecordId: Long? = null, targetIsJumpable: Boolean = true,
     ) {
         host.update {
             it.copy(
-                monitoringThreadGroupHex = groupHex, monitoringThreadRecords = emptyList(),
-                monitoringThreadTexts = emptyMap(), monitoringThreadReachedStart = false,
+                monitoringThreadChat = chat, monitoringThreadRecords = emptyList(),
+                monitoringThreadTexts = emptyMap(), monitoringThreadMedia = emptyMap(), monitoringThreadReachedStart = false,
                 monitoringThreadError = null, monitoringThreadNote = null, monitoringHighlightId = null,
                 monitoringThreadTargetMessageId = targetMessageId, monitoringThreadTargetRecordId = targetRecordId,
                 monitoringThreadTargetIsJumpable = targetIsJumpable, screen = Screen.MONITORING_THREAD,
@@ -147,16 +157,15 @@ class MonitoringController internal constructor(private val host: FeatureHost, p
     private fun loadMonitoringThreadInitial() {
         val id = host.identity() ?: return
         val memberHex = state.monitoringMemberHex
-        val groupHex = state.monitoringThreadGroupHex
+        val chat = state.monitoringThreadChat ?: return
         host.scope.launch {
             acceptGroupShares(id)
             try {
-                val reply = withContext(Dispatchers.IO) { host.client().monitoringThread(id, memberHex, groupHex, MonitoringLogic.threadPageLimit, null) }
-                val texts = mutableMapOf<Long, String>()
-                for (record in reply.messages) decryptMonitoringText(record)?.let { texts[record.id] = it }
+                val reply = withContext(Dispatchers.IO) { host.client().monitoringThread(id, memberHex, chat, MonitoringLogic.threadPageLimit, null) }
+                showOpened(reply.messages)
                 host.update {
                     it.copy(
-                        monitoringThreadRecords = reply.messages, monitoringThreadTexts = texts,
+                        monitoringThreadRecords = reply.messages,
                         monitoringThreadReachedStart = reply.messages.size < MonitoringLogic.threadPageLimit,
                     )
                 }
@@ -165,6 +174,16 @@ class MonitoringController internal constructor(private val host: FeatureHost, p
                 android.util.Log.w("TinyWeb", "monitoring thread failed: ${HumanError.detail(e)}")
                 host.update { it.copy(monitoringThreadError = HumanError.forThrowable(e)) }
             }
+        }
+    }
+
+    private fun showOpened(records: List<MonitoringRecord>) {
+        val opened = records.mapNotNull { record -> openMonitoringRecord(record)?.let { record.id to it } }
+        host.update {
+            it.copy(
+                monitoringThreadTexts = it.monitoringThreadTexts + opened.map { (id, message) -> id to message.text },
+                monitoringThreadMedia = it.monitoringThreadMedia + opened.mapNotNull { (id, message) -> message.mediaHex?.let { hex -> id to hex } },
+            )
         }
     }
 
@@ -178,19 +197,19 @@ class MonitoringController internal constructor(private val host: FeatureHost, p
 
     private suspend fun pageMonitoringOlder(id: Identity): Boolean {
         val s = state
+        val chat = s.monitoringThreadChat ?: return false
         val oldest = s.monitoringThreadRecords.minOfOrNull { it.id } ?: return false
         if (s.monitoringThreadReachedStart) return false
         return try {
             val reply = withContext(Dispatchers.IO) {
-                host.client().monitoringThread(id, s.monitoringMemberHex, s.monitoringThreadGroupHex, MonitoringLogic.threadPageLimit, oldest)
+                host.client().monitoringThread(id, s.monitoringMemberHex, chat, MonitoringLogic.threadPageLimit, oldest)
             }
-            val texts = state.monitoringThreadTexts.toMutableMap()
-            for (record in reply.messages) if (!texts.containsKey(record.id)) decryptMonitoringText(record)?.let { texts[record.id] = it }
+            showOpened(reply.messages)
             val known = state.monitoringThreadRecords.map { it.id }.toSet()
             val merged = (reply.messages.filter { it.id !in known } + state.monitoringThreadRecords).sortedBy { it.id }
             host.update {
                 it.copy(
-                    monitoringThreadRecords = merged, monitoringThreadTexts = texts,
+                    monitoringThreadRecords = merged,
                     monitoringThreadReachedStart = reply.messages.size < MonitoringLogic.threadPageLimit,
                 )
             }

@@ -106,8 +106,8 @@ class Dec7LiveScratchTest {
         assertTrue("monitoring messages should not be empty", mMsgs.messages.isNotEmpty())
         val mFlags = client.monitoringFlags(founder, kid.memberHex())
         println("DEC7 monitoring conversations=${mConvs.conversations.size} messages=${mMsgs.messages.size} flags=${mFlags.flags.size} level=${mConvs.level}")
-        val groupHex = mConvs.conversations.first().groupId
-        val thread = client.monitoringThread(founder, kid.memberHex(), groupHex, 20, null)
+        val chat = MonitoringChat.Group(mConvs.conversations.first().groupId)
+        val thread = client.monitoringThread(founder, kid.memberHex(), chat, 20, null)
         assertTrue("monitoring thread should not be empty", thread.messages.isNotEmpty())
         println("DEC7 monitoring thread OK count=${thread.messages.size}")
 

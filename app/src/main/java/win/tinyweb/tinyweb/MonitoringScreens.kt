@@ -79,7 +79,7 @@ internal fun MonitoringMemberScreen(vm: AppViewModel, s: UiState) {
                     if (query.isNotBlank() && monitoringShowsContents(level)) {
                         searchResults.forEach { record ->
                             Column(Modifier.fillMaxWidth().clickable {
-                                vm.monitoring.openMonitoringThread(record.groupId ?: "", targetRecordId = record.id)
+                                record.chat?.let { vm.monitoring.openMonitoringThread(it, targetRecordId = record.id) }
                             }) {
                                 Text(s.monitoringTexts[record.id] ?: "", maxLines = 2)
                                 Text(monitoringDate(record.timestamp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -87,18 +87,18 @@ internal fun MonitoringMemberScreen(vm: AppViewModel, s: UiState) {
                         }
                         if (searchResults.isEmpty()) Text("No matches.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     } else {
-                        MonitoringLogic.sortedConversations(s.monitoringConversations).forEach { conversation ->
+                        s.monitoringChats.forEach { row ->
                             Row(Modifier.fillMaxWidth().clickable {
-                                vm.monitoring.openMonitoringThread(conversation.groupId)
+                                vm.monitoring.openMonitoringThread(row.chat)
                             }, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Column(Modifier.weight(1f)) {
-                                    Text(conversation.counterparties.joinToString(", ") { vm.memberDisplayName(it) }, fontWeight = FontWeight.SemiBold)
-                                    Text("${conversation.messageCount} messages", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Text(monitoringChatTitle(row, s.members), fontWeight = FontWeight.SemiBold)
+                                    Text("${row.messageCount} messages", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     if (monitoringShowsContents(level)) {
-                                        monitoringPreviewFor(conversation.groupId, s.monitoringPreviews)?.let { Text(it, maxLines = 1, style = MaterialTheme.typography.bodySmall) }
+                                        s.monitoringPreviews[row.chat]?.let { Text(it, maxLines = 1, style = MaterialTheme.typography.bodySmall) }
                                     }
                                 }
-                                Text(monitoringDate(conversation.lastActivity), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(monitoringDate(row.lastActivity), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
                     }
@@ -112,9 +112,9 @@ internal fun MonitoringMemberScreen(vm: AppViewModel, s: UiState) {
 private fun MonitoringFlagRow(vm: AppViewModel, s: UiState, flag: MonitoringFlag, onContentsOff: () -> Unit) {
     val isFull = monitoringShowsContents(s.monitoringLevel)
     Row(Modifier.fillMaxWidth().clickable {
-        val groupId = flag.groupId
+        val chat = MonitoringLogic.chatFor(flag, s.monitoringFeed)
         when {
-            groupId != null -> vm.monitoring.openMonitoringThread(groupId, targetMessageId = flag.messageId.stringValue, targetIsJumpable = flag.canJumpToMessage)
+            chat != null -> vm.monitoring.openMonitoringThread(chat, targetMessageId = flag.messageId.stringValue, targetIsJumpable = flag.canJumpToMessage)
             !isFull -> onContentsOff()
             else -> Unit
         }
@@ -154,7 +154,12 @@ internal fun MonitoringThreadScreen(vm: AppViewModel, s: UiState) {
                         Text(vm.memberDisplayName(record.senderMemberPubkey), fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodySmall)
                         Text(monitoringDate(record.timestamp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    Text(s.monitoringThreadTexts[record.id] ?: "[could not decrypt]")
+                    s.monitoringThreadMedia[record.id]?.let { ChatMediaBubble(vm, s, it) }
+                    val text = s.monitoringThreadTexts[record.id]
+                    when {
+                        text == null -> Text(monitoringUnopenedNote(s.monitoringThreadChat, s.members), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        text.isNotEmpty() -> Text(text)
+                    }
                 }
             }
         }

@@ -216,6 +216,13 @@ data class TinyMessage(
     val signature: ByteArray,
     val sessionId: ByteArray = ByteArray(0),
     val messageIndex: Long = 0L,
+    /**
+     * A one-on-one message's key, locked once more for each person who
+     * reads the chat without being in it ([ChatReaders]). Set, even when
+     * empty, on everything this app sends to one person; never on what
+     * the box sends back. No part of the signature.
+     */
+    val oversight: List<MessageRecipientKeyWrap>? = null,
 ) {
     fun serialize(): ByteArray {
         var out = ProtoWriter.concat(
@@ -228,6 +235,11 @@ data class TinyMessage(
         out += ProtoWriter.bytesField(6, signature)
         out += ProtoWriter.bytesField(7, sessionId)
         out += ProtoWriter.varintField(8, messageIndex)
+        if (oversight != null) {
+            var copies = ByteArray(0)
+            for (k in oversight) copies += ProtoWriter.bytesField(1, k.serialize())
+            out += ProtoWriter.messageField(9, copies)
+        }
         return out
     }
 
@@ -238,6 +250,7 @@ data class TinyMessage(
             var ct = ByteArray(0); var sig = ByteArray(0)
             var session = ByteArray(0); var idx = 0L
             val wraps = mutableListOf<MessageRecipientKeyWrap>()
+            var oversight: List<MessageRecipientKeyWrap>? = null
             val r = ProtoReader(bytes)
             while (true) {
                 val (f, wt) = r.nextTag() ?: break
@@ -250,10 +263,22 @@ data class TinyMessage(
                     6 -> sig = r.readBytes()
                     7 -> session = r.readBytes()
                     8 -> idx = r.readVarintValue()
+                    9 -> oversight = parseCopies(r.readBytes())
                     else -> r.skip(wt)
                 }
             }
-            return TinyMessage(header ?: MessageHeader(), nonce, eph, ct, wraps, sig, session, idx)
+            return TinyMessage(header ?: MessageHeader(), nonce, eph, ct, wraps, sig, session, idx, oversight)
+        }
+
+        /** OversightCopies { repeated MessageRecipientKeyWrap keywraps = 1; } */
+        private fun parseCopies(bytes: ByteArray): List<MessageRecipientKeyWrap> {
+            val wraps = mutableListOf<MessageRecipientKeyWrap>()
+            val r = ProtoReader(bytes)
+            while (true) {
+                val (f, wt) = r.nextTag() ?: break
+                if (f == 1) wraps.add(MessageRecipientKeyWrap.parse(r.readBytes())) else r.skip(wt)
+            }
+            return wraps
         }
 
         fun parseMessageHeader(bytes: ByteArray): MessageHeader {
@@ -274,19 +299,31 @@ data class TinyMessage(
             return MessageHeader(version, ts, sender, recips, group)
         }
 
-        /** MessageList { repeated Message messages = 1; uint32 total_count = 2; } */
-        fun parseList(bytes: ByteArray): List<TinyMessage> {
+        fun parseList(bytes: ByteArray): List<TinyMessage> = MessageList.parse(bytes).messages
+    }
+}
+
+/** MessageList { repeated Message messages = 1; uint32 total_count = 2; ChatReaders readers = 3; } */
+class MessageList(
+    val messages: List<TinyMessage>,
+    /** Who else reads the chat: sent with the messages between two people, by a box that knows. */
+    val readers: ChatReaders = ChatReaders(),
+) {
+    companion object {
+        fun parse(bytes: ByteArray): MessageList {
             val msgs = mutableListOf<TinyMessage>()
+            var readers = ChatReaders()
             val r = ProtoReader(bytes)
             while (true) {
                 val (f, wt) = r.nextTag() ?: break
                 when (f) {
-                    1 -> msgs.add(parse(r.readBytes()))
+                    1 -> msgs.add(TinyMessage.parse(r.readBytes()))
                     2 -> r.readVarintValue()
+                    3 -> readers = ChatReaders.parse(r.readBytes())
                     else -> r.skip(wt)
                 }
             }
-            return msgs
+            return MessageList(msgs, readers)
         }
     }
 }

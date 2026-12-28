@@ -106,7 +106,7 @@ class BoxRequestTest {
 
     /** Background loads that still stop quietly: the next slice. No action a person taps may join them. */
     private val stillQuiet = setOf(
-        "connectGroupPair", "decryptMonitoringText", "ensureCallMachine",
+        "connectGroupPair", "ensureCallMachine",
         "fetchRelayServers", "fetchTelephoneDrawing", "fetchWallPhotoImage",
         "handleCallWake", "loadAnnouncements",
         "loadBackupKeyStatus", "readOpenChat", "loadChores",
@@ -115,7 +115,7 @@ class BoxRequestTest {
         "loadMonitoringOlder", "loadMonitoringThreadInitial", "loadNeighborhoodMembers",
         "loadPeoplePermissions", "loadRemoteInviteState", "loadSyncStatus",
         "loadTelephoneDrawing", "loadTvInternal", "loadWatch",
-        "locateMonitoringTarget", "reconcileGroupMesh",
+        "locateMonitoringTarget", "openMonitoringRecord", "reconcileGroupMesh",
         "reconcileTvAutoOff", "refreshGroupCallNotes",
         "refreshGroupCallNotesSuspending", "refreshHostPendingVisits", "refreshLobbyPresenceSuspending",
         "refreshMissedNotes", "refreshNow", "refreshPhotoPostsInternal", "refreshRemoteInviteStatus",

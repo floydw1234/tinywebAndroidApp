@@ -11,7 +11,10 @@ package win.tinyweb.wire
  */
 object Chat {
 
-    private fun buildDirect(sender: Identity, recipientMember: ByteArray, plaintext: ByteArray, nowSeconds: Long): TinyMessage {
+    /** [readers] each get a copy of the message's key, beside the two in the chat and not among them. */
+    private fun buildDirect(
+        sender: Identity, recipientMember: ByteArray, plaintext: ByteArray, nowSeconds: Long, readers: ChatReaders,
+    ): TinyMessage {
         val recipients = mutableListOf<ByteArray>()
         recipients.add(recipientMember)
         if (!recipientMember.contentEquals(sender.memberPubkey)) recipients.add(sender.memberPubkey)
@@ -22,7 +25,8 @@ object Chat {
             recipientsPubkey = recipients,
             groupId = ByteArray(0),
         )
-        val enc = PayloadCrypto.encryptPayload(plaintext, recipients)
+        val enc = PayloadCrypto.encryptPayload(plaintext, recipients + readers.keys)
+        val wraps = enc.keywraps.map { MessageRecipientKeyWrap(it.recipientPubkey, it.keyNonce, it.wrappedKey) }
         val digest = Digests.messageDigest(header, enc.ciphertext)
         val signature = Crypto.ed25519Sign(digest, sender.memberSecret)
         return TinyMessage(
@@ -30,14 +34,17 @@ object Chat {
             payloadNonce = enc.payloadNonce,
             ephemeralPubkey = enc.ephemeralPubkey,
             payloadCiphertext = enc.ciphertext,
-            keywraps = enc.keywraps.map { MessageRecipientKeyWrap(it.recipientPubkey, it.keyNonce, it.wrappedKey) },
+            keywraps = wraps.take(recipients.size),
             signature = signature,
+            oversight = wraps.drop(recipients.size),
         )
     }
 
     /** Build a signed legacy 1:1 Message from [sender] to [recipientMember]. */
-    fun buildDirectMessage(sender: Identity, recipientMember: ByteArray, text: String, nowSeconds: Long): TinyMessage =
-        buildDirect(sender, recipientMember, text.toByteArray(Charsets.UTF_8), nowSeconds)
+    fun buildDirectMessage(
+        sender: Identity, recipientMember: ByteArray, text: String, nowSeconds: Long, readers: ChatReaders = ChatReaders(),
+    ): TinyMessage =
+        buildDirect(sender, recipientMember, text.toByteArray(Charsets.UTF_8), nowSeconds, readers)
 
     /**
      * A direct message carrying chat media: the sealed payload is a
@@ -48,8 +55,9 @@ object Chat {
      */
     fun buildDirectMessageWithMedia(
         sender: Identity, recipientMember: ByteArray, caption: String, mediaRef: ByteArray, nowSeconds: Long,
+        readers: ChatReaders = ChatReaders(),
     ): TinyMessage =
-        buildDirect(sender, recipientMember, DirectMessage(caption, mediaRef, 0L).serialize(), nowSeconds)
+        buildDirect(sender, recipientMember, DirectMessage(caption, mediaRef, 0L).serialize(), nowSeconds, readers)
 
     /**
      * True when the member the message names as its sender signed it. The box

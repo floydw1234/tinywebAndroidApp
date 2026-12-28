@@ -33,10 +33,15 @@ class MonitoringTest {
     @Test fun conversationsDecodeAndSort() {
         val json = """{"member_pubkey": "$kid", "level": "recipients_and_times", "conversations": [
           {"group_id": "11", "kind": "dm", "counterparties": ["$peer"], "last_activity": 100, "message_count": 2},
-          {"group_id": "22", "kind": "group", "counterparties": ["$peer"], "last_activity": 300, "message_count": 5}]}"""
+          {"group_id": "22", "kind": "group", "counterparties": ["$peer"], "last_activity": 300, "message_count": 5}],
+          "direct": [{"last_activity": 200, "message_count": 4, "with": "$peer"}]}"""
         val reply = Monitoring.parseConversationsResponse(json)
         assertEquals(VisibilityLevel.RECIPIENTS_AND_TIMES, reply.level)
-        assertEquals(listOf("22", "11"), MonitoringLogic.sortedConversations(reply.conversations).map { it.groupId })
+        assertEquals(
+            listOf(MonitoringChat.Group("22"), MonitoringChat.Direct(peer), MonitoringChat.Group("11")),
+            reply.chats.map { it.chat },
+        )
+        assertEquals(MonitoringChatRow(MonitoringChat.Direct(peer), listOf(peer), 200, 4), reply.chats[1])
         assertEquals(MonitoringConversation.Kind.DM, reply.conversations[0].kind)
         assertEquals(MonitoringConversation.Kind.GROUP, reply.conversations[1].kind)
     }
@@ -78,7 +83,46 @@ class MonitoringTest {
           ${recordJSON(8, digest, "ee")}]}"""
         val reply = Monitoring.parseMessagesResponse(json)
         assertEquals(listOf(9L, 8L), reply.messages.map { it.id })
-        assertEquals(9L, MonitoringLogic.newestRecordByGroup(reply.messages)[groupHex]?.id)
+        assertEquals(9L, MonitoringLogic.newestRecordByChat(reply.messages)[MonitoringChat.Group(groupHex)]?.id)
+    }
+
+    /** An older box sends no `direct`, `with` or `reader_copy`. */
+    @Test fun aBoxTooOldForOneOnOneChatsShowsTheGroups() {
+        val reply = Monitoring.parseConversationsResponse(
+            """{"member_pubkey": "$kid", "level": "full", "conversations": [
+              {"group_id": "11", "kind": "group", "counterparties": ["$peer"], "last_activity": 100, "message_count": 2}]}""")
+        assertEquals(listOf(MonitoringChat.Group("11")), reply.chats.map { it.chat })
+        val record = Monitoring.parseMessagesResponse("""{"member_pubkey": "$kid", "level": "full", "messages": [${recordJSON(9, digest, null)}]}""").messages.single()
+        assertNull(record.withHex)
+        assertNull(record.readerCopy)
+    }
+
+    /** As the box writes them: keys in alphabetical order, the copy null or an object. */
+    @Test fun aOneOnOneRecordNamesTheOtherPersonAndCarriesTheParentsCopy() {
+        fun record(id: Int, copy: String) = """
+            {"envelope": {"ephemeral_pubkey": "00", "group_id": null,
+              "keywraps": [{"key_nonce": "00", "recipient_pubkey": "$peer", "wrapped_key": "00"}],
+              "message_index": 0, "payload_ciphertext": "00", "payload_nonce": "00",
+              "recipients_pubkey": ["$peer"], "sender_pubkey": "$kid", "session_id": null, "signature": "00",
+              "timestamp": 1764800000, "version": 1},
+             "group_id": null, "id": $id, "message_id": "$digest", "reader_copy": $copy,
+             "sender_device_pubkey": null, "sender_member_pubkey": "$kid", "timestamp": 1764800000, "with": "$peer"}"""
+        val reply = Monitoring.parseMessagesResponse(
+            """{"level": "full", "member_pubkey": "$kid", "messages": [
+              ${record(9, """{"key_nonce": "0a", "wrapped_key": "0b"}""")}, ${record(8, "null")}]}""")
+        assertEquals(MonitoringRecord.ReaderCopy("0a", "0b"), reply.messages[0].readerCopy)
+        assertNull("nobody made one", reply.messages[1].readerCopy)
+        assertEquals(listOf(MonitoringChat.Direct(peer), MonitoringChat.Direct(peer)), reply.messages.map { it.chat })
+        assertEquals(setOf<MonitoringChat>(MonitoringChat.Direct(peer)), MonitoringLogic.newestRecordByChat(reply.messages).keys)
+    }
+
+    @Test fun aFlagOpensTheChatItsMessageIsIn() {
+        val feed = listOf(MonitoringRecord(7, digest, null, peer, null, 1, MonitoringEnvelope(), withHex = peer))
+        val flag = MonitoringFlag(FlexibleID.Number(1), kid, null, FlexibleID.Text(digest), peer, "bullying", 0.5, 1)
+        assertEquals(MonitoringChat.Direct(peer), MonitoringLogic.chatFor(flag, feed))
+        assertEquals("not in the feed: the sender says it", MonitoringChat.Direct(peer), MonitoringLogic.chatFor(flag, emptyList()))
+        assertNull("the kid's own, not in the feed", MonitoringLogic.chatFor(flag.copy(senderMember = kid), emptyList()))
+        assertEquals(MonitoringChat.Group(groupHex), MonitoringLogic.chatFor(flag.copy(groupId = groupHex), feed))
     }
 
     @Test fun flagsDecodeNumericAndHexMessageIds() {

@@ -78,12 +78,34 @@ data class MonitoringConversation(
     }
 }
 
+/** Which of the kid's chats: a group's, or the one with one person. */
+sealed class MonitoringChat {
+    data class Group(val groupId: String) : MonitoringChat()
+    data class Direct(val withHex: String) : MonitoringChat()
+}
+
+/** One of the kid's chats as the list shows it. */
+data class MonitoringChatRow(
+    val chat: MonitoringChat,
+    /** Everyone in it but the kid. */
+    val people: List<String>,
+    val lastActivity: Long,
+    val messageCount: Int,
+)
+
 /** Reply of `GET /monitoring/conversations`. */
 data class MonitoringConversationsResponse(
     val memberPubkey: String,
     val level: MonitoringLevel,
     val conversations: List<MonitoringConversation>,
-)
+    /** The kid's one-on-one chats. Empty from a box too old to show these. */
+    val direct: List<MonitoringChatRow> = emptyList(),
+) {
+    /** Every chat, the one with the newest message first (the server does not guarantee order). */
+    val chats: List<MonitoringChatRow>
+        get() = (conversations.map { MonitoringChatRow(MonitoringChat.Group(it.groupId), it.counterparties, it.lastActivity, it.messageCount) } + direct)
+            .sortedByDescending { it.lastActivity }
+}
 
 /** The stored envelope inside a monitoring record: the same shape the normal chat path decodes. */
 data class MonitoringEnvelope(
@@ -112,12 +134,20 @@ data class MonitoringRecord(
     val senderDevicePubkey: String?,
     val timestamp: Long,
     val envelope: MonitoringEnvelope,
-)
+    /** The other person, when it is one on one. */
+    val withHex: String? = null,
+    /** The message's key, locked for the parent asking. Null when none was made for them. */
+    val readerCopy: ReaderCopy? = null,
+) {
+    data class ReaderCopy(val keyNonce: String, val wrappedKey: String)
+
+    /** Which chat it is in; null when the box does not say. */
+    val chat: MonitoringChat? get() = groupId?.let { MonitoringChat.Group(it) } ?: withHex?.let { MonitoringChat.Direct(it) }
+}
 
 /** Reply of `GET /monitoring/thread`. */
 data class MonitoringThreadResponse(
     val memberPubkey: String,
-    val groupId: String,
     val level: MonitoringLevel,
     val messages: List<MonitoringRecord>,
 )
@@ -222,6 +252,12 @@ data class FamilyVisibilityPresentation(
             "Household monitoring is off. These settings are saved but dormant until the founder turns it on."
         const val switchOffNote: String =
             "Saved but not active — the Monitored switch is off, so nothing is shared."
+        /** Full access, as the kid reads it on their own page. */
+        const val fullForKidNote: String =
+            "Parents can read your chats, one-on-one chats too. A chat they can read says so above the message box."
+        /** Full access, as the parent who set it reads it. */
+        const val fullForParentNote: String =
+            "Parents can read this kid's chats from now on, one-on-one chats too. Everyone in those one-on-one chats is told."
     }
 }
 
@@ -252,19 +288,34 @@ object MonitoringLogic {
     /** Page size for `GET /monitoring/thread`. */
     const val threadPageLimit: Int = 100
 
-    /** Conversations sorted client-side by `last_activity` descending (server does not guarantee order). */
-    fun sortedConversations(conversations: List<MonitoringConversation>): List<MonitoringConversation> =
-        conversations.sortedByDescending { it.lastActivity }
-
-    /** Newest record per conversation from the newest-first feed (first seen per group wins; null group skipped). */
-    fun newestRecordByGroup(feed: List<MonitoringRecord>): Map<String, MonitoringRecord> {
-        val result = LinkedHashMap<String, MonitoringRecord>()
+    /** Newest record per chat from the newest-first feed (first seen per chat wins; a record in no chat is skipped). */
+    fun newestRecordByChat(feed: List<MonitoringRecord>): Map<MonitoringChat, MonitoringRecord> {
+        val result = LinkedHashMap<MonitoringChat, MonitoringRecord>()
         for (record in feed) {
-            val groupId = record.groupId ?: continue
-            if (!result.containsKey(groupId)) result[groupId] = record
+            val chat = record.chat ?: continue
+            if (!result.containsKey(chat)) result[chat] = record
         }
         return result
     }
+
+    /**
+     * The chat a flag is about. One on a one-on-one message names no
+     * group; its record says whose chat it is, or its sender does when
+     * that is not the kid.
+     */
+    fun chatFor(flag: MonitoringFlag, feed: List<MonitoringRecord>): MonitoringChat? {
+        flag.groupId?.takeIf { it.isNotEmpty() }?.let { return MonitoringChat.Group(it) }
+        targetRecord(flag, feed)?.chat?.let { return it }
+        return flag.senderMember?.takeIf { it != flag.childMember }?.let { MonitoringChat.Direct(it) }
+    }
+
+    /** Why a message shows without its words. */
+    const val unopenedNote: String =
+        "This message can't be opened. It was sent before monitoring was on, or from an app that needs an update."
+
+    /** The same, for a chat with someone from another family. */
+    const val unopenedNeighborNote: String =
+        "Chats with people from other families can't be opened here."
 
     /** Finds a flag's target record by `message_id` equality; nil when the flag cannot be jump-matched. */
     fun targetRecord(flag: MonitoringFlag, records: List<MonitoringRecord>): MonitoringRecord? {
@@ -291,8 +342,9 @@ object Monitoring {
         val needle = "\"$key\""
         val idx = json.indexOf(needle)
         if (idx < 0) return null
-        val start = json.indexOf('{', idx)
-        if (start < 0) return null
+        // The key's own value, or none when that is not an object.
+        val start = json.indexOfFirstFrom(idx + needle.length) { !it.isWhitespace() && it != ':' }
+        if (start < 0 || json[start] != '{') return null
         var depth = 0; var inStr = false; var esc = false
         var i = start
         while (i < json.length) {
@@ -309,6 +361,11 @@ object Monitoring {
             i++
         }
         return null
+    }
+
+    private fun String.indexOfFirstFrom(from: Int, matches: (Char) -> Boolean): Int {
+        for (i in from until length) if (matches(this[i])) return i
+        return -1
     }
 
     /** Flexible id: JSON number -> Number, JSON string -> Text, null/missing -> empty Text. */
@@ -346,11 +403,21 @@ object Monitoring {
         )
     }
 
+    private fun parseDirectChat(obj: String): MonitoringChatRow? {
+        val with = NodeClient.extractJsonString(obj, "with") ?: return null
+        return MonitoringChatRow(
+            chat = MonitoringChat.Direct(with), people = listOf(with),
+            lastActivity = NodeClient.extractJsonLong(obj, "last_activity") ?: 0L,
+            messageCount = (NodeClient.extractJsonLong(obj, "message_count") ?: 0L).toInt(),
+        )
+    }
+
     fun parseConversationsResponse(json: String): MonitoringConversationsResponse =
         MonitoringConversationsResponse(
             memberPubkey = NodeClient.extractJsonString(json, "member_pubkey") ?: "",
             level = VisibilityLevel.fromWire(NodeClient.extractJsonString(json, "level") ?: "none"),
             conversations = NodeClient.extractJsonObjects(json, "conversations").mapNotNull { parseConversation(it) },
+            direct = NodeClient.extractJsonObjects(json, "direct").mapNotNull { parseDirectChat(it) },
         )
 
     fun parseEnvelope(obj: String): MonitoringEnvelope {
@@ -387,13 +454,18 @@ object Monitoring {
             senderDevicePubkey = NodeClient.extractJsonString(obj, "sender_device_pubkey"),
             timestamp = NodeClient.extractJsonLong(obj, "timestamp") ?: 0L,
             envelope = parseEnvelope(obj),
+            withHex = NodeClient.extractJsonString(obj, "with"),
+            readerCopy = extractNestedObject(obj, "reader_copy")?.let { copy ->
+                val nonce = NodeClient.extractJsonString(copy, "key_nonce")
+                val key = NodeClient.extractJsonString(copy, "wrapped_key")
+                if (nonce != null && key != null) MonitoringRecord.ReaderCopy(nonce, key) else null
+            },
         )
     }
 
     fun parseThreadResponse(json: String): MonitoringThreadResponse =
         MonitoringThreadResponse(
             memberPubkey = NodeClient.extractJsonString(json, "member_pubkey") ?: "",
-            groupId = NodeClient.extractJsonString(json, "group_id") ?: "",
             level = VisibilityLevel.fromWire(NodeClient.extractJsonString(json, "level") ?: "none"),
             messages = NodeClient.extractJsonObjects(json, "messages").mapNotNull { parseRecord(it) },
         )
@@ -503,4 +575,16 @@ object Monitoring {
 
     /** Convenience: a record's envelope as a `TinyMessage` (iOS makeMessage equivalent). */
     fun recordToMessage(record: MonitoringRecord): TinyMessage = envelopeToMessage(record.envelope)
+
+    /**
+     * Opens a one-on-one record for the parent [me]: with the copy made
+     * for them, or, in their own chat with the kid, with the key they
+     * have. All fields null when neither opens it.
+     */
+    fun openDirect(record: MonitoringRecord, me: Identity): Chat.DecodedDirect {
+        val message = recordToMessage(record)
+        val copy = record.readerCopy ?: return Chat.decodeDirect(message, me)
+        val wrap = MessageRecipientKeyWrap(me.memberPubkey, Hex.decode(copy.keyNonce), Hex.decode(copy.wrappedKey))
+        return Chat.decodeDirect(message.copy(keywraps = listOf(wrap)), me)
+    }
 }

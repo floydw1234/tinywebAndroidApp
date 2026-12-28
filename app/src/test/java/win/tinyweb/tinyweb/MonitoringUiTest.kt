@@ -6,9 +6,13 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import win.tinyweb.wire.FlexibleID
+import win.tinyweb.wire.MonitoringChat
+import win.tinyweb.wire.MonitoringChatRow
 import win.tinyweb.wire.MonitoringEnvelope
 import win.tinyweb.wire.MonitoringFlag
+import win.tinyweb.wire.MonitoringLogic
 import win.tinyweb.wire.MonitoringRecord
+import win.tinyweb.wire.NodeUser
 import win.tinyweb.wire.VisibilityLevel
 import java.io.File
 
@@ -51,10 +55,15 @@ class MonitoringUiTest {
   }
 
   @Test
-  fun previewSelectionUsesFeedPreviewsOnly() {
-    val previews = mapOf(groupHex to "see you at five")
-    assertEquals("see you at five", monitoringPreviewFor(groupHex, previews))
-    assertNull(monitoringPreviewFor("ffff", previews))
+  fun aChatIsNamedAfterThePeopleInItAndSaysWhyItCannotBeOpened() {
+    val leo = NodeUser("e".repeat(64), "Leo")
+    val stranger = "f".repeat(64)
+    fun row(vararg people: String) = MonitoringChatRow(MonitoringChat.Direct(people[0]), people.toList(), 1L, 1)
+    assertEquals("Leo", monitoringChatTitle(row(leo.pubkeyHex), listOf(leo)))
+    assertEquals("Leo, Someone in another family", monitoringChatTitle(row(leo.pubkeyHex, stranger), listOf(leo)))
+    assertEquals(MonitoringLogic.unopenedNote, monitoringUnopenedNote(MonitoringChat.Direct(leo.pubkeyHex), listOf(leo)))
+    assertEquals(MonitoringLogic.unopenedNeighborNote, monitoringUnopenedNote(MonitoringChat.Direct(stranger), listOf(leo)))
+    assertEquals(MonitoringLogic.unopenedNote, monitoringUnopenedNote(MonitoringChat.Group(groupHex), listOf(leo)))
   }
 
   @Test
@@ -111,7 +120,7 @@ class MonitoringUiTest {
     assertTrue(main.contains("Message contents are off at this level."))
     assertTrue(main.contains("Load older messages"))
     assertTrue(main.contains("Flagged message not in this thread view") || modelSources().contains("Flagged message not in this thread view"))
-    assertTrue(main.contains("[could not decrypt]"))
+    assertTrue(main.contains("monitoringUnopenedNote("))
     val thread = screenSection("MonitoringThreadScreen")
     assertFalse(thread.contains("OutlinedTextField"))
     assertFalse(thread.contains("Send"))
@@ -120,11 +129,10 @@ class MonitoringUiTest {
   @Test
   fun viewModelReusesChatDecryptionAndVisibilityWrites() {
     val vm = modelSources()
-    assertTrue(vm.contains("Chat.decryptDirectMessage"))
-    assertTrue(vm.contains("groupSessions.decrypt"))
+    assertTrue(vm.contains("Monitoring.openDirect("))
+    assertTrue(vm.contains("groupSessions().decryptPayload("))
     assertTrue(vm.contains("PayloadV2.parse"))
     assertTrue(vm.contains("MonitoringLogic.searchIndexLimit"))
-    assertTrue(vm.contains("fun decryptMonitoringText"))
     assertTrue(vm.contains("fun setFamilyVisibilityLevel"))
     assertTrue(vm.contains("fun setFamilyMonitored"))
     assertTrue(vm.contains("Monitoring is disabled"))

@@ -50,7 +50,7 @@ class LiveScratchTest {
         val now = System.currentTimeMillis() / 1000
         val hello = Chat.buildDirectMessage(founder, joiner.memberPubkey, "hello from founder", now)
         client.submitMessage(founder, hello)
-        val joinerView = client.conversation(joiner, joiner.memberHex(), founder.memberHex())
+        val joinerView = client.conversation(joiner, joiner.memberHex(), founder.memberHex()).messages
         assertTrue(joinerView.isNotEmpty())
         val texts = joinerView.mapNotNull { Chat.decryptDirectMessage(it, joiner) }
         assertTrue("joiner should decrypt founder message, got $texts", texts.contains("hello from founder"))
@@ -58,7 +58,7 @@ class LiveScratchTest {
         // Reply joiner -> founder, founder reads it.
         val reply = Chat.buildDirectMessage(joiner, founder.memberPubkey, "hi back", System.currentTimeMillis() / 1000)
         client.submitMessage(joiner, reply)
-        val founderView = client.conversation(founder, founder.memberHex(), joiner.memberHex())
+        val founderView = client.conversation(founder, founder.memberHex(), joiner.memberHex()).messages
         val founderTexts = founderView.mapNotNull { Chat.decryptDirectMessage(it, founder) }
         assertTrue(founderTexts.contains("hi back"))
         assertTrue(founderTexts.contains("hello from founder"))

@@ -60,6 +60,10 @@ sealed class ChatMediaError(message: String) : Exception(message) {
     class VideoTooLong(val seconds: Int, val limit: Int) :
         ChatMediaError("That video is ${seconds}s, over the ${limit}s chat limit. It was not sent.")
 
+    /** The box refused it because of who reads the chat now. */
+    class MoreReaders : ChatMediaError(ChatReaders.CHANGED)
+    class FewerReaders : ChatMediaError("Not sent. Fewer people can read this chat now. Press Send again.")
+
     class NoKeyWrap : ChatMediaError("No blob key wrap names this device.")
     class BlobTooShort : ChatMediaError("Media bytes are too short to decrypt.")
     class DecryptFailed : ChatMediaError("Media could not be decrypted with the available key.")

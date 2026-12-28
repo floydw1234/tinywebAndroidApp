@@ -42,7 +42,9 @@ import win.tinyweb.wire.HumanError
 import win.tinyweb.wire.FamilyPermissions
 import win.tinyweb.wire.FamilyVisibilityPresentation
 import win.tinyweb.wire.FamilyVisibilitySetting
-import win.tinyweb.wire.MonitoringConversation
+import win.tinyweb.wire.ChatReaders
+import win.tinyweb.wire.MonitoringChat
+import win.tinyweb.wire.MonitoringChatRow
 import win.tinyweb.wire.MonitoringFlag
 import win.tinyweb.wire.MonitoringLogic
 import win.tinyweb.wire.MonitoringRecord
@@ -349,16 +351,18 @@ data class UiState(
     val monitoringMemberHex: String = "",
     val monitoringMemberName: String = "",
     val monitoringLevel: VisibilityLevel? = null,
-    val monitoringConversations: List<MonitoringConversation> = emptyList(),
+    val monitoringChats: List<MonitoringChatRow> = emptyList(),
     val monitoringFlags: List<MonitoringFlag> = emptyList(),
     val monitoringFeed: List<MonitoringRecord> = emptyList(),
     val monitoringTexts: Map<Long, String> = emptyMap(),
-    val monitoringPreviews: Map<String, String> = emptyMap(),
+    val monitoringPreviews: Map<MonitoringChat, String> = emptyMap(),
     val monitoringNotViewable: Boolean = false,
     val monitoringError: String? = null,
-    val monitoringThreadGroupHex: String = "",
+    val monitoringThreadChat: MonitoringChat? = null,
     val monitoringThreadRecords: List<MonitoringRecord> = emptyList(),
     val monitoringThreadTexts: Map<Long, String> = emptyMap(),
+    /** The photo or video of a message in the thread, by its record. */
+    val monitoringThreadMedia: Map<Long, String> = emptyMap(),
     val monitoringThreadReachedStart: Boolean = false,
     val monitoringThreadError: String? = null,
     val monitoringThreadNote: String? = null,
@@ -388,6 +392,11 @@ data class UiState(
     val isSendingChatMedia: Boolean = false,
     /** Texts sent from this phone that the box does not list yet, every chat of this family. */
     val outbox: List<OutgoingText> = emptyList(),
+    /**
+     * Who else reads each chat with one person, by that person's key, as
+     * the box last said. It says so with the chat's messages.
+     */
+    val chatReaders: Map<String, ChatReaders> = emptyMap(),
     /** A game chat line is on its way: Send stays off until it lands or fails. */
     val isSendingGameChat: Boolean = false,
     // Remote invites (link + 3 words): founder card on the Front Door, joiner card on first run.
@@ -587,9 +596,20 @@ fun announcementAuthorName(members: List<NodeUser>, announcement: NodeAnnounceme
 fun monitoringBadgeCount(counts: Map<String, Int>, memberHex: String): Int =
     counts.entries.firstOrNull { it.key.equals(memberHex, ignoreCase = true) }?.value ?: 0
 
-/** Newest-feed preview text for one conversation, or null when it is not in the feed (never fetch threads for previews). */
-fun monitoringPreviewFor(groupId: String, previews: Map<String, String>): String? =
-    previews.entries.firstOrNull { it.key.equals(groupId, ignoreCase = true) }?.value
+/** Why a message in [chat] shows without its words. */
+fun monitoringUnopenedNote(chat: MonitoringChat?, members: List<NodeUser>): String =
+    if (chat is MonitoringChat.Direct && memberForDirectChat(members, chat.withHex) == null) MonitoringLogic.unopenedNeighborNote
+    else MonitoringLogic.unopenedNote
+
+/** Who a kid's chat is with, in the parent's list. */
+fun monitoringChatTitle(row: MonitoringChatRow, members: List<NodeUser>): String =
+    row.people.joinToString(", ") { memberForDirectChat(members, it)?.username ?: "Someone in another family" }
+
+/** Who reads the open chat besides the two in it; null when nobody does, and in a group. */
+fun chatReadersNote(s: UiState): String? {
+    val partner = s.chatPartner ?: return null
+    return s.chatReaders[partner.pubkeyHex.lowercase()]?.note { memberForDirectChat(s.members, it)?.username }
+}
 
 /**
  * The private-chat rows among a GET /messages/conversations answer.

@@ -31,6 +31,10 @@ object ProtoWriter {
         return out.toByteArray()
     }
 
+    /** A message field, written even when the message holds nothing: that it is there says something. */
+    fun messageField(field: Int, message: ByteArray): ByteArray =
+        tag(field, 2) + varint(message.size.toLong()) + message
+
     fun stringField(field: Int, s: String): ByteArray = bytesField(field, s.toByteArray(Charsets.UTF_8))
 
     fun varintField(field: Int, value: Long): ByteArray {

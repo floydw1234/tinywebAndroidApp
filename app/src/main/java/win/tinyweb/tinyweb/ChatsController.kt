@@ -8,6 +8,7 @@ import win.tinyweb.wire.Chat
 import win.tinyweb.wire.ChatMedia
 import win.tinyweb.wire.ChatMediaError
 import win.tinyweb.wire.ChatMediaState
+import win.tinyweb.wire.ChatReaders
 import win.tinyweb.wire.ContentTypes
 import win.tinyweb.wire.GroupMessagePayload
 import win.tinyweb.wire.GroupSessions
@@ -186,7 +187,9 @@ class ChatsController internal constructor(private val host: FeatureHost, privat
             raw = c.recentMessages(id, id.memberHex(), 100).filter { it.sessionId.isNotEmpty() && Hex.encode(it.header.groupId).equals(group.groupIdHex, true) }
         } else {
             val partner = s.chatPartner ?: return
-            raw = c.conversation(id, id.memberHex(), partner.pubkeyHex).filter { it.sessionId.isEmpty() }
+            val chat = c.conversation(id, id.memberHex(), partner.pubkeyHex)
+            keepReaders(partner.pubkeyHex, chat.readers)
+            raw = chat.messages.filter { it.sessionId.isEmpty() }
         }
         val sorted = raw.sortedWith(compareBy({ it.header.timestamp }, { it.messageIndex }))
         val tsToItemId = sorted.associate { it.header.timestamp to ThreadIds.itemId(it) }
@@ -245,6 +248,25 @@ class ChatsController internal constructor(private val host: FeatureHost, privat
                 outbox = st.outbox.filterNot { it.status == OutgoingStatus.SENT && it.itemId in listed },
             )
         }
+    }
+
+    private fun keepReaders(partnerHex: String, readers: ChatReaders) =
+        host.update { it.copy(chatReaders = it.chatReaders + (partnerHex.lowercase() to readers)) }
+
+    /** Who a message to this person is sealed for besides the two of you. */
+    private fun readersOf(partnerHex: String): ChatReaders = state.chatReaders[partnerHex.lowercase()] ?: ChatReaders()
+
+    /**
+     * The box refused a message because it was sealed for other readers
+     * than the chat has now. Asks who reads it. True when one of them was
+     * not among [sealedFor]: the person who wrote it sees who, before it
+     * goes to them.
+     */
+    private fun someoneNewReads(partnerHex: String, sealedFor: ChatReaders, id: Identity, c: NodeClient): Boolean {
+        val now = c.conversation(id, id.memberHex(), partnerHex).readers
+        keepReaders(partnerHex, now)
+        val known = sealedFor.readers.map { it.pubkeyHex }.toSet()
+        return now.readers.any { it.pubkeyHex !in known }
     }
 
     /**
@@ -412,6 +434,7 @@ class ChatsController internal constructor(private val host: FeatureHost, privat
             changeOutgoing(localId) { it.copy(status = OutgoingStatus.SENT, maybeLandedIds = emptyList()) }
             return TryResult.SENT
         } catch (e: Exception) {
+            if (out.partnerHex != null && e is NodeHttpException && e.statusCode == READERS_CHANGED) return resealForReaders(out, msg, id, c)
             val refused = (e is NodeHttpException && e.statusCode in 400..499) || e.message == GROUP_KEYS_ROTATED
             android.util.Log.w("TinyWeb", "send failed (${if (refused) "refused" else "not known to have landed"}): ${HumanError.detail(e)}")
             if (!refused) {
@@ -435,6 +458,26 @@ class ChatsController internal constructor(private val host: FeatureHost, privat
     }
 
     /**
+     * The box kept nothing of [refused]. It goes out again on its own for
+     * the readers the chat has now, unless one of them is new.
+     */
+    private fun resealForReaders(out: OutgoingText, refused: TinyMessage, id: Identity, c: NodeClient): TryResult {
+        val sealedFor = ChatReaders(refused.oversight.orEmpty().map { ChatReaders.Reader(Hex.encode(it.recipientPubkey)) })
+        val held = try { someoneNewReads(checkNotNull(out.partnerHex), sealedFor, id, c) } catch (e: Exception) {
+            android.util.Log.w("TinyWeb", "send: couldn't ask who reads the chat: ${HumanError.detail(e)}")
+            changeOutgoing(out.localId) { it.copy(status = OutgoingStatus.FAILED, message = null) }
+            return TryResult.FAILED
+        }
+        if (!held) {
+            changeOutgoing(out.localId) { it.copy(message = null) }
+            return TryResult.BUILD_AGAIN
+        }
+        changeOutgoing(out.localId) { it.copy(status = OutgoingStatus.FAILED, message = null) }
+        host.update { it.copy(error = ChatReaders.CHANGED) }
+        return TryResult.FAILED
+    }
+
+    /**
      * The id of a copy of [out] that may have landed and is in the chat on
      * the box, or null if none is. Throws when the box can't be asked.
      */
@@ -442,7 +485,7 @@ class ChatsController internal constructor(private val host: FeatureHost, privat
         val listed = if (out.groupIdHex != null) {
             c.recentMessages(id, id.memberHex(), 100).filter { Hex.encode(it.header.groupId).equals(out.groupIdHex, true) }
         } else {
-            c.conversation(id, id.memberHex(), checkNotNull(out.partnerHex))
+            c.conversation(id, id.memberHex(), checkNotNull(out.partnerHex)).messages
         }
         val ids = listed.map { ThreadIds.itemId(it) }.toSet()
         return out.maybeLandedIds.firstOrNull { it in ids }
@@ -467,7 +510,7 @@ class ChatsController internal constructor(private val host: FeatureHost, privat
             return msg
         }
         val partnerHex = checkNotNull(out.partnerHex) { "Open a chat first, then send your message." }
-        return Chat.buildDirectMessage(id, Hex.decode(partnerHex), PayloadV2.encode(out.text, out.replyId), now)
+        return Chat.buildDirectMessage(id, Hex.decode(partnerHex), PayloadV2.encode(out.text, out.replyId), now, readersOf(partnerHex))
     }
 
     /** Decrypted chat-media bytes in memory only, keyed by owning
@@ -526,20 +569,27 @@ class ChatsController internal constructor(private val host: FeatureHost, privat
                 val encrypted = ChatMedia.encryptBlob(prepared)
                 ChatMedia.assertCiphertextWithinCap(kind, encrypted.blobBytes.size)
                 val partnerPubkey = Hex.decode(partner.pubkeyHex)
+                val c = host.client()
+                val readers = readersOf(partner.pubkeyHex)
                 val wrapRecipients = mutableListOf(partnerPubkey)
                 if (!partnerPubkey.contentEquals(id.memberPubkey)) wrapRecipients.add(id.memberPubkey)
-                val wraps = ChatMedia.wrapBlobKey(encrypted.blobKey, wrapRecipients)
+                val wraps = ChatMedia.wrapBlobKey(encrypted.blobKey, wrapRecipients + readers.keys)
                 val now = System.currentTimeMillis() / 1000
                 val envelope = ChatMedia.buildAnnouncementEnvelope(
                     encrypted.blobId, encrypted.blobBytes.size, kind, filename, wraps, id, now,
                 )
-                val c = host.client()
                 c.submitContent(id, envelope)
                 c.putBlob(id, Hex.encode(encrypted.blobId), encrypted.blobBytes)
                 val message = Chat.buildDirectMessageWithMedia(
-                    id, partnerPubkey, caption.trim(), encrypted.blobId, System.currentTimeMillis() / 1000,
+                    id, partnerPubkey, caption.trim(), encrypted.blobId, System.currentTimeMillis() / 1000, readers,
                 )
-                c.submitMessage(id, message)
+                try {
+                    c.submitMessage(id, message)
+                } catch (e: NodeHttpException) {
+                    if (e.statusCode != READERS_CHANGED) throw e
+                    // The pick stays, and Send seals it for the readers there are now.
+                    throw if (someoneNewReads(partner.pubkeyHex, readers, id, c)) ChatMediaError.MoreReaders() else ChatMediaError.FewerReaders()
+                }
             }
             loadChatInternal()
             onSent()
@@ -728,3 +778,6 @@ class ChatsController internal constructor(private val host: FeatureHost, privat
 
 /** What the composer says when the box retired this phone's group session (iOS wording). */
 internal const val GROUP_KEYS_ROTATED = "Group keys rotated. Press Send again."
+
+/** The box's answer to a message sealed for other readers than the chat has now. */
+private const val READERS_CHANGED = 409
