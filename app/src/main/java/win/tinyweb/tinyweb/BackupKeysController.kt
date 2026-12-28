@@ -88,7 +88,7 @@ class BackupKeysController internal constructor(private val host: FeatureHost) {
         loadBackupKeyStatus()
     }
 
-    /** Removes the registered backup key (DELETE, no body). Saved backup files stop working. */
+    /** Removes the registered backup key (DELETE, no body). Saved backup files can no longer set up a phone. */
     fun removeBackupKey() = backupKeyRequest("remove") { id ->
         withContext(Dispatchers.IO) { host.client().deleteBackupKey(id) }
         host.update { it.copy(pendingBackupFileData = null, backupKeyError = null) }

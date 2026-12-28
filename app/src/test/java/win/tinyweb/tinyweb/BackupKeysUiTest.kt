@@ -73,8 +73,13 @@ class BackupKeysUiTest {
   fun createGuardRequiresPassphraseThenConnection() {
     assertEquals("Choose a passphrase for your backup file.", backupCreateGuardError("", connected = true))
     assertEquals("Choose a passphrase for your backup file.", backupCreateGuardError("", connected = false))
-    assertEquals("Not connected to the family box.", backupCreateGuardError("horse", connected = false))
-    assertNull(backupCreateGuardError("horse", connected = true))
+    assertEquals("Not connected to the family box.", backupCreateGuardError("correct horse", connected = false))
+    assertNull(backupCreateGuardError("correct horse", connected = true))
+    for (short in listOf("a", "horse", "eleven char", "horse            ")) {
+      assertEquals(short, BACKUP_PASSPHRASE_SHORT, backupCreateGuardError(short, connected = true))
+    }
+    // A file made before this rule still opens.
+    assertNull(backupRecoveryGuardError("Alice", "a"))
   }
 
   @Test
@@ -123,9 +128,9 @@ class BackupKeysUiTest {
     assertTrue(card.contains("Checking…"))
     assertTrue(card.contains("Backup key saved"))
     assertTrue(card.contains("Replace backup key"))
-    assertTrue(card.contains("Replacing makes a fresh backup key. Your old backup file stops working — save the new file when asked."))
+    assertTrue(card.contains("Replacing makes a fresh backup key. Your old backup file can no longer set up a phone, but it still holds your keys, so delete every copy. Save the new file when asked."))
     assertTrue(card.contains("Remove your backup key?"))
-    assertTrue(card.contains("Backup files you already saved will stop working. You can make a new backup key any time."))
+    assertTrue(card.contains("Backup files you already saved can no longer set up a phone. They still hold your keys, so delete every copy. You can make a new backup key any time."))
     assertTrue(card.contains("Remove backup key"))
     assertTrue(card.contains("Almost there — save your backup file"))
     assertTrue(card.contains("Your backup key is not safe until its file is saved."))
@@ -147,7 +152,7 @@ class BackupKeysUiTest {
     assertTrue(sheet.contains("Lock your backup file"))
     assertTrue(sheet.contains("\"Passphrase\""))
     assertTrue(sheet.contains("\"Passphrase again\""))
-    assertTrue(sheet.contains("Pick something you will remember. There is no way to open the file without it."))
+    assertTrue(sheet.contains("Use at least twelve characters, like a few words you will remember. There is no way to open the file without it."))
     assertTrue(sheet.contains("Those passphrases don't match. Type the same one twice."))
     assertTrue(sheet.contains("Make my backup key"))
     assertTrue(sheet.contains("passphrase.isNotEmpty()"))

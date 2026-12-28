@@ -56,7 +56,7 @@ internal fun BackupKeyCard(vm: AppViewModel, s: UiState) {
                 s.backupKeyStatus?.backupPubkey?.let { Text(backupShortPubkey(it), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                 s.backupKeyStatus?.updatedAt?.takeIf { it > 0 }?.let { Text("Saved ${monitoringDate(it)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                 OutlinedButton(onClick = { showCreateSheet = true }, enabled = !s.isBackupKeyBusy, modifier = Modifier.fillMaxWidth()) { Text("Replace backup key") }
-                Text("Replacing makes a fresh backup key. Your old backup file stops working — save the new file when asked.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("Replacing makes a fresh backup key. Your old backup file can no longer set up a phone, but it still holds your keys, so delete every copy. Save the new file when asked.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (s.backupKeyStatus?.can?.contains(Capability.CLEAR) == true) OutlinedButton(onClick = { showRemoveConfirm = true }, enabled = !s.isBackupKeyBusy, modifier = Modifier.fillMaxWidth()) { Text("Remove", color = MaterialTheme.colorScheme.error) }
             } else if (s.backupKeyStatus != null) {
                 Text("No backup key yet.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -77,7 +77,7 @@ internal fun BackupKeyCard(vm: AppViewModel, s: UiState) {
         androidx.compose.material3.AlertDialog(
             onDismissRequest = { showRemoveConfirm = false },
             title = { Text("Remove your backup key?") },
-            text = { Text("Backup files you already saved will stop working. You can make a new backup key any time.") },
+            text = { Text("Backup files you already saved can no longer set up a phone. They still hold your keys, so delete every copy. You can make a new backup key any time.") },
             confirmButton = {
                 TextButton(onClick = { showRemoveConfirm = false; vm.backupKeys.removeBackupKey() }) { Text("Remove backup key", color = MaterialTheme.colorScheme.error) }
             },
@@ -115,7 +115,7 @@ private fun CreateBackupSheet(vm: AppViewModel, s: UiState, onDismiss: () -> Uni
                     Text("Lock your backup file", fontWeight = FontWeight.SemiBold)
                     OutlinedTextField(passphrase, { passphrase = it }, label = { Text("Passphrase") }, modifier = Modifier.fillMaxWidth(), singleLine = true, visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation())
                     OutlinedTextField(confirmPassphrase, { confirmPassphrase = it }, label = { Text("Passphrase again") }, modifier = Modifier.fillMaxWidth(), singleLine = true, visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation())
-                    Text("Pick something you will remember. There is no way to open the file without it.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("Use at least twelve characters, like a few words you will remember. There is no way to open the file without it.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     localError?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
                     s.backupKeyError?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
                 }

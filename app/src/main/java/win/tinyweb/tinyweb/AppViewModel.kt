@@ -691,9 +691,18 @@ fun backupPlainMessage(error: Throwable): String = when (error) {
     else -> HumanError.forThrowable(error)
 }
 
+/**
+ * A backup file holds the member's own key and can be tried offline for as
+ * long as someone likes, so only the passphrase's length protects it.
+ * Files made with a shorter one still open.
+ */
+const val BACKUP_PASSPHRASE_MIN = 12
+const val BACKUP_PASSPHRASE_SHORT = "Use at least twelve characters. A few words you will remember work well."
+
 /** Create-flow guard, in plain words; null when the create may proceed. */
 fun backupCreateGuardError(passphrase: String, connected: Boolean): String? = when {
     passphrase.isEmpty() -> "Choose a passphrase for your backup file."
+    passphrase.trim().length < BACKUP_PASSPHRASE_MIN -> BACKUP_PASSPHRASE_SHORT
     !connected -> HumanError.NOT_CONNECTED
     else -> null
 }
