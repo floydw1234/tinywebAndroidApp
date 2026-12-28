@@ -180,6 +180,21 @@ class JoiningModelTest {
         assertNull(phone.state.pairingCode)
     }
 
+    /** A kid's friend who joins as a fledgling hears it when the box says so, once (Will, Dec 28). */
+    @Test
+    fun aFledglingIsToldThatParentsCanReadChats() {
+        for ((said, told) in listOf(",\"parents_read_chats\":true" to true, ",\"parents_read_chats\":false" to false, "" to false)) {
+            val phone = joining(Saved(emptyList()))
+            assertFalse(phone.tellsParentsReadChats.value)
+            answers["/b/enroll/status"] = """{"status":"approved"$said}"""
+            on { phone.model.joining.pollEnrollment() }
+            eventually("in") { phone.state.screen == Screen.HOUSE }
+            assertEquals(said, told, on { phone.tellsParentsReadChats.value })
+            on { phone.toldParentsReadChats() }
+            assertFalse(phone.tellsParentsReadChats.value)
+        }
+    }
+
     @Test
     fun aJoinThatRanOutSaysSoAndCanBeLeft() {
         val saved = Saved(listOf(me)); val phone = joining(saved)

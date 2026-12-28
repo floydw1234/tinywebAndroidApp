@@ -237,6 +237,9 @@ class RemoteInviteTest {
             """{"status":"enrolled","member_pubkey":"$founderHex","device_pubkey":"$sponsorHex","role":"user","membership_kind":"resident","sponsor":"$founderHex","household_id":"h1","remote":true,"remote_added":true}""",
         )
         assertTrue(result.isEnrolled); assertTrue(result.remoteAdded); assertEquals("h1", result.householdId)
+        assertFalse("an older box does not say", result.parentsReadChats)
+        assertTrue(RemoteInvite.parseRemoteRedeemResult("""{"parents_read_chats":true,"status":"enrolled"}""").parentsReadChats)
+        assertFalse(RemoteInvite.parseRemoteRedeemResult("""{"parents_read_chats":null,"status":"enrolled"}""").parentsReadChats)
     }
 
     @Test

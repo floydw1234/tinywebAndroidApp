@@ -133,6 +133,7 @@ class JoiningController internal constructor(private val host: FeatureHost, priv
             stopPolling(); stopJoinerPresence()
             host.updateFamily { it.copy(identity = id.copy(enrolled = true)) }
             host.update { it.copy(screen = Screen.HOUSE, notice = "Approved — welcome to the family.", pairingCode = null) }
+            if (status.parentsReadChats) phone.tellParentsReadChats()
             PushRegistrar.registerCurrentToken(host.app); beside.loadHouseNow()
         } else if (status.status == "expired" || status.status == "unknown") {
             BleLog.i("join flow: pending poll says ${status.status}, stopping poll and joiner advertising")
@@ -313,7 +314,7 @@ class JoiningController internal constructor(private val host: FeatureHost, priv
         host.scope.launch {
             host.update { it.copy(busy = true, remoteJoinError = null) }
             try {
-                val fam = withContext(Dispatchers.IO) {
+                val (fam, parentsReadChats) = withContext(Dispatchers.IO) {
                     val joiner = Identity.generate(name)
                     val c = NodeClient(nodeBase, BuildConfig.TW_DEV_KEY)
                     val wordKey = RemoteInvite.wordKey(link.inviteId, trimmedWords)
@@ -322,10 +323,12 @@ class JoiningController internal constructor(private val host: FeatureHost, priv
                     // remoteRedeem learned and required this pin before its
                     // POST consumed the invite; the reply itself carries none.
                     val pin = c.requireSetupPin(result.tlsCertSha256)
-                    Family(joiner.copy(enrolled = true, nodeBaseUrl = nodeBase), null, tlsCertSha256 = pin, kind = FamilyKind.fromNodeBase(nodeBase))
+                    Family(joiner.copy(enrolled = true, nodeBaseUrl = nodeBase), null, tlsCertSha256 = pin, kind = FamilyKind.fromNodeBase(nodeBase)) to
+                        result.parentsReadChats
                 }
                 fam.lastEntered["__init__"] = System.currentTimeMillis() / 1000
                 phone.addFamily(fam)
+                if (parentsReadChats) phone.tellParentsReadChats()
             } catch (e: Exception) {
                 android.util.Log.w("TinyWeb", "remote redeem failed: ${HumanError.detail(e)}")
                 host.update { it.copy(remoteJoinError = remoteJoinMessage(e)) }

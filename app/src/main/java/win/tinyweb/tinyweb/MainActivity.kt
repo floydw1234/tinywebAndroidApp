@@ -147,6 +147,13 @@ fun TinyWebApp(phone: PhoneModel) {
     // A call in a family that is not on screen covers the one that is.
     val calling by phone.callModel.collectAsState()
     calling?.takeIf { it !== vm }?.let { other -> androidx.compose.runtime.key(other) { OffScreenCall(other) } }
+    val tellsParentsReadChats by phone.tellsParentsReadChats.collectAsState()
+    if (tellsParentsReadChats) androidx.compose.material3.AlertDialog(
+        onDismissRequest = { }, // OK is how it goes, not a stray tap.
+        title = { Text("You're in") },
+        text = { Text(win.tinyweb.wire.ChatReaders.ON_JOINING) },
+        confirmButton = { androidx.compose.material3.TextButton(onClick = { phone.toldParentsReadChats() }) { Text("OK") } },
+    )
 }
 
 @Composable

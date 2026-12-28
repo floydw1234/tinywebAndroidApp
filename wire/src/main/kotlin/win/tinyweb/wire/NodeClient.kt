@@ -65,7 +65,11 @@ data class BeginResult(
     /** The pin [NodeTlsPin] learned from the enroll handshake — not a raw reply hash. */
     val tlsCertSha256: String? = null,
 )
-data class EnrollStatusResult(val status: String, val memberHex: String?, val deviceHex: String?, val expiresAt: Long?)
+data class EnrollStatusResult(
+    val status: String, val memberHex: String?, val deviceHex: String?, val expiresAt: Long?,
+    /** With `approved`: true for a fledgling joining a family where parents read a kid's chats. False from an older box. */
+    val parentsReadChats: Boolean = false,
+)
 data class PendingInfo(
     val status: String,
     val displayName: String?,
@@ -878,6 +882,7 @@ class NodeClient(
             memberHex = extractJsonString(text, "member_pubkey"),
             deviceHex = extractJsonString(text, "device_pubkey"),
             expiresAt = extractJsonLong(text, "expires_at"),
+            parentsReadChats = extractJsonBool(text, "parents_read_chats") ?: false,
         )
     }
 

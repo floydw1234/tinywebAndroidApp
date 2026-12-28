@@ -31,6 +31,9 @@ data class ChatReaders(
     }
 
     companion object {
+        /** Said once to a fledgling who joins where parents read a kid's chats (Will's words, Dec 28). */
+        const val ON_JOINING: String = "Parents in this family can read chats."
+
         /** Said when a message was held back because someone new reads the chat. */
         const val CHANGED: String =
             "Not sent. More people can read this chat now. See who above the message box, then try again."

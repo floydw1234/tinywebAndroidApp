@@ -72,6 +72,16 @@ class PhoneModel(
     /** The family on screen; with no family on this phone, the start gate. */
     val current: StateFlow<AppViewModel> = _current.asStateFlow()
 
+    private val _tellsParentsReadChats = MutableStateFlow(false)
+    /**
+     * Someone just joined as a fledgling where parents read a kid's chats,
+     * and has not yet pressed OK on being told. The phone's, not the
+     * family's: joining changes which family is on screen.
+     */
+    val tellsParentsReadChats: StateFlow<Boolean> = _tellsParentsReadChats.asStateFlow()
+    fun tellParentsReadChats() { _tellsParentsReadChats.value = true }
+    fun toldParentsReadChats() { _tellsParentsReadChats.value = false }
+
     fun newModelScope(): CoroutineScope =
         CoroutineScope(SupervisorJob(scope.coroutineContext[Job]) + main)
 

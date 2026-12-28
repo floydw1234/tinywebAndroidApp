@@ -105,6 +105,8 @@ data class RemoteRedeemResult(
     val householdId: String? = null,
     val remote: Boolean = false,
     val remoteAdded: Boolean = false,
+    /** As in [EnrollStatusResult]. */
+    val parentsReadChats: Boolean = false,
     /** The pin [NodeTlsPin] learned before the redeem POST (published fingerprint or trusted leaf) — never a reply hash. */
     val tlsCertSha256: String? = null,
 ) {
@@ -452,6 +454,7 @@ object RemoteInvite {
         householdId = NodeClient.extractJsonString(json, "household_id"),
         remote = NodeClient.extractJsonBool(json, "remote") ?: false,
         remoteAdded = NodeClient.extractJsonBool(json, "remote_added") ?: false,
+        parentsReadChats = NodeClient.extractJsonBool(json, "parents_read_chats") ?: false,
     )
 
     /**
