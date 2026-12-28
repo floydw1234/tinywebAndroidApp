@@ -60,6 +60,19 @@ class DevKeyBuildConfigTest {
         )
     }
 
+    /** The key that signs releases is named by local.properties and never written here. */
+    @Test
+    fun releaseSigningKeepsItsSecretsOutOfTheScript() {
+        val text = buildScript()
+        for (name in listOf("storePassword", "keyPassword")) {
+            assertTrue(name, Regex(name + """ = releaseSigning\.getProperty\("tw\.release\.[a-z.]+"\)""").containsMatchIn(text))
+        }
+        assertTrue(text.contains("isDebuggable = false"))
+        assertTrue(text.contains("versionCode = commitCount"))
+        val ignored = listOf(File(".gitignore"), File("../.gitignore")).first { it.isFile }.readLines()
+        for (file in listOf("local.properties", "*.jks", "*.keystore", "*.p12")) assertTrue(file, file in ignored)
+    }
+
     @Test
     fun generatedKeyMatchesLocalPropertiesInDebugAndIsEmptyElsewhere() {
         val expected = localProperties()?.let { file ->

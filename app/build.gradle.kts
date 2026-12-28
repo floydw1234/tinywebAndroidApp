@@ -33,6 +33,31 @@ val twDevKey: String = run {
     }
 }
 
+// The key that signs release builds. The key file and its passwords stay
+// on the computer that makes the release: local.properties (gitignored)
+// names them, and without them a release build comes out unsigned.
+//   tw.release.store=/full/path/to/tinyweb-release.p12
+//   tw.release.store.password=...
+//   tw.release.key.alias=tinyweb
+//   tw.release.key.password=...
+val releaseSigning: Properties = Properties().apply {
+    val localProperties = rootProject.file("local.properties")
+    if (localProperties.isFile) localProperties.inputStream().use { load(it) }
+}
+val releaseStore: String? = releaseSigning.getProperty("tw.release.store")?.trim()?.ifEmpty { null }
+
+// Counts up with every commit, so Android refuses to put an older build
+// over a newer one. 1 where git can't answer.
+val commitCount: Int = try {
+    providers.exec {
+        workingDir = rootDir
+        commandLine("git", "rev-list", "--count", "HEAD")
+        isIgnoreExitValue = true
+    }.standardOutput.asText.get().trim().toIntOrNull() ?: 1
+} catch (e: Exception) {
+    1
+}
+
 fun String.asJavaStringLiteral(): String = buildString {
     append('"')
     for (c in this@asJavaStringLiteral) {
@@ -68,10 +93,19 @@ android {
         applicationId = "win.tinyweb.tinyweb"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
+        versionCode = commitCount
         versionName = "0.1.0"
         // Release/CI default: no dev key. Only debug overrides this.
         buildConfigField("String", "TW_DEV_KEY", "\"\"")
+    }
+
+    signingConfigs {
+        if (releaseStore != null) create("release") {
+            storeFile = file(releaseStore)
+            storePassword = releaseSigning.getProperty("tw.release.store.password")
+            keyAlias = releaseSigning.getProperty("tw.release.key.alias")
+            keyPassword = releaseSigning.getProperty("tw.release.key.password")
+        }
     }
 
     buildTypes {
@@ -79,7 +113,11 @@ android {
             buildConfigField("String", "TW_DEV_KEY", twDevKey.asJavaStringLiteral())
         }
         release {
+            // What a family's phone gets: not debuggable, so a computer the
+            // phone trusts can't read the app's files, and no developer key.
+            isDebuggable = false
             isMinifyEnabled = false
+            if (releaseStore != null) signingConfig = signingConfigs.getByName("release")
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
     }
