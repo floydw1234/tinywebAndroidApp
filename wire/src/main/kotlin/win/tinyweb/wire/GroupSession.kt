@@ -60,23 +60,28 @@ class ReceiverSession(
     private val skipped: MutableMap<Long, ByteArray> = mutableMapOf(),
 ) {
     fun open(index: Long, ciphertext: ByteArray): ByteArray {
-        skipped.remove(index)?.let { key ->
-            return GroupCrypto.open(key, groupId, sessionId, index, senderMember, ciphertext)
+        skipped[index]?.let { key ->
+            return GroupCrypto.open(key, groupId, sessionId, index, senderMember, ciphertext).also { skipped.remove(index) }
         }
         require(index >= nextIndex) { "message index already consumed (replay): $index" }
         val gap = index - nextIndex
         require(gap <= GroupCrypto.MAX_MESSAGE_GAP) { "message too far ahead: gap $gap" }
         var chain = chainKey
         var keyForIndex: ByteArray? = null
+        val passed = mutableMapOf<Long, ByteArray>()
         var i = nextIndex
         while (i <= index) {
             val mk = Digests.deriveMessageKey(chain)
-            if (i == index) keyForIndex = mk else skipped[i] = mk
+            if (i == index) keyForIndex = mk else passed[i] = mk
             chain = Digests.advanceChainKey(chain)
             i++
         }
+        // Open first, move on after: a message that is not genuine must not
+        // use up the keys of the ones that are.
+        val plain = GroupCrypto.open(keyForIndex!!, groupId, sessionId, index, senderMember, ciphertext)
+        skipped += passed
         chainKey = chain
         nextIndex = index + 1
-        return GroupCrypto.open(keyForIndex!!, groupId, sessionId, index, senderMember, ciphertext)
+        return plain
     }
 }

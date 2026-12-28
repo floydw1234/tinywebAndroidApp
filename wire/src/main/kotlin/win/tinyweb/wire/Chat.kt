@@ -51,9 +51,21 @@ object Chat {
     ): TinyMessage =
         buildDirect(sender, recipientMember, DirectMessage(caption, mediaRef, 0L).serialize(), nowSeconds)
 
-    /** Decrypt a 1:1 message's raw plaintext bytes, or null when undecryptable. */
+    /**
+     * True when the member the message names as its sender signed it. The box
+     * checks this when a message is sent, but only this check keeps the box
+     * itself from putting words in someone's mouth: anyone can encrypt to a
+     * member, so decrypting proves nothing about who wrote it.
+     */
+    fun isSignedBySender(message: TinyMessage): Boolean = try {
+        Crypto.ed25519Verify(message.signature, Digests.messageDigest(message.header, message.payloadCiphertext), message.header.senderPubkey)
+    } catch (e: Exception) {
+        false
+    }
+
+    /** Decrypt a 1:1 message's raw plaintext bytes, or null when undecryptable or not signed by its sender. */
     fun decryptDirectPlaintext(message: TinyMessage, me: Identity): ByteArray? {
-        if (message.sessionId.isNotEmpty()) return null
+        if (message.sessionId.isNotEmpty() || !isSignedBySender(message)) return null
         return try {
             PayloadCrypto.decryptPayload(
                 message.payloadNonce, message.ephemeralPubkey, message.payloadCiphertext,
@@ -80,20 +92,9 @@ object Chat {
         return DecodedDirect(parsed.text, null, parsed.replyTo, false)
     }
 
-    /** Decrypt a legacy message as [me]; returns null when undecryptable. */
-    fun decryptDirectMessage(message: TinyMessage, me: Identity): String? {
-        if (message.sessionId.isNotEmpty()) return null
-        return try {
-            val plain = PayloadCrypto.decryptPayload(
-                message.payloadNonce, message.ephemeralPubkey, message.payloadCiphertext,
-                message.keywraps.map { RecipientKeyWrap(it.recipientPubkey, it.keyNonce, it.wrappedKey) },
-                me.memberPubkey, me.memberSecret,
-            )
-            String(plain, Charsets.UTF_8)
-        } catch (e: Exception) {
-            null
-        }
-    }
+    /** Decrypt a legacy message as [me]; null when undecryptable or not signed by its sender. */
+    fun decryptDirectMessage(message: TinyMessage, me: Identity): String? =
+        decryptDirectPlaintext(message, me)?.let { String(it, Charsets.UTF_8) }
 
     /** Build one signed GroupKeyShare envelope handing [rootKey] to one recipient device. */
     fun buildShareEnvelope(

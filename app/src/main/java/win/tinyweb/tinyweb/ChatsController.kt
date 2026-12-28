@@ -260,6 +260,7 @@ class ChatsController internal constructor(private val host: FeatureHost, privat
     ): SenderSession {
         gs.ownSession(groupIdHex)?.let { return it }
         val recipients = Chat.fetchGroupShareRecipientsForNewSession(c, id, groupIdHex)
+        noteNewPhones(recipients.devices)
         val groupIdBytes = Hex.decode(groupIdHex)
         val now = System.currentTimeMillis() / 1000
         val (created, root) = gs.createOwn(groupIdBytes)
@@ -268,6 +269,20 @@ class ChatsController internal constructor(private val host: FeatureHost, privat
         ) { env -> c.submitContent(id, env) }
         for (warning in shareWarnings) android.util.Log.w("TinyWeb", warning)
         return created
+    }
+
+    /** Says so when the box hands the chat's keys to a phone of someone's that this phone has not seen. */
+    private fun noteNewPhones(devices: List<Pair<String, String>>) {
+        val familyId = host.family()?.id ?: return
+        val names = state.members.associate { it.pubkeyHex.lowercase() to it.username }
+        try {
+            val known = KnownPhones(PrefsKnownPhones(host.app.getSharedPreferences(FamilyStateManifest.KNOWN_PHONES_PREFS, android.content.Context.MODE_PRIVATE)))
+            val said = KnownPhones.notice(known.newPhonesOf(familyId, devices).map { names[it] ?: "A family member" })
+            if (said != null) host.update { it.copy(notice = said) }
+        } catch (e: Exception) {
+            // Never in the way of a message.
+            android.util.Log.w("TinyWeb", "could not check for new phones: ${e.message}")
+        }
     }
 
     /**
@@ -667,7 +682,7 @@ class ChatsController internal constructor(private val host: FeatureHost, privat
                         )
                     }
                 } else {
-                    val bmp = android.graphics.BitmapFactory.decodeByteArray(plaintext, 0, plaintext.size)
+                    val bmp = decodeReceivedImage(plaintext)
                     if (bmp != null) {
                         if (stillActiveFamily()) host.update {
                             it.copy(

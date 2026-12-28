@@ -185,6 +185,9 @@ class GroupSessions(private val me: Identity) {
         // Own messages: re-derive by replaying own session keys is not
         // possible after restart; cache only lives in-memory.
         val recv = receivers[Hex.encode(msg.sessionId)] ?: return null
+        // The session's key says whose session it is, and the signature who
+        // wrote the message. The name on the message must be that same person.
+        if (!recv.senderMember.contentEquals(msg.header.senderPubkey) || !Chat.isSignedBySender(msg)) return null
         return try {
             val plain = recv.open(msg.messageIndex, msg.payloadCiphertext)
             val payload = GroupMessagePayload.parse(plain)

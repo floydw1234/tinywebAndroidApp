@@ -143,8 +143,9 @@ class NodeClient(
         onVerifiedPinRotation?.invoke(candidate)
     }
 
+    /** The developer's key goes to the developer's own box and to no other. */
     private fun applyApiKey(conn: HttpURLConnection) {
-        if (apiKey.isNotBlank()) conn.setRequestProperty("x-api-key", apiKey)
+        if (apiKey.isNotBlank() && takesApiKey(conn.url)) conn.setRequestProperty("x-api-key", apiKey)
     }
 
     private fun usesHttps(): Boolean = baseUrl.trim().startsWith("https://", ignoreCase = true)
@@ -255,6 +256,14 @@ class NodeClient(
 
     // Minimal JSON parsing: enough for the node's flat response shapes.
     companion object {
+        /** The one box that asks for the developer's key (its developer pages). */
+        const val API_KEY_HOST: String = "devbox.tinyweb.win"
+
+        /** [API_KEY_HOST], or a scratch box on this same machine. */
+        fun takesApiKey(url: URL): Boolean =
+            (url.protocol.equals("https", ignoreCase = true) && url.host.equals(API_KEY_HOST, ignoreCase = true)) ||
+                url.host == "127.0.0.1" || url.host.equals("localhost", ignoreCase = true)
+
         /** The iOS `GET /events` window length: 30 days in seconds. */
         const val EVENTS_WINDOW_SECONDS: Long = 30L * 86_400L
 

@@ -8,7 +8,7 @@ import org.junit.Test
 import java.net.InetSocketAddress
 import java.util.concurrent.atomic.AtomicReference
 
-/** K9: x-api-key header is sent only when a key is configured. */
+/** K9: x-api-key header is sent only when a key is configured, and only to a box that takes it ([NodeClient.takesApiKey]). */
 class K9WireTest {
 
     private fun withServer(block: (String, AtomicReference<String?>) -> Unit) {

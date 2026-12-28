@@ -39,6 +39,11 @@ object FamilyStateManifest {
     /** Where the dots' light check is in each family's notices, and which families have something new. */
     const val DOTS_PREFS: String = "dots_seen"
 
+    /** Which phones each member is known to use ([KnownPhones]). */
+    const val KNOWN_PHONES_PREFS: String = "known_phones"
+
+    fun knownPhonesKey(familyId: String): String = "phones.v1.${familyId.lowercase()}"
+
     fun dotsMarkKey(familyId: String): String = "dots.mark.v1.${familyId.lowercase()}"
     fun dotsNewKey(familyId: String): String = "dots.new.v1.${familyId.lowercase()}"
 
@@ -125,11 +130,13 @@ object FamilyStateManifest {
             .edit().remove(noticesSeenKey(fid)).apply()
         context.getSharedPreferences(DOTS_PREFS, Context.MODE_PRIVATE)
             .edit().remove(dotsMarkKey(fid)).remove(dotsNewKey(fid)).apply()
+        context.getSharedPreferences(KNOWN_PHONES_PREFS, Context.MODE_PRIVATE)
+            .edit().remove(knownPhonesKey(fid)).apply()
     }
 
     /** Clears every manifest prefs file whole (erase-all / reset). */
     fun clearAllDurableState(context: Context) {
-        for (name in listOf(EIGHTS_PREFS, BATTLESHIP_PREFS, PHOTO_SEEN_PREFS, NOTICES_SEEN_PREFS, DOTS_PREFS)) {
+        for (name in listOf(EIGHTS_PREFS, BATTLESHIP_PREFS, PHOTO_SEEN_PREFS, NOTICES_SEEN_PREFS, DOTS_PREFS, KNOWN_PHONES_PREFS)) {
             context.getSharedPreferences(name, Context.MODE_PRIVATE).edit().clear().apply()
         }
     }
