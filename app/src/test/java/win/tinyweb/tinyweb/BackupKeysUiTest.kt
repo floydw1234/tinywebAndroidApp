@@ -209,6 +209,8 @@ class BackupKeysUiTest {
     assertTrue(recover.contains("\"android\""))
     assertTrue(recover.contains("backupApprove"))
     assertTrue(recover.contains(", true, nodeUrl"))
+    // The recovered family keeps the certificate this verified answer came with.
+    assertTrue(recover.contains("tlsCertSha256 = c.tlsPinFromResponse(null)"))
     // Nothing persisted before box acceptance: the family is added (and saved) after backupApprove.
     assertTrue(recover.indexOf("backupApprove") < recover.indexOf("phone.addFamily("))
     // The one-time backup file never outlives the screen that made it.

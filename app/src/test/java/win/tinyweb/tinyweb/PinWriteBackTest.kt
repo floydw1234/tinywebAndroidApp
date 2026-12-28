@@ -1,6 +1,7 @@
 package win.tinyweb.tinyweb
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import win.tinyweb.wire.Identity
@@ -36,6 +37,8 @@ class PinWriteBackTest {
         val vm = vmSource()
         val phone = source("app/src/main/java/win/tinyweb/tinyweb/PhoneModel.kt")
         assertTrue(vm.contains("c.onVerifiedPinRotation = { newPin -> phone.persistVerifiedPin(famId, newPin) }"))
+        // A family saved without a pin learns one too, so none stays without.
+        assertFalse(vm.contains("fam.tlsCertSha256 != null"))
         assertTrue(phone.contains("fun persistVerifiedPin(familyId: String, newPin: String)"))
         assertTrue(phone.contains("updateFamily(familyId) { it.copy(tlsCertSha256 = newPin) }"))
         // No re-persist when the record already carries the rotated pin,

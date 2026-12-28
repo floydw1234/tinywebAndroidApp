@@ -354,10 +354,11 @@ class JoiningController internal constructor(private val host: FeatureHost, priv
                     val (devicePub, deviceSec) = Crypto.generateEd25519Keypair()
                     val now = System.currentTimeMillis() / 1000
                     val blessing = BackupBlessing.make(keys.memberPubkey, devicePub, "android", now, keys.backupSeed)
-                    NodeClient(nodeUrl, BuildConfig.TW_DEV_KEY).backupApprove(blessing)
+                    val c = NodeClient(nodeUrl, BuildConfig.TW_DEV_KEY)
+                    c.backupApprove(blessing)
                     // Positional Identity(member, memberSeed, device, deviceSeed, name, label, enrolled, nodeUrl).
                     val restored = Identity(keys.memberPubkey, keys.memberSeed, devicePub, deviceSec, name, "android", true, nodeUrl)
-                    Family(restored, null, kind = FamilyKind.fromNodeBase(nodeUrl))
+                    Family(restored, null, tlsCertSha256 = c.tlsPinFromResponse(null), kind = FamilyKind.fromNodeBase(nodeUrl))
                 }
                 phone.addFamily(fam)
             } catch (e: Exception) {

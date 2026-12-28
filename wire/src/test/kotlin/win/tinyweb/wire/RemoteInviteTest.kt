@@ -420,42 +420,49 @@ class RemoteInviteTest {
         }
     }
 
+    /** Nothing vouches for this box: the invite and the words' key must not reach it. */
     @Test
-    fun remoteRedeemOnUntrustedHandshakeWithNoPinInReplyCompletesWithPublishedPinFromNodeInfo() {
-        val publishedPin = "a".repeat(64)
-        withHttpsRedeemServer(publishedPin) { base, seen, presentedPin ->
-            // The published fingerprint is not the presented leaf, so only
-            // the published input can produce it as the saved pin.
-            assertFalse(publishedPin == presentedPin)
-            val joiner = Identity.generate("Alex")
-            val client = NodeClient(base)
-            val result = client.remoteRedeem(joiner, "00".repeat(16), "ab".repeat(32))
-            assertTrue(result.isEnrolled)
-            assertEquals("h1", result.householdId)
-            // The handshake really was untrusted, and the presented leaf
-            // really was observed — yet neither became the saved pin.
-            assertFalse(client.lastSystemTrustPassed)
+    fun joiningAnUnknownCertificateIsRefusedBeforeAnythingIsSent() {
+        for (published in listOf("a".repeat(64), null)) withHttpsRedeemServer(published) { base, seen, presentedPin ->
+            val client = NodeClient(base, "a-developer-key")
+            for (send in listOf<() -> Any>(
+                { client.remoteRedeem(Identity.generate("Alex"), "00".repeat(16), "ab".repeat(32)) },
+                { client.enrollBegin(Identity.generate("Alex")) },
+                { client.setupStatus() },
+                { client.users(Identity.generate("Alex")) },
+            )) {
+                try {
+                    send()
+                    fail("expected TlsPinException")
+                } catch (e: TlsPinException) {
+                    assertEquals(NodeTlsPin.UNKNOWN_BOX_MESSAGE, e.message)
+                }
+            }
+            assertEquals(emptyList<Seen>(), seen.toList())
+            // The certificate was looked at, and is not learned as this family's.
             assertEquals(presentedPin, client.lastObservedTlsCertSha256)
-            assertEquals(publishedPin, result.tlsCertSha256)
-            assertEquals(publishedPin, client.requireSetupPin(result.tlsCertSha256))
-            // The published fingerprint was fetched before the redeem POST
-            // consumed the invite.
-            assertEquals(listOf("/node/info", "/enroll/remote-redeem"), seen.map { it.path })
+            assertNull(client.tlsPinFromResponse(null))
         }
     }
 
+    /** A family already on a box with its own certificate keeps working: the saved pin vouches for it. */
     @Test
-    fun remoteRedeemWithNoLearnablePinFailsBeforeRedeemPostConsumesInvite() {
-        withHttpsRedeemServer(null) { base, seen, _ ->
-            val joiner = Identity.generate("Alex")
+    fun aSavedPinStillReachesABoxWithItsOwnCertificate() {
+        withHttpsRedeemServer("a".repeat(64)) { base, seen, presentedPin ->
+            var rotated: String? = null
+            val client = NodeClient(base, tlsCertSha256 = presentedPin)
+            client.onVerifiedPinRotation = { rotated = it }
+            assertTrue(client.remoteRedeem(Identity.generate("Alex"), "00".repeat(16), "ab".repeat(32)).isEnrolled)
+            assertEquals(presentedPin, client.requireSetupPin(client.tlsPinFromResponse(null)))
+            assertEquals(listOf("/enroll/remote-redeem"), seen.map { it.path })
+            assertNull("only a certificate the system trusts may replace a pin", rotated)
             try {
-                NodeClient(base).remoteRedeem(joiner, "00".repeat(16), "ab".repeat(32))
+                NodeClient(base, tlsCertSha256 = "b".repeat(64)).setupStatus()
                 fail("expected TlsPinException")
             } catch (e: TlsPinException) {
-                assertEquals(NodeTlsPin.NO_SETUP_PIN_MESSAGE, e.message)
+                assertEquals(NodeTlsPin.MISMATCH_PLAIN_MESSAGE, e.message)
             }
-            // The redeem POST was never sent, so the invite stays unconsumed.
-            assertEquals(listOf("/node/info"), seen.map { it.path })
+            assertEquals(1, seen.size)
         }
     }
 

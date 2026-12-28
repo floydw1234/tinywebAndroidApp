@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
@@ -252,6 +253,30 @@ class PhoneModelTest {
         phone.forgetFamily(b.id)
         eventually("the ring ended") { phone.callModel.value == null }
         assertEquals(a.id, phone.current.value.familyId)
+    }
+
+    /** The call screen waits for this answer, then closes: it must end, with no call showing. */
+    @Test
+    fun openingACallThatIsAlreadyOverEndsWithNoCall() {
+        signalB("invite")
+        signalB("end")
+        val phone = phone()
+        runBlocking { phone.handleCallWake(callId, b.id)!!.join() }
+        assertEquals(CallPhase.IDLE, runBlocking { phone.shownCall.first() }.phase)
+        assertNull(phone.callModel.value)
+        assertNull("nothing to ask", phone.handleCallWake(null, b.id))
+    }
+
+    @Test
+    fun theAppIsOnScreenWhileAnyOfItsScreensIs() {
+        val phone = phone()
+        assertFalse(phone.isOnScreen)
+        phone.screenShown()
+        phone.screenShown()
+        phone.screenHidden()
+        assertTrue(phone.isOnScreen)
+        phone.screenHidden()
+        assertFalse(phone.isOnScreen)
     }
 
     @Test

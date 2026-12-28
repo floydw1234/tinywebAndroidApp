@@ -208,15 +208,17 @@ class NodeClient(
             val headers = identity.signedHeaders(method, path, query, now, signBody)
             for ((k, v) in headers) conn.setRequestProperty(k, v)
         }
-        if (body != null) {
-            conn.doOutput = true
-            if (contentType != null) conn.setRequestProperty("Content-Type", contentType)
-            conn.outputStream.use { it.write(body) }
-        }
         val code: Int
         val bytes: ByteArray
         var tlsExchangeCompleted = false
         try {
+            // Inside the try: writing opens the connection, and a refused
+            // certificate must surface in its own words here too.
+            if (body != null) {
+                conn.doOutput = true
+                if (contentType != null) conn.setRequestProperty("Content-Type", contentType)
+                conn.outputStream.use { it.write(body) }
+            }
             code = conn.responseCode
             tlsExchangeCompleted = true
             bytes = try {

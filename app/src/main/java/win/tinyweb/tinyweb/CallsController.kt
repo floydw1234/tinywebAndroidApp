@@ -30,6 +30,8 @@ internal interface CallsPhone {
     fun hasCallElsewhere(): Boolean
     /** This family is off screen and the call screen shows its call. */
     fun showsThisCall(): Boolean
+    /** One of the app's screens can be seen. */
+    fun isOnScreen(): Boolean
     /** This family's call began, moved on or ended. */
     fun callChanged()
     /** Leaves whichever family's lobby this phone is in. */
@@ -50,6 +52,9 @@ class CallsController internal constructor(private val host: FeatureHost, privat
 
     /** The call [ActiveCallRegistry] names on this family's behalf. */
     private var presentedCallIdHex: String? = null
+
+    /** The call a screen was opened for ([handleCallWake]): its notification has done its work. */
+    private var openedCallIdHex: String? = null
 
     private var callSince: Long = 0L
 
@@ -169,6 +174,7 @@ class CallsController internal constructor(private val host: FeatureHost, privat
                     }
                     presentedCallIdHex = null
                 } else {
+                    if (snapshot.phase == CallPhase.INCOMING && snapshot.callIdHex != presentedCallIdHex) ringIfNoScreenShows(snapshot.callIdHex)
                     presentedCallIdHex = snapshot.callIdHex
                     ActiveCallRegistry.markActive(snapshot.callIdHex)
                     if (snapshot.phase != CallPhase.INCOMING) CallWakeNotifier.cancel(host.app, snapshot.callIdHex)
@@ -179,6 +185,20 @@ class CallsController internal constructor(private val host: FeatureHost, privat
         }, logger = { msg -> android.util.Log.i(CALL_LOG_TAG, msg) })
         callMachine = machine
         return machine
+    }
+
+    /**
+     * The poll can hear a call before its push does, and the push then
+     * leaves it to the app. With the app in the back or the phone locked no
+     * screen shows it, so the call notification rings here instead.
+     */
+    private fun ringIfNoScreenShows(callIdHex: String) {
+        if (phone.isOnScreen() || callIdHex.equals(openedCallIdHex, ignoreCase = true)) return
+        if (callIdHex.equals(ActiveCallRegistry.activeCall(System.currentTimeMillis() / 1000), ignoreCase = true)) return
+        val familyId = host.family()?.id ?: return
+        try { CallWakeNotifier.showIncomingCall(host.app, callIdHex, familyId) } catch (e: Exception) {
+            android.util.Log.w(PUSH_LOG_TAG, "push: could not raise a call the poll heard: ${e.message}")
+        }
     }
 
     private fun ensureCallStatsTracker(snapshot: CallSnapshot) {
@@ -467,28 +487,30 @@ class CallsController internal constructor(private val host: FeatureHost, privat
      * call state machine the foreground polling drives, so the existing
      * incoming-call UI rings — once. If that call is already being
      * shown (foreground polling beat the push), do not ring it again;
-     * if another call is active, leave it alone.
+     * if another call is active, leave it alone. The returned job ends
+     * once the box has answered; null when there was nothing to ask.
      */
-    fun handleCallWake(callIdHex: String?) {
-        if (callIdHex.isNullOrBlank()) return
-        val id = host.identity() ?: return
-        if (!id.enrolled) return
-        val machine = ensureCallMachine() ?: return
+    fun handleCallWake(callIdHex: String?): kotlinx.coroutines.Job? {
+        if (callIdHex.isNullOrBlank()) return null
+        val id = host.identity() ?: return null
+        if (!id.enrolled) return null
+        val machine = ensureCallMachine() ?: return null
         // The in-app UI is taking over presentation from the notification.
+        openedCallIdHex = callIdHex
         CallWakeNotifier.cancel(host.app, callIdHex)
         val current = machine.snapshot
         if (phone.hasCallElsewhere()) {
             android.util.Log.i(PUSH_LOG_TAG, "push: wake opened the app during another family's call; leaving it alone")
             ActiveCallRegistry.clear(callIdHex)
-            return
+            return null
         }
         if (current.phase != CallPhase.IDLE) {
             if (!current.callIdHex.equals(callIdHex, ignoreCase = true)) {
                 android.util.Log.i(PUSH_LOG_TAG, "push: wake opened the app during a different call; leaving it alone")
             }
-            return
+            return null
         }
-        host.scope.launch {
+        return host.scope.launch {
             try {
                 // Full list without the poll cursor (see TinyWebMessagingService).
                 val rows = withContext(Dispatchers.IO) { host.client().callSignals(id, 0L) }

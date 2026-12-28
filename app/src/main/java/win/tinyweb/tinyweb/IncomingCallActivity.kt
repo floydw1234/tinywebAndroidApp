@@ -15,6 +15,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import win.tinyweb.tinyweb.ui.theme.TinyWebTheme
 import win.tinyweb.wire.CallPhase
@@ -25,9 +26,10 @@ import win.tinyweb.wire.CallPhase
  * launcher activity), this activity exists only to take over the lock
  * screen like a phone call: it is declared/configured to show when
  * locked and turn the screen on, requests keyguard dismissal where the
- * platform needs it, hosts the existing incoming-call UI (via
- * [TinyWebApp]'s call overlay, driven by [PhoneModel.handleCallWake]),
- * and finishes once a call it presented ends. Created only from the
+ * platform needs it, shows the call and only the call ([LockScreenCall],
+ * driven by [PhoneModel.handleCallWake]), and finishes once the call ends
+ * or turns out to be over already: nothing else of the app may be
+ * reachable from a locked phone. Created only from the
  * full-screen/content intent in [CallWakeNotifier]; never a launcher.
  */
 class IncomingCallActivity : ComponentActivity() {
@@ -94,7 +96,7 @@ class IncomingCallActivity : ComponentActivity() {
         setContent {
             TinyWebTheme {
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-                    Box(Modifier.fillMaxSize().statusBarsPadding()) { TinyWebApp(phone) }
+                    Box(Modifier.fillMaxSize().statusBarsPadding()) { LockScreenCall(phone) }
                 }
             }
         }
@@ -112,6 +114,10 @@ class IncomingCallActivity : ComponentActivity() {
         handleWakeIntent(intent)
     }
 
+    override fun onStart() { super.onStart(); phone.screenShown() }
+
+    override fun onStop() { phone.screenHidden(); super.onStop() }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
@@ -119,8 +125,18 @@ class IncomingCallActivity : ComponentActivity() {
     }
 
     private fun handleWakeIntent(intent: Intent?) {
-        val callIdHex = intent?.getStringExtra(CallWakeNotifier.EXTRA_WAKE_CALL_ID) ?: return
-        intent.removeExtra(CallWakeNotifier.EXTRA_WAKE_CALL_ID)
-        phone.handleCallWake(callIdHex, intent.getStringExtra(CallWakeNotifier.EXTRA_WAKE_FAMILY_ID))
+        val callIdHex = intent?.getStringExtra(CallWakeNotifier.EXTRA_WAKE_CALL_ID)
+        intent?.removeExtra(CallWakeNotifier.EXTRA_WAKE_CALL_ID)
+        val asking = phone.handleCallWake(callIdHex, intent?.getStringExtra(CallWakeNotifier.EXTRA_WAKE_FAMILY_ID))
+        lifecycleScope.launch {
+            asking?.join()
+            if (phone.shownCall.first().phase != CallPhase.IDLE) return@launch
+            // The call is over: leave the lock screen as it was. On an
+            // unlocked phone the tap still opens the app.
+            if (getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == false) {
+                startActivity(Intent(this@IncomingCallActivity, MainActivity::class.java))
+            }
+            finish()
+        }
     }
 }

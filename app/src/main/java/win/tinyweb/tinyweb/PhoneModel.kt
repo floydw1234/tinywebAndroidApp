@@ -424,21 +424,32 @@ class PhoneModel(
 
     /**
      * Opens the incoming call a wake notification was tapped for, in the
-     * family it rang for: [familyId], on screen or not.
+     * family it rang for: [familyId], on screen or not. The returned job
+     * ends once the family's box has said whether the call still waits;
+     * null when there was nothing to ask.
      */
-    fun handleCallWake(callIdHex: String?, familyId: String?) {
-        if (callIdHex.isNullOrBlank()) return
+    fun handleCallWake(callIdHex: String?, familyId: String?): Job? {
+        if (callIdHex.isNullOrBlank()) return null
         val ringing = when {
             familyId == null || familyId == activeId -> _current.value
             family(familyId) == null -> {
                 Log.i(PUSH_LOG_TAG, "push: the family this call was for is no longer on this phone")
                 CallWakeNotifier.cancel(app, callIdHex); ActiveCallRegistry.clear(callIdHex)
-                return
+                return null
             }
             else -> synchronized(lock) { models.getOrPut(familyId) { AppViewModel(this, familyId) } }
         }
-        ringing.calls.handleCallWake(callIdHex)
+        return ringing.calls.handleCallWake(callIdHex)
     }
+
+    private var screensShown = 0
+
+    /** True while one of the app's screens can be seen: not in the back, not behind the lock screen. */
+    val isOnScreen: Boolean get() = screensShown > 0
+
+    fun screenShown() { screensShown++ }
+
+    fun screenHidden() { screensShown-- }
 
     /** The last activity is gone: everything stops, as it did with the screen's own model. */
     private fun shutDown() {

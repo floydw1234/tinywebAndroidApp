@@ -988,9 +988,10 @@ class AppViewModel(
         // Verified rotation write-back (shim-pin-lifecycle): this is the one
         // traffic construction site, so it is the one place a system-verified
         // rotation reaches the pin record's owner, keyed by family id.
-        // Learning a first pin stays at setup; traffic only rotates.
+        // A family saved without a pin (a recovery by an older version of
+        // the app) gets one the same way, only from a verified certificate.
         val famId = fam?.id
-        if (famId != null && fam.tlsCertSha256 != null) {
+        if (famId != null) {
             c.onVerifiedPinRotation = { newPin -> phone.persistVerifiedPin(famId, newPin) }
         }
         return c
@@ -1088,6 +1089,7 @@ class AppViewModel(
         override val hasOneToOneCall get() = calls.isBusy
         override fun hasCallElsewhere() = phone.hasCall(outside = this@AppViewModel)
         override fun showsThisCall() = phone.callModel.value === this@AppViewModel
+        override fun isOnScreen() = phone.isOnScreen
         override fun callChanged() = phone.callChanged(this@AppViewModel)
         override suspend fun leaveLobbies(callLabel: String) = phone.leaveLobbies(callLabel)
         override fun loadHouse() = this@AppViewModel.loadHouse()

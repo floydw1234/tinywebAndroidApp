@@ -158,6 +158,10 @@ class TlsPinTest {
         assertEquals(NodeTlsPin.NO_SETUP_PIN_MESSAGE, msg)
     }
 
+    @Test fun humanErrorSurfacesUnknownBox() {
+        assertEquals(NodeTlsPin.UNKNOWN_BOX_MESSAGE, HumanError.forThrowable(TlsPinException(NodeTlsPin.UNKNOWN_BOX_MESSAGE)))
+    }
+
     @Test fun humanErrorSurfacesPinMismatch() {
         val msg = HumanError.forThrowable(TlsPinException(NodeTlsPin.MISMATCH_PLAIN_MESSAGE))
         assertEquals(NodeTlsPin.MISMATCH_PLAIN_MESSAGE, msg)

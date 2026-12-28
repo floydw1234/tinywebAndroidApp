@@ -18,7 +18,9 @@ class TlsPinException(message: String) : Exception(message)
  * connection hostname (for example the Cloudflare edge cert for a
  * tinyweb.win name) is accepted on its own — a stored pin never
  * overrides or rejects it. The stored pin is only a fallback anchor when
- * system trust fails (self-signed box cert on a direct route).
+ * system trust fails (self-signed box cert on a direct route). With
+ * neither, there is no telling the box from someone posing as it, so the
+ * connection is refused before anything is sent, as on the iPhone.
  */
 object NodeTlsPin {
     private val hex64 = Regex("^[0-9a-f]{64}$")
@@ -29,6 +31,9 @@ object NodeTlsPin {
         "Could not reach the box to check it. Try again in a moment."
     const val NO_SETUP_PIN_MESSAGE: String =
         "Could not check this box, so this phone did not join. Try again in a moment, or check the box address with a family member."
+
+    const val UNKNOWN_BOX_MESSAGE: String =
+        "This phone could not make sure it reached the right box, so it sent nothing. Try again on another connection, or check the box address with a family member."
 
     enum class PinDecision {
         NOT_APPLICABLE,
@@ -181,7 +186,6 @@ object NodeTlsPin {
                 false
             }
             systemTrustPassed = systemOk
-            if (expectedPin == null) return
             when (
                 evaluatePin(
                     requestHost = peerHost,
@@ -191,7 +195,9 @@ object NodeTlsPin {
                     systemTrustPassed = systemOk,
                 )
             ) {
-                PinDecision.ACCEPT, PinDecision.NOT_APPLICABLE -> return
+                PinDecision.ACCEPT -> return
+                // No saved pin to vouch for a certificate the system doesn't trust.
+                PinDecision.NOT_APPLICABLE -> throw TlsPinException(UNKNOWN_BOX_MESSAGE)
                 PinDecision.REJECT_UNPARSEABLE -> throw TlsPinException(UNPARSABLE_CERTIFICATE_MESSAGE)
                 PinDecision.REJECT_MISMATCH -> throw TlsPinException(MISMATCH_PLAIN_MESSAGE)
             }

@@ -62,6 +62,19 @@ internal fun OffScreenCall(vm: AppViewModel) {
 }
 
 /**
+ * What shows over the lock screen: the call, and nothing else of the app.
+ * No house, chats, map or settings can be reached from here, so a locked
+ * phone gives away no more than who is calling.
+ */
+@Composable
+internal fun LockScreenCall(phone: PhoneModel) {
+    val current by phone.current.collectAsState()
+    val calling by phone.callModel.collectAsState()
+    val shown = calling ?: current
+    androidx.compose.runtime.key(shown) { OffScreenCall(shown) }
+}
+
+/**
  * The group call's dedicated screen — the same shape
  * as the 1-to-1 call screen: a full-size dark surface,
  * the group's name and headcount at the top, tiles

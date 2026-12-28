@@ -1,5 +1,7 @@
 package win.tinyweb.tinyweb
 
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -41,13 +43,40 @@ class LockedWakeAudioWiringTest {
         assertTrue("Manifest must declare WAKE_LOCK", source("AndroidManifest.xml").contains("android.permission.WAKE_LOCK"))
     }
 
-    @Test fun mainActivityShowsOverLockScreenAndTurnsScreenOn() {
-        val kt = screenSources()
-        assertTrue(kt.contains("setShowWhenLocked"))
-        assertTrue(kt.contains("setTurnScreenOn"))
+    /** The app itself needs an unlocked phone; only the call screen shows over the lock. */
+    @Test fun mainActivityStaysBehindTheLockScreen() {
+        val kt = source("java/win/tinyweb/tinyweb/MainActivity.kt")
+        for (flag in listOf("setShowWhenLocked", "setTurnScreenOn", "FLAG_SHOW_WHEN_LOCKED")) {
+            assertFalse(flag, kt.contains(flag))
+        }
         val manifest = source("AndroidManifest.xml")
-        assertTrue(manifest.contains("android:showWhenLocked=\"true\""))
-        assertTrue(manifest.contains("android:turnScreenOn=\"true\""))
+        val start = manifest.indexOf(".MainActivity")
+        assertFalse(manifest.substring(start, manifest.indexOf(">", start)).contains("showWhenLocked"))
+        assertEquals("only the call screen", 1, manifest.split("android:showWhenLocked=\"true\"").size - 1)
+    }
+
+    @Test fun theLockScreenShowsTheCallAndNothingElse() {
+        val kt = source("java/win/tinyweb/tinyweb/IncomingCallActivity.kt")
+        assertTrue(kt.contains("LockScreenCall(phone)"))
+        assertFalse("the whole app must not be hosted over the lock screen", kt.contains("TinyWebApp("))
+        val screen = screenSection("LockScreenCall")
+        assertTrue(screen.contains("OffScreenCall(shown)"))
+        assertFalse(screen.contains("FamilyApp"))
+        // A call that is already over leaves nothing standing over the lock.
+        val wake = section(kt, "private fun handleWakeIntent")
+        assertTrue(wake.contains("asking?.join()"))
+        assertTrue(wake.contains("finish()"))
+    }
+
+    /** A call the background poll hears first silences the push, so the poll must ring it. */
+    @Test fun aCallHeardWithNoScreenShowingStillRings() {
+        val calls = source("java/win/tinyweb/tinyweb/CallsController.kt")
+        assertTrue(calls.contains("snapshot.phase == CallPhase.INCOMING && snapshot.callIdHex != presentedCallIdHex) ringIfNoScreenShows("))
+        assertTrue(section(calls, "private fun ringIfNoScreenShows").contains("CallWakeNotifier.showIncomingCall("))
+        for (activity in listOf("MainActivity.kt", "IncomingCallActivity.kt")) {
+            val kt = source("java/win/tinyweb/tinyweb/$activity")
+            assertTrue(activity, kt.contains("phone.screenShown()") && kt.contains("phone.screenHidden()"))
+        }
     }
 
     @Test fun notifierLogsThatTheNotificationWasPosted() {
