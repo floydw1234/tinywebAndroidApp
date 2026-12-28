@@ -19,6 +19,8 @@ object HumanError {
     const val NO_CONNECTION: String = "Can't reach the family box. Check it's plugged in and you're online."
     const val BOX_NOT_ANSWERING: String = "The family box isn't answering right now. Try again in a moment."
     const val NOT_A_MEMBER: String = "This phone isn't part of the family yet."
+    const val PHONE_TAKEN_OFF: String = "This phone's access was taken away."
+    const val PHONE_NEEDS_UPDATE: String = "Update Tinyweb on this phone to keep using it."
     const val NOT_CONNECTED: String = "Not connected to the family box."
     const val SOMETHING_WRONG: String = "Something went wrong. Try again."
 
@@ -80,9 +82,18 @@ object HumanError {
         return SOMETHING_WRONG
     }
 
+    /** What the box says about this very phone when it no longer answers it, or null for any other failure. */
+    fun phoneRefusal(error: Throwable?): String? =
+        (error as? NodeHttpException)?.let { phoneRefusal(it.statusCode, it.serverError) }
+
+    private fun phoneRefusal(statusCode: Int, reason: String?): String? =
+        if (statusCode != 401) null
+        else listOf(PHONE_TAKEN_OFF, PHONE_NEEDS_UPDATE).firstOrNull { it.trimEnd('.') == reason?.trim()?.trimEnd('.') }
+
     /** Plain-words message for an HTTP failure with a raw response [body]. */
     fun forHttp(statusCode: Int, body: String?): String {
         val reason = safeServerReason(body)
+        phoneRefusal(statusCode, reason)?.let { return it }
         if (reason != null) {
             PresenceFailure.message(reason)?.let { return it }
         }

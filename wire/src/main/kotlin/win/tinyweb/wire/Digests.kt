@@ -35,6 +35,23 @@ object Digests {
         return Crypto.sha256(*parts.toTypedArray())
     }
 
+    /**
+     * SHA256("TWPHONE\0" || request digest || device pubkey || SHA256(dataset)):
+     * what the phone's own key signs, beside the person's, on every request.
+     * [dataset] is empty for the family's own and `/d/<name>` for a
+     * neighborhood ([NodeClient.datasetPath]).
+     */
+    fun phoneDigest(requestDigest: ByteArray, devicePubkey: ByteArray, dataset: String): ByteArray {
+        require(requestDigest.size == 32)
+        require(devicePubkey.size == 32)
+        return Crypto.sha256(
+            "TWPHONE\u0000".toByteArray(Charsets.UTF_8),
+            requestDigest,
+            devicePubkey,
+            Crypto.sha256(dataset.toByteArray(Charsets.UTF_8)),
+        )
+    }
+
     /** SHA256("TWENVELOPE\0" || version u32 || contentType u32 || schema u32 || ts u64 || sender || count u32 || recips || groupLen u32 || group || SHA256(ct)) */
     fun envelopeDigest(header: EnvelopeHeader, ciphertext: ByteArray): ByteArray {
         require(header.senderPubkey.size == 32)

@@ -25,6 +25,13 @@ internal interface BesideThePeople {
     suspend fun loadFlagCounts(id: Identity)
 }
 
+/** Whose phone was taken off, and when their last backup was made (seconds). */
+data class BackupAfterRevoke(val memberHex: String, val madeAt: Long)
+
+/** The phone in hand is never offered: the box refuses it, and it would shut its own person out. */
+internal fun canTakeOff(can: win.tinyweb.wire.Capabilities, device: win.tinyweb.wire.NodeDevice, thisPhoneHex: String): Boolean =
+    win.tinyweb.wire.Capability.REVOKE_DEVICES in can && device.isActive && !device.devicePubkey.equals(thisPhoneHex, ignoreCase = true)
+
 /** The people of the family: their roles, devices and what may be seen of them. */
 class PeopleController internal constructor(private val host: FeatureHost, private val beside: BesideThePeople) {
 
@@ -159,8 +166,28 @@ class PeopleController internal constructor(private val host: FeatureHost, priva
                 host.update { it.copy(isFamilyAdminBusy = false) }
             },
         ) { id ->
-            withContext(Dispatchers.IO) { host.client().revokeDevice(id, memberHex, device.devicePubkey) }
+            val result = withContext(Dispatchers.IO) { host.client().revokeDevice(id, memberHex, device.devicePubkey) }
+            host.update { it.copy(backupAfterRevoke = result.backupKeyUpdatedAt?.let { at -> BackupAfterRevoke(memberHex, at) }) }
             loadPeoplePermissions()
+        }
+    }
+
+    /** Leaves that person's backup as it is. */
+    fun keepBackupAfterRevoke() = host.update { it.copy(backupAfterRevoke = null) }
+
+    /** Clears that person's backup key on the box, so no saved file of theirs can set up a phone. */
+    fun clearBackupAfterRevoke() {
+        val memberHex = state.backupAfterRevoke?.memberHex ?: return
+        host.update { it.copy(backupAfterRevoke = null, familyPermissionsError = null, isFamilyAdminBusy = true) }
+        host.request(
+            failing = { e ->
+                host.update { it.copy(familyPermissionsError = HumanError.forThrowable(e)) }
+            },
+            always = {
+                host.update { it.copy(isFamilyAdminBusy = false) }
+            },
+        ) { id ->
+            withContext(Dispatchers.IO) { host.client().clearBackupKey(id, memberHex) }
         }
     }
 

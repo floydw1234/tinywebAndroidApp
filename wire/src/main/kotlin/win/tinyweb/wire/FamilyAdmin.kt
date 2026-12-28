@@ -15,7 +15,8 @@ package win.tinyweb.wire
  * `handle_list_devices`, `handle_household_config_get/set`,
  * `handle_revoke_device`);
  * no fallback keys are accepted. Device revoke follows the settled
- * rule: the founder is the only revoker and is never a valid target.
+ * rule: the founder is the only revoker, and never of the phone that
+ * signs (a box older than Dec 2026 refuses all of the founder's phones).
  */
 
 /** Household monitoring switch, from `GET /family/monitoring`: `{enabled, set_by, updated_at}`. */
@@ -62,11 +63,13 @@ data class HouseholdDevices(
     val members: List<HouseholdMemberDevices> = emptyList(),
 )
 
-/** Reply of `POST /devices/revoke`: `{status, member_pubkey, device_pubkey}`. */
+/** Reply of `POST /devices/revoke`: `{status, member_pubkey, device_pubkey, backup_key_updated_at}`. */
 data class RevokeDeviceResult(
     val status: String,
     val memberHex: String,
     val deviceHex: String,
+    /** When that person's last backup was made, or null: its file can still bring them back on a new phone. */
+    val backupKeyUpdatedAt: Long? = null,
 ) {
     val isAlreadyRevoked: Boolean get() = status == "already_revoked"
 }
@@ -228,6 +231,7 @@ object FamilyAdmin {
         status = NodeClient.extractJsonString(json, "status") ?: "",
         memberHex = NodeClient.extractJsonString(json, "member_pubkey") ?: "",
         deviceHex = NodeClient.extractJsonString(json, "device_pubkey") ?: "",
+        backupKeyUpdatedAt = NodeClient.extractJsonLong(json, "backup_key_updated_at"),
     )
 
     /** `GET /household/config` reply: `{enabled_apps, household_name, dataset_kind}`. */

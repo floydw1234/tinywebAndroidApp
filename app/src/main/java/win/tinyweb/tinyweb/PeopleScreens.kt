@@ -182,7 +182,7 @@ internal fun PersonScreen(vm: AppViewModel, s: UiState) {
                                 }
                             }
                             Text(device.status, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            if (Capability.REVOKE_DEVICES in target.can && device.isActive) {
+                            if (canTakeOff(target.can, device, s.identity?.deviceHex().orEmpty())) {
                                 TextButton(onClick = { pendingRevokeDevice = device }, enabled = !s.isFamilyAdminBusy) { Text("Revoke device") }
                             }
                         }
@@ -196,6 +196,18 @@ internal fun PersonScreen(vm: AppViewModel, s: UiState) {
                                 TextButton(onClick = { pendingRevokeDevice = null; vm.people.revokeDevice(target.memberHex, device) }) { Text("Revoke device") }
                             },
                             dismissButton = { TextButton(onClick = { pendingRevokeDevice = null }) { Text("Cancel") } },
+                        )
+                    }
+                    s.backupAfterRevoke?.takeIf { it.memberHex.equals(target.memberHex, ignoreCase = true) }?.let { backup ->
+                        val made = java.text.DateFormat.getDateInstance().format(java.util.Date(backup.madeAt * 1000))
+                        androidx.compose.material3.AlertDialog(
+                            onDismissRequest = { vm.people.keepBackupAfterRevoke() },
+                            title = { Text("Clear the backup too?") },
+                            text = { Text("${vm.memberDisplayName(target.memberHex)} made a backup file on $made. With that file and its passphrase, a new phone can still get in. Clearing it stops that. They can make a new one afterwards.") },
+                            confirmButton = {
+                                TextButton(onClick = { vm.people.clearBackupAfterRevoke() }) { Text("Clear the backup") }
+                            },
+                            dismissButton = { TextButton(onClick = { vm.people.keepBackupAfterRevoke() }) { Text("Keep it") } },
                         )
                     }
                     if (Capability.REVOKE_DEVICES !in target.can && target.role != "founder") {

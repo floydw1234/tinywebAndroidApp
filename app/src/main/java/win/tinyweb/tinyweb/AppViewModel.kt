@@ -333,6 +333,8 @@ data class UiState(
     val familyMonitoring: FamilyMonitoring? = null,
     val isChangingFamilyMonitoring: Boolean = false,
     val familyPermissionsError: String? = null,
+    /** A phone was just taken off this person, whose backup file could still bring them back on a new one. */
+    val backupAfterRevoke: BackupAfterRevoke? = null,
     val householdDevices: List<HouseholdMemberDevices> = emptyList(),
     val householdFounderHex: String? = null,
     val householdName: String? = null,

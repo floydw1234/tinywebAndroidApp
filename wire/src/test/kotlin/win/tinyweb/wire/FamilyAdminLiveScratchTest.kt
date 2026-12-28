@@ -86,7 +86,7 @@ class FamilyAdminLiveScratchTest {
             assertEquals(403, e.statusCode)
         }
 
-        // POST /devices/revoke (settled rule): only the founder revokes, never the founder as target.
+        // POST /devices/revoke (settled rule): only the founder revokes, never the phone that signs.
         try {
             client.revokeDevice(kid, kid.memberHex(), kid.deviceHex())
             fail("self-revocation must be refused")
@@ -95,10 +95,9 @@ class FamilyAdminLiveScratchTest {
         }
         try {
             client.revokeDevice(founder, founder.memberHex(), founder.deviceHex())
-            fail("the founder must never be a revoke target")
+            fail("the phone in hand must never be a revoke target")
         } catch (e: NodeHttpException) {
             assertEquals(403, e.statusCode)
-            assertTrue(e.serverError?.contains("Founder cannot be revoked") == true)
         }
         val revoked = client.revokeDevice(founder, kid.memberHex(), kid.deviceHex())
         assertEquals("revoked", revoked.status)

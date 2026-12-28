@@ -206,7 +206,7 @@ class NodeClient(
         if (identity != null) {
             val now = System.currentTimeMillis() / 1000
             val signBody = body ?: ByteArray(0)
-            val headers = identity.signedHeaders(method, path, query, now, signBody)
+            val headers = identity.signedHeaders(method, path, query, now, signBody, datasetPath(baseUrl))
             for ((k, v) in headers) conn.setRequestProperty(k, v)
         }
         val code: Int
@@ -276,6 +276,19 @@ class NodeClient(
          */
         fun requestUrl(baseUrl: String, path: String, query: String = ""): String =
             baseUrl.trim().trimEnd('/') + path + if (query.isNotEmpty()) "?$query" else ""
+
+        /**
+         * The box's dataset that [baseUrl] names, as the phone's proof signs
+         * it: `/d/<name>` with the name as it stands in the address, or empty
+         * for the family's own. Whatever else the address holds (a host, the
+         * `/api` some have) is how the box is reached and not which dataset;
+         * the box drops it before it checks.
+         */
+        fun datasetPath(baseUrl: String): String {
+            val segments = URL(baseUrl.trim()).path.split('/').filter { it.isNotEmpty() }
+            val at = segments.dropLast(1).indexOf("d")
+            return if (at < 0) "" else "/d/${segments[at + 1]}"
+        }
 
         fun extractJsonString(json: String, key: String): String? {
             val needle = "\"$key\""
@@ -1242,7 +1255,7 @@ class NodeClient(
         }
         applyApiKey(conn)
         val now = System.currentTimeMillis() / 1000
-        for ((k, v) in identity.signedHeaders("PUT", "/blobs/$blobIdHex", "", now, bytes)) conn.setRequestProperty(k, v)
+        for ((k, v) in identity.signedHeaders("PUT", "/blobs/$blobIdHex", "", now, bytes, datasetPath(baseUrl))) conn.setRequestProperty(k, v)
         conn.setRequestProperty("Content-Type", "application/octet-stream")
         conn.setFixedLengthStreamingMode(bytes.size)
         var tlsExchangeCompleted = false
@@ -1731,9 +1744,9 @@ class NodeClient(
      * POST /devices/revoke — founder only, body-signed like
      * `/enroll/approve`: the founder DEVICE key signs the TWDEVREVOKE
      * digest, so no TWREQUEST headers are sent (identity is null).
-     * The box refuses non-founders, self-revocation and any attempt
-     * against the founder with 403; those refusals throw
-     * [NodeHttpException] so the caller can surface them.
+     * The box refuses non-founders and the phone that signs with 403
+     * (an older one refuses every phone of the founder); those refusals
+     * throw [NodeHttpException] so the caller can surface them.
      */
     fun revokeDevice(
         identity: Identity, memberHex: String, deviceHex: String, reason: String = "",
@@ -2021,6 +2034,13 @@ class NodeClient(
     fun deleteBackupKey(identity: Identity) {
         val (code, bytes) = openConnection("DELETE", "/members/backup-key", "", identity, null, null)
         if (!(code == 200)) throw httpFailure("backup key delete", bytes, code)
+    }
+
+    /** DELETE /members/backup-key?member= (signed; the founder, for anyone): that person's saved backup files stop working. */
+    fun clearBackupKey(identity: Identity, memberHex: String) {
+        val q = "member=${URLEncoder.encode(memberHex.trim().lowercase(), "UTF-8")}"
+        val (code, bytes) = openConnection("DELETE", "/members/backup-key", q, identity, null, null)
+        if (!(code == 200)) throw httpFailure("backup key clear", bytes, code)
     }
 
     /** POST /enroll/backup-approve (UNSIGNED: the backup signature is the authorization). */

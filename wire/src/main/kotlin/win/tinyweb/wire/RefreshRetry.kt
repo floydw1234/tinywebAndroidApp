@@ -108,6 +108,8 @@ object RefreshRetry {
     /** The banner line for [failures] (step name to final error), or null when empty. */
     fun bannerText(failures: List<Pair<String, Throwable?>>): String? {
         if (failures.isEmpty()) return null
+        // The box no longer answers this phone: say that, not a list of what is missing.
+        failures.firstNotNullOfOrNull { (_, error) -> HumanError.phoneRefusal(error) }?.let { return it }
         val entries = failures.joinToString(", ") { (name, error) ->
             val kind = errorKindLabel(error)
             if (kind != null) "$name ($kind)" else name

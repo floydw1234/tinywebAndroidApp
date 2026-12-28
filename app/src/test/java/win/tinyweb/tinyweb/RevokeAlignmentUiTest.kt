@@ -54,7 +54,7 @@ class RevokeAlignmentUiTest {
         val main = screenSources()
         assertTrue(main.contains("Revoke device"))
         assertTrue(main.contains("vm.people.revokeDevice(target.memberHex, device)"))
-        assertTrue(main.contains("Capability.REVOKE_DEVICES in target.can && device.isActive"))
+        assertTrue(main.contains("canTakeOff(target.can, device, s.identity?.deviceHex().orEmpty())"))
     }
 
     @Test

@@ -154,6 +154,62 @@ class CapabilitiesModelTest {
         assertEquals("Only the founder may remove this member.", model.state.value.familyPermissionsError)
     }
 
+    private val kidsPhone = win.tinyweb.wire.NodeDevice("cc".repeat(32), "iPhone", "active")
+
+    @Test
+    fun takingAPhoneOffOffersToClearThatPersonsBackup() {
+        answers["/a/family/roles"] = roles("founder", """"can_revoke_devices":true""")
+        boxSays(true)
+        val model = phone().current.value
+        model.rolesIn()
+        answers["/a/devices/revoke"] = """{"status":"revoked","member_pubkey":"$kid","device_pubkey":"${kidsPhone.devicePubkey}","backup_key_updated_at":1798490000}"""
+        answers["/a/members/backup-key"] = """{"status":"cleared"}"""
+        model.people.revokeDevice(kid, kidsPhone)
+        eventually("offered") { model.state.value.backupAfterRevoke == BackupAfterRevoke(kid, 1798490000L) }
+        assertFalse(server.asked.contains("DELETE /a/members/backup-key"))
+        model.people.clearBackupAfterRevoke()
+        eventually("cleared") { server.targets.contains("DELETE /a/members/backup-key?member=$kid") }
+        assertEquals(null, model.state.value.backupAfterRevoke)
+        // Saying it twice clears nothing more, and never the founder's own.
+        model.people.clearBackupAfterRevoke()
+        Thread.sleep(200)
+        assertEquals(1, server.asked.count { it == "DELETE /a/members/backup-key" })
+    }
+
+    @Test
+    fun aPersonWithNoBackupOrAnOlderBoxOffersNothing() {
+        answers["/a/family/roles"] = roles("founder", """"can_revoke_devices":true""")
+        boxSays(true)
+        val model = phone().current.value
+        model.rolesIn()
+        answers["/a/devices/revoke"] = """{"status":"revoked","member_pubkey":"$kid","device_pubkey":"${kidsPhone.devicePubkey}"}"""
+        model.people.revokeDevice(kid, kidsPhone)
+        eventually("done") { server.asked.contains("POST /a/devices/revoke") && !model.state.value.isFamilyAdminBusy }
+        assertEquals(null, model.state.value.backupAfterRevoke)
+        assertEquals(null, model.state.value.familyPermissionsError)
+    }
+
+    @Test
+    fun thePhoneInHandIsNeverOffered() {
+        val can = win.tinyweb.wire.Capabilities(setOf(Capability.REVOKE_DEVICES))
+        val mine = win.tinyweb.wire.NodeDevice(me.identity.deviceHex().uppercase(), "Pixel", "active")
+        assertFalse(canTakeOff(can, mine, me.identity.deviceHex()))
+        assertTrue(canTakeOff(can, kidsPhone, me.identity.deviceHex()))
+        assertFalse(canTakeOff(can, kidsPhone.copy(status = "revoked"), me.identity.deviceHex()))
+        assertFalse(canTakeOff(win.tinyweb.wire.Capabilities.NONE, kidsPhone, me.identity.deviceHex()))
+    }
+
+    @Test
+    fun aPhoneThatWasTakenOffSaysSoOnTheHouse() {
+        answers["/a/family/roles"] = roles("user")
+        boxSays(true)
+        val model = phone().current.value
+        model.rolesIn()
+        for (path in answers.keys) answers[path] = """401 {"error":"This phone's access was taken away"}"""
+        model.loadHouse()
+        eventually("said") { model.state.value.houseLoadBanner == win.tinyweb.wire.HumanError.PHONE_TAKEN_OFF }
+    }
+
     /** The reload that followed used to wipe the reason. */
     @Test
     fun aRefusedMonitoringSwitchSaysWhy() {
