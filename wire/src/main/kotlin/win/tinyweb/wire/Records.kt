@@ -126,6 +126,7 @@ class GroupSessions(private val me: Identity) {
     private val receivers = mutableMapOf<String, ReceiverSession>()
     private val cache = mutableMapOf<String, GroupMessagePayload>()
 
+    @Synchronized
     fun ownSession(groupIdHex: String): SenderSession? = own[groupIdHex.lowercase()]
 
     /**
@@ -133,6 +134,7 @@ class GroupSessions(private val me: Identity) {
      * a fresh one shared with every device the box lists (iOS
      * `markGroupSessionStale`). For when the box answers [isSessionRetired].
      */
+    @Synchronized
     fun dropOwn(groupIdHex: String) {
         own.remove(groupIdHex.lowercase()); ownRoot.remove(groupIdHex.lowercase())
     }
@@ -149,6 +151,7 @@ class GroupSessions(private val me: Identity) {
                 (e.serverError ?: e.responseBody).contains("retired", ignoreCase = true)
     }
 
+    @Synchronized
     fun createOwn(groupId: ByteArray): Pair<SenderSession, ByteArray> {
         val key = Hex.encode(groupId)
         own[key]?.let { return it to ownRoot[key]!! }
@@ -158,6 +161,7 @@ class GroupSessions(private val me: Identity) {
     }
 
     /** Returns session id hex if newly accepted for us. */
+    @Synchronized
     fun acceptShare(env: Envelope): String? {
         val opened = Chat.openShareEnvelope(env, me) ?: return null
         val (sessionId, rootKey) = opened
@@ -172,6 +176,7 @@ class GroupSessions(private val me: Identity) {
     fun decrypt(msg: TinyMessage): String? = decryptPayload(msg)?.text
 
     /** In-memory cache for a payload we just sealed (own sends before reload). */
+    @Synchronized
     fun rememberPayload(msg: TinyMessage, payload: GroupMessagePayload) {
         cache[cacheKey(msg)] = payload
     }
@@ -180,6 +185,7 @@ class GroupSessions(private val me: Identity) {
         "${Hex.encode(msg.sessionId)}:${msg.messageIndex}:${Hex.encode(msg.header.senderPubkey)}"
 
     /** Full group plaintext, so media ref (field 3) and reply timestamp (field 4) survive the read path. */
+    @Synchronized
     fun decryptPayload(msg: TinyMessage): GroupMessagePayload? {
         cacheKey(msg).let { cache[it]?.let { p -> return p } }
         // Own messages: re-derive by replaying own session keys is not

@@ -52,8 +52,8 @@ class PinWriteBackTest {
         val client = source("wire/src/main/kotlin/win/tinyweb/wire/NodeClient.kt")
         assertTrue(client.contains("var onVerifiedPinRotation: ((String) -> Unit)? = null"))
         assertTrue(client.contains("NodeTlsPin.verifiedRotationPin("))
-        // All three pinned connection paths surface the candidate.
-        assertEquals(3, client.split("notifyVerifiedPinRotation()").size - 1 - 1)
+        // Every request goes through one pinned path, which surfaces the candidate.
+        assertEquals(1, client.split("notifyVerifiedPinRotation()").size - 1 - 1)
     }
 
     @Test

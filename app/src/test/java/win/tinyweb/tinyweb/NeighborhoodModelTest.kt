@@ -408,11 +408,11 @@ class NeighborhoodModelTest {
 
         answers["/a/family/neighborhoods"] = listed("elm" to "elm")
         open.hood.loadNeighborhoodMembers()
-        eventually("gone") { saved.families.single().neighborhoods.size == 1 }
+        eventually("gone, and said") { home.state.value.notice?.contains("no longer in that neighborhood") == true }
+        assertEquals(1, saved.families.single().neighborhoods.size)
         assertNull(home.openNeighborhood.value)
         assertNull(home.neighborhoodModel(hood))
         assertNotNull(home.neighborhoodModel(elm))
-        assertTrue(home.state.value.notice!!.contains("no longer in that neighborhood"))
     }
 
     private fun listed(vararg rows: Pair<String, String>) =
