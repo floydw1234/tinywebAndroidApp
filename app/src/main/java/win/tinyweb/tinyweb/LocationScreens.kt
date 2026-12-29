@@ -4,13 +4,11 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.DoorFront
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.ui.Alignment
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Button
@@ -103,9 +101,7 @@ internal fun FamilyMapScreen(vm: AppViewModel, s: UiState) {
     val selected = s.locations.firstOrNull { it.memberHex.equals(selectedHex, ignoreCase = true) }
     val selectedMember = s.members.firstOrNull { it.pubkeyHex.equals(selectedHex, ignoreCase = true) }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            IconButton(onClick = { vm.openKitchen() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
-            Text("Family map", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+        BackTitleRow("Map", onBack = { vm.goBack() }) {
             IconButton(onClick = { vm.location.loadLocations() }, enabled = !s.busy) { Icon(Icons.Filled.Refresh, contentDescription = "Refresh") }
         }
         if (s.locations.isEmpty()) {
@@ -159,8 +155,8 @@ internal fun FamilyMapScreen(vm: AppViewModel, s: UiState) {
                     Text(place ?: "%.4f, %.4f".format(selected.latitude, selected.longitude))
                     Text("Updated ${freshnessText(selected.updatedAt, System.currentTimeMillis() / 1000)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 } }
-                if (selectedMember != null) {
-                    Button(onClick = { vm.enterBedroom(selectedMember) }, modifier = Modifier.fillMaxWidth()) { IconText(Icons.Filled.DoorFront, "Open ${selectedMember.username}'s room") }
+                if (selectedMember != null && s.people().any { it.pubkeyHex.equals(selectedMember.pubkeyHex, ignoreCase = true) }) {
+                    Button(onClick = { vm.openProfile(selectedMember) }, modifier = Modifier.fillMaxWidth()) { IconText(Icons.Filled.Person, "Message or call ${selectedMember.username}") }
                 }
             } else {
                 Text("Tap a pin to see who it is.")

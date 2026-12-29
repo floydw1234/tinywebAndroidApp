@@ -63,7 +63,7 @@ class NeighborhoodMembersViewStateTest {
             neighborhoodCan = Capabilities(setOf(Capability.APPROVE_FAMILIES)),
             myPubkeyHex = me,
             canWithdraw = true,
-            surface = NeighborhoodMembersSurface.FRONT_DOOR,
+            surface = NeighborhoodMembersSurface.MEMBERSHIP,
         )
         assertEquals(members.filter { it.status != "removed" }, door.members)
         assertTrue(door.showsManagement)
@@ -81,7 +81,7 @@ class NeighborhoodMembersViewStateTest {
             neighborhoodCan = Capabilities.NONE,
             myPubkeyHex = me,
             canWithdraw = false,
-            surface = NeighborhoodMembersSurface.FRONT_DOOR,
+            surface = NeighborhoodMembersSurface.MEMBERSHIP,
         )
         assertFalse(noInvite.canInvite)
         assertFalse(noInvite.canWithdraw)
@@ -117,11 +117,11 @@ class NeighborhoodMembersViewStateTest {
         )) {
             assertFalse("Street must stay read-only: $management", street.contains(management))
         }
-        val home = source("HouseScreen.kt")
+        val home = screenSection("NeighborhoodHomeScreen")
         assertTrue(home.contains("NeighborhoodMemberListCard"))
         assertFalse(home.contains("NeighborhoodMembersCard"))
-        val door = source("FrontDoorScreens.kt")
-        assertTrue(door.contains("membersViewState(NeighborhoodMembersSurface.FRONT_DOOR)"))
+        val door = source("NeighborhoodScreens.kt")
+        assertTrue(door.contains("membersViewState(NeighborhoodMembersSurface.MEMBERSHIP)"))
         assertTrue(door.contains("membersViewState(NeighborhoodMembersSurface.NEIGHBORHOOD_HOME)"))
     }
 

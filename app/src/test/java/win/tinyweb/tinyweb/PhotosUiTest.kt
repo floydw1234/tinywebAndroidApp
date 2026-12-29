@@ -13,7 +13,7 @@ import win.tinyweb.wire.PhotoWallSeen
 import win.tinyweb.wire.Photos
 import java.io.File
 
-/** Photo wall UI: unseen-count logic, wall-strip derivation, and Living Room / screen wiring (no slideshow). */
+/** Photo wall UI: unseen-count logic, wall-strip derivation, and screen wiring (no slideshow). */
 class PhotosUiTest {
 
   private fun source(fileName: String): String {
@@ -115,16 +115,11 @@ class PhotosUiTest {
   // ---- Wiring (ChoresUiTest / MonitoringUiTest source style) ----
 
   @Test
-  fun livingRoomShowsPhotoWallTileGatedOnPhotosApp() {
+  fun photosAreATabThatGoesWithThePhotosApp() {
     val main = screenSources()
-    val living = screenSection("LivingRoomScreen")
-    assertTrue(living.contains("appOn(\"photos\")"))
-    assertTrue(living.contains("\"Photo Wall\""))
-    assertFalse(living.contains("Slideshow"))
-    assertTrue(living.contains("s.unseenPhotoCount > 0"))
-    assertTrue(living.contains("new"))
-    assertTrue(living.contains("vm.photos.openPhotoWall()"))
-    assertFalse(living.contains("openPhotoSlideshow()"))
+    assertTrue(AppTab.PHOTOS in UiState(enabledApps = listOf("photos")).visibleTabs())
+    assertFalse(AppTab.PHOTOS in UiState(enabledApps = listOf("messages")).visibleTabs())
+    assertEquals(3, UiState(unseenPhotoCount = 3).badge(AppTab.PHOTOS))
     assertTrue(main.contains("Screen.PHOTO_WALL -> PhotoWallScreen"))
     assertTrue(main.contains("Screen.PHOTO_DETAIL -> PhotoDetailScreen"))
     assertFalse(main.contains("PHOTO_SLIDESHOW"))
@@ -147,7 +142,7 @@ class PhotosUiTest {
   @Test
   fun photoScreensMirrorFeedAndDetailWording() {
     val main = screenSources()
-    assertTrue(main.contains("\"No photos on the wall yet.\""))
+    assertTrue(main.contains("\"No photos yet. Add the first one above.\""))
     assertTrue(main.contains("Photos couldn't load:"))
     assertTrue(main.contains("\"This photo couldn't load.\""))
     assertTrue(main.contains("\"Try again\""))
@@ -187,8 +182,8 @@ class PhotosUiTest {
     assertTrue(source("FamilyStateManifest.kt").contains("photos.seen.v1."))
     assertTrue(vm.contains("PhotoWallSeen.unseenCount"))
     assertTrue(vm.contains("HumanError.forThrowable(e)"))
-    // Living Room entry refreshes photo posts, mirroring iOS.
-    assertTrue(vm.contains("fun openLivingRoom() { markOnScreenSeen(); _state.update { it.copy(screen = Screen.LIVING_ROOM) }; loadHouse(); watch.loadWatch(); watch.loadTv(); watch.startTvPolling(); photos.refreshPhotoPosts() }"))
+    // Opening Photos refreshes the posts, mirroring iOS.
+    assertTrue(vm.contains("photos.openPhotoWall()"))
   }
 
   @Test

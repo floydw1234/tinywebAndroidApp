@@ -69,7 +69,7 @@ class NeighborhoodController internal constructor(private val host: FeatureHost,
                 // Neither list shows this family, so it may be out: its own box says.
                 val url = host.neighborhoodUrl
                 if (url != null && NeighborhoodFounding.isGone(clanReply.clanConfig, membersReply.members + clanReply.members, ties.householdFounder()) &&
-                    ties.askIfLeft(url, "Your family is no longer in that neighborhood. You can start a new neighborhood or join one again from the Front Door.")
+                    ties.askIfLeft(url, "Your family is no longer in that neighborhood. You can start a new neighborhood or join one again from Settings.")
                 ) return@launch
                 val members = if (membersReply.members.isEmpty()) {
                     clanReply.members.ifEmpty { membersReply.members }
@@ -294,7 +294,7 @@ class NeighborhoodController internal constructor(private val host: FeatureHost,
                 throw BoxRefusal("The invite was sent to $target, but the admission did not complete, so that family is not in yet. ${e.message ?: remoteBoxMessage(e)}")
             }
         }
-        host.update { it.copy(foundingNotice = "Invite sent to $target. Delivered to their Front Door inbox. They can accept or decline there.") }
+        host.update { it.copy(foundingNotice = "Invite sent to $target. They can say yes or no in their app.") }
         // The sent list is on the family's own door.
         ties.reloadFrontDoor()
         loadNeighborhoodMembers()
@@ -347,15 +347,15 @@ class NeighborhoodController internal constructor(private val host: FeatureHost,
 /** Where a member-families list is being shown (mirrors iOS `NeighborhoodMembersSurface`). */
 enum class NeighborhoodMembersSurface {
     NEIGHBORHOOD_HOME,
-    FRONT_DOOR,
+    MEMBERSHIP,
 }
 
 /**
  * What one surface may show or do with the member families (mirrors
  * iOS `NeighborhoodMembersViewState`). Pure and total: the gates that
- * used to live inline in the Front Door view body (per-row remove,
+ * used to live inline in the view body (per-row remove,
  * withdraw, invite) live here, owned by the
- * neighborhood model surface, so the home and the Front Door cannot
+ * neighborhood model surface, so the home and the Membership screen cannot
  * drift apart. The actions themselves stay on [NeighborhoodController]
  * (`inviteFamilyToNeighborhood`, `removeNeighborhoodFamily`,
  * `withdrawFromNeighborhood`) — this
@@ -382,7 +382,7 @@ data class NeighborhoodMembersViewState(
             // Removed families are hidden everywhere the member list is
             // shown; their tombstone stays in the stored roster.
             val displayMembers = members.filter { it.status != "removed" }
-            if (surface != NeighborhoodMembersSurface.FRONT_DOOR) {
+            if (surface != NeighborhoodMembersSurface.MEMBERSHIP) {
                 return NeighborhoodMembersViewState(
                     members = displayMembers,
                     removableMembers = emptyList(),

@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DeleteForever
+import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material3.Icon
@@ -73,8 +74,7 @@ private fun BoxSyncSection(s: UiState) {
 }
 
 /**
- * "Your families" — on the iPhone the same card sits at the front
- * door and in the utility room. Rows are not tap-to-switch; only the
+ * "Your families", in Settings and while waiting to be let into one. Rows are not tap-to-switch; only the
  * labeled "Switch to …" button runs a switch, after confirmation.
  */
 @Composable
@@ -83,7 +83,6 @@ internal fun YourFamiliesCard(vm: AppViewModel, s: UiState) {
     var familyToForget by remember { mutableStateOf<Int?>(null) }
     val activeFamily = s.families.getOrNull(s.activeFamily)
     val familiesWithNew by vm.familiesWithNew.collectAsState()
-    val pending = familyToSwitchTo?.let { s.families.getOrNull(it) }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("Your families", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
         FamilySwitcherClarity.currentFamilyBanner(activeFamily?.switcherTitle)?.let { banner ->
@@ -114,7 +113,7 @@ internal fun YourFamiliesCard(vm: AppViewModel, s: UiState) {
                         Text(f.identity.nodeBaseUrl, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         f.kindCaption?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                         if (i == s.activeFamily && vm.choreChart.iAmHelper()) {
-                            Text(HELPER_HOUSE_CAPTION, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(HELPER_CAPTION, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         Text(if (f.identity.enrolled) "Enrolled" else "Pending approval", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
@@ -160,55 +159,67 @@ internal fun YourFamiliesCard(vm: AppViewModel, s: UiState) {
             )
         }
     }
-    pending?.let { target ->
-        val targetIndex = familyToSwitchTo!!
-        androidx.compose.material3.AlertDialog(
-            onDismissRequest = { familyToSwitchTo = null },
-            title = { Text(FamilySwitcherClarity.confirmationTitle(target.switcherTitle)) },
-            text = {
-                Text(
-                    FamilySwitcherClarity.confirmationMessage(
-                        currentName = activeFamily?.switcherTitle,
-                        targetName = target.switcherTitle,
-                    ),
-                )
-            },
-            confirmButton = {
-                Button(onClick = {
-                    vm.switchFamily(targetIndex)
-                    familyToSwitchTo = null
-                }) {
-                    Text(FamilySwitcherClarity.switchButtonTitle(target.switcherTitle))
-                }
-            },
-            dismissButton = { TextButton(onClick = { familyToSwitchTo = null }) { Text("Cancel") } },
-        )
-    }
+    familyToSwitchTo?.let { SwitchFamilyDialog(vm, s, it) { familyToSwitchTo = null } }
 }
 
-/**
- * "Set up a family" — the iPhone's scan card, worded
- * the same, in the front door and the utility room.
- */
+/** Asks before another family takes the place of the one on screen. */
+@Composable
+internal fun SwitchFamilyDialog(vm: AppViewModel, s: UiState, targetIndex: Int, onDone: () -> Unit) {
+    val target = s.families.getOrNull(targetIndex) ?: return
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDone,
+        title = { Text(FamilySwitcherClarity.confirmationTitle(target.switcherTitle)) },
+        text = {
+            Text(
+                FamilySwitcherClarity.confirmationMessage(
+                    currentName = s.families.getOrNull(s.activeFamily)?.switcherTitle,
+                    targetName = target.switcherTitle,
+                ),
+            )
+        },
+        confirmButton = {
+            Button(onClick = {
+                vm.switchFamily(targetIndex)
+                onDone()
+            }) {
+                Text(FamilySwitcherClarity.switchButtonTitle(target.switcherTitle))
+            }
+        },
+        dismissButton = { TextButton(onClick = onDone) { Text("Cancel") } },
+    )
+}
+
+/** Joining another family, or setting up a new one: the iPhone's card, worded the same. */
 @Composable
 internal fun SetUpFamilyCard(vm: AppViewModel) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("Set up a family", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-        Text("Scan the code inside a family box to set up a new family.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        IconPillButton(Icons.Filled.QrCodeScanner, "Scan a code to set up", onClick = { vm.addFamily() }, modifier = Modifier.fillMaxWidth())
+        Text("Join or set up another family", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+        Text("Scan the code someone shows you or the one inside a family box, or use an invite link.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        IconPillButton(Icons.Filled.QrCodeScanner, "Join or set up a family", onClick = { vm.addFamily() }, modifier = Modifier.fillMaxWidth())
     }
 }
 
+/** What a family can switch on and off, by the name the box keeps, and what it is called here. */
+private val FAMILY_APPS = linkedMapOf(
+    "messages" to "Chats", "calendar" to "Calendar", "photos" to "Photos", "location" to "Map", "files" to "Files",
+)
+
 @Composable
 internal fun SettingsScreen(vm: AppViewModel, s: UiState) {
-    val allApps = listOf("messages", "calendar", "photos", "location", "files")
+    val allApps = FAMILY_APPS.keys
     Column(Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        BackTitleRow("Utility Room") { vm.goHouse() }
+        BackTitleRow("Settings", onBack = { vm.goBack() })
         YourFamiliesCard(vm, s)
         if (s.identity?.enrolled == true) BoxSyncSection(s)
         if (s.identity?.enrolled == true) LocationSection(vm, s)
         SetUpFamilyCard(vm)
-        Text("Household sections (parent-only on the node)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+        // Starting a neighborhood and answering for the family is for whoever speaks for it.
+        if (Capability.REPRESENT_FAMILY in s.houseCan) {
+            RoomRow(Icons.Filled.Groups, "Neighborhoods", "Start one with other families, or answer an invite.", NeedsYou.SOMEONE.takeIf { s.attention().neighborhoods }) {
+                vm.openNeighborhoodList()
+            }
+        }
+        Text("What this family uses", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
         val mayEditHouse = Capability.EDIT in s.houseCan
         if (mayEditHouse) {
             var householdNameDraft by remember(s.householdName) { mutableStateOf(s.householdName ?: "") }
@@ -218,17 +229,17 @@ internal fun SettingsScreen(vm: AppViewModel, s: UiState) {
             s.householdName?.takeIf { it.isNotBlank() }?.let { Text("Household: $it", style = MaterialTheme.typography.bodyMedium) }
         }
         s.datasetKind?.let { Text("Kind: $it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-        val current = s.enabledApps ?: allApps
+        val current = s.enabledApps ?: allApps.toList()
         allApps.forEach { app ->
-            Row(Modifier.fillMaxWidth()) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Checkbox(checked = app in current, enabled = mayEditHouse, onCheckedChange = { on ->
                     vm.setEnabledApps(if (on) (current + app).distinct() else current - app)
                 })
-                Text(app)
+                Text(FAMILY_APPS.getValue(app), modifier = Modifier.weight(1f))
             }
         }
         if (!mayEditHouse) {
-            Text("Only a household admin may change these.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("Only a parent may change these.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         s.identity?.let { Text("You: ${it.displayName} · ${it.memberHex().take(12)}…", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         if (s.identity?.enrolled == true) BackupKeyCard(vm, s)

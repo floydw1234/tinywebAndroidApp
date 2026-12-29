@@ -19,7 +19,13 @@ class ChatImeScrollTest {
         )
         assertTrue(
             // The list is the box's lines plus texts still on their way (OneTapOneMessageTest).
-            chat.contains("animateScrollToItem(shown.lastIndex)") && chat.contains("chatLinesWithOutbox(s.chatLines, s.outbox, s.chatContext)"),
+            chat.contains("scrollToItem(shown.lastIndex)") && chat.contains("chatLinesWithOutbox(s.chatLines, s.outbox, s.chatContext)"),
         )
+    }
+
+    /** The messages come a moment after the chat opens. They must not count as having scrolled up. */
+    @Test
+    fun onlyScrollingLeavesTheBottom() {
+        assertTrue(screenSection("ChatScreen").contains("if (atBottom) wasAtBottom = true else if (moving) wasAtBottom = false"))
     }
 }

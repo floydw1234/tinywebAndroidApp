@@ -164,7 +164,7 @@ class NeighborhoodModelTest {
         val saved = Saved(listOf(a))
         val phone = phone(saved)
         val home = phone.current.value
-        home.openFrontDoor()
+        home.openNeighborhoodList()
         home.openNeighborhood(hood)
         val open = home.openNeighborhood.value!!
         assertSame(home, phone.current.value)
@@ -187,9 +187,9 @@ class NeighborhoodModelTest {
         assertTrue(server.asked.none { it.startsWith("GET /a/d/hood/calls") })
 
         assertEquals(BackAction.LeaveNeighborhood, backActionFor(open.state.value))
-        open.onSystemBack()
+        open.goBack()
         assertNull(home.openNeighborhood.value)
-        assertEquals(Screen.FRONT_DOOR, home.state.value.screen)
+        assertEquals(Screen.NEIGHBORHOODS, home.state.value.screen)
         assertSame(open, home.neighborhoodModel(hood))
     }
 
@@ -691,7 +691,7 @@ class NeighborhoodModelTest {
         assertFalse(homeState.canWithdraw)
         for (row in homeState.members) assertFalse(homeState.canRemove(row))
 
-        val doorState = open.hood.membersViewState(NeighborhoodMembersSurface.FRONT_DOOR)
+        val doorState = open.hood.membersViewState(NeighborhoodMembersSurface.MEMBERSHIP)
         assertEquals(listOf("Mine", "Others"), doorState.members.map { it.householdName })
         assertTrue(doorState.showsManagement)
         assertEquals("remove is for other families, never your own", listOf("Others"), doorState.removableMembers.map { it.householdName })

@@ -132,7 +132,7 @@ class JoiningController internal constructor(private val host: FeatureHost, priv
             BleLog.i("join flow: pending poll says APPROVED, stopping poll and joiner advertising and opening the house")
             stopPolling(); stopJoinerPresence()
             host.updateFamily { it.copy(identity = id.copy(enrolled = true)) }
-            host.update { it.copy(screen = Screen.HOUSE, notice = "Approved — welcome to the family.", pairingCode = null) }
+            host.update { it.copy(screen = Screen.CHATS, notice = "Approved — welcome to the family.", pairingCode = null) }
             if (status.parentsReadChats) phone.tellParentsReadChats()
             PushRegistrar.registerCurrentToken(host.app); beside.loadHouseNow()
         } else if (status.status == "expired" || status.status == "unknown") {
@@ -177,7 +177,7 @@ class JoiningController internal constructor(private val host: FeatureHost, priv
     fun openEntryScanner() = host.update { it.copy(screen = Screen.SCAN_ENTRY, scanMessage = null) }
 
     fun closeScanner() = host.update {
-        it.copy(screen = if (it.identity?.enrolled == true) Screen.SETTINGS else if (it.families.isEmpty() || it.identity == null) Screen.FIRST_RUN else if (it.identity?.enrolled == true) Screen.HOUSE else Screen.PENDING)
+        it.copy(screen = if (it.identity?.enrolled == true) Screen.SETTINGS else if (it.families.isEmpty() || it.identity == null) Screen.FIRST_RUN else if (it.identity?.enrolled == true) Screen.CHATS else Screen.PENDING)
     }
 
     fun clearEntryRoute() = host.update { it.afterEntryRouteCleared() }
@@ -276,7 +276,7 @@ class JoiningController internal constructor(private val host: FeatureHost, priv
     fun openInviteLink(raw: String) {
         handleRemoteInviteText(raw)
         host.update {
-            it.copy(screen = if (it.identity == null) Screen.FIRST_RUN else Screen.ADD_FAMILY, remoteJoinOpen = true)
+            it.copy(screen = if (it.identity == null) Screen.FIRST_RUN else Screen.ADD_FAMILY, cameFrom = null, remoteJoinOpen = true)
         }
     }
 

@@ -57,7 +57,7 @@ internal fun OffScreenCall(vm: AppViewModel) {
     val s by vm.state.collectAsState()
     if (s.call.phase == CallPhase.IDLE) return
     // Back never hangs up a call.
-    androidx.activity.compose.BackHandler { vm.onSystemBack() }
+    androidx.activity.compose.BackHandler { vm.goBack() }
     CallOverlay(vm, s)
 }
 
@@ -217,7 +217,7 @@ internal fun VoiceNoteOfferDialog(vm: AppViewModel, s: UiState, offer: VoiceNote
         title = { Text("They didn't pick up") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Leave a voice note for $name? It lands in their room, with the missed call.")
+                Text("Leave a voice note for $name? It goes in your chat, with the missed call.")
                 when {
                     recording -> Text("Recording… tap Stop when you're done.")
                     recordedFile != null -> Text("Recorded · ${durationSec}s — send it, or record again.")

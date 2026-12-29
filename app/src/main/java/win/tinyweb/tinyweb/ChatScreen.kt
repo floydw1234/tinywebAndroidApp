@@ -20,7 +20,6 @@ import androidx.compose.material.icons.filled.Chat
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Done
 import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.FilledIconButton
@@ -31,6 +30,7 @@ import kotlinx.coroutines.delay
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -47,6 +47,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -56,6 +57,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.BorderStroke
@@ -135,6 +137,9 @@ internal fun ChatScreen(vm: AppViewModel, s: UiState) {
     // Timestamps: dragging the conversation left reveals the time column.
     var showTimes by remember { mutableStateOf(false) }
     val chatListState = rememberLazyListState()
+    // How much of the list the header and the message box cover. They grow with the text.
+    var headerHeight by remember { mutableStateOf(0) }
+    var composerHeight by remember { mutableStateOf(0) }
     var wasAtBottom by remember(s.chatContext) { mutableStateOf(true) }
     var menuFor by remember { mutableStateOf<ChatLine?>(null) }
     // Chat media (direct threads only): one picked attachment rides the composer until sent.
@@ -206,14 +211,30 @@ internal fun ChatScreen(vm: AppViewModel, s: UiState) {
     // your own sends always land in view. Scrolled up
     // reading history, you are left alone.
     LaunchedEffect(chatListState) {
-        snapshotFlow { chatListState.layoutInfo.visibleItemsInfo.lastOrNull()?.index to chatListState.layoutInfo.totalItemsCount }
-            .collect { (last, total) -> if (total > 0 && last != null) wasAtBottom = last >= total - 2 }
+        snapshotFlow {
+            val layout = chatListState.layoutInfo
+            val last = layout.visibleItemsInfo.lastOrNull()?.index
+            Triple(last != null && last >= layout.totalItemsCount - 2, layout.totalItemsCount, chatListState.isScrollInProgress)
+        }.collect { (atBottom, total, moving) ->
+            // Only scrolling leaves the bottom. Messages that arrive, or a
+            // photo that takes its place, push the end down by themselves.
+            if (total > 0) { if (atBottom) wasAtBottom = true else if (moving) wasAtBottom = false }
+        }
     }
     // The box's lines plus this phone's texts on their way, with the words beneath.
     val shown = remember(s.chatLines, s.outbox, s.chatContext) { chatLinesWithOutbox(s.chatLines, s.outbox, s.chatContext) }
-    LaunchedEffect(shown.size) {
-        if (shown.isNotEmpty() && (wasAtBottom || shown.last().mine)) {
-            chatListState.animateScrollToItem(shown.lastIndex)
+    var countSeen by remember(s.chatContext) { mutableStateOf(0) }
+    LaunchedEffect(shown.size, headerHeight, composerHeight) {
+        val justSent = shown.size != countSeen && shown.lastOrNull()?.mine == true
+        countSeen = shown.size
+        if (shown.isNotEmpty() && (wasAtBottom || justSent)) {
+            wasAtBottom = true
+            withFrameNanos { } // The list has laid the new messages out by then.
+            // One new message slides in. A chat that just opened is simply at its end.
+            val last = chatListState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+            if (last >= shown.lastIndex - 1) chatListState.animateScrollToItem(shown.lastIndex) else chatListState.scrollToItem(shown.lastIndex)
+            // To its end, when the newest one is taller than the screen.
+            chatListState.scrollBy(Float.MAX_VALUE)
         }
     }
     // When the keyboard opens, imePadding shrinks the list viewport
@@ -226,7 +247,9 @@ internal fun ChatScreen(vm: AppViewModel, s: UiState) {
                 if (prevViewportHeight != null && height != prevViewportHeight &&
                     wasAtBottom && shown.isNotEmpty()
                 ) {
-                    chatListState.animateScrollToItem(shown.lastIndex)
+                    withFrameNanos { }
+                    chatListState.scrollToItem(shown.lastIndex)
+                    chatListState.scrollBy(Float.MAX_VALUE)
                 }
                 prevViewportHeight = height
             }
@@ -243,7 +266,7 @@ internal fun ChatScreen(vm: AppViewModel, s: UiState) {
                 if (drag > 8) showTimes = false
             }
         }) {
-            LazyColumn(Modifier.fillMaxSize(), state = chatListState, verticalArrangement = Arrangement.spacedBy(6.dp), contentPadding = PaddingValues(top = 76.dp, bottom = 132.dp)) {
+            LazyColumn(Modifier.fillMaxSize(), state = chatListState, verticalArrangement = Arrangement.spacedBy(6.dp), contentPadding = with(androidx.compose.ui.platform.LocalDensity.current) { PaddingValues(top = headerHeight.toDp() + 12.dp, bottom = composerHeight.toDp() + 12.dp) }) {
                 items(shown, key = { it.id }) { line ->
                     // A column, so the words beneath sit under the bubble.
                     androidx.compose.foundation.layout.Column(Modifier.fillMaxWidth()) {
@@ -312,48 +335,61 @@ internal fun ChatScreen(vm: AppViewModel, s: UiState) {
                 }
             }
         }
-        // Floating glass header, mirroring the iPhone:
-        // back arrow, the name, and - for a person - the
-        // call actions as icons at the top right, the way
-        // the iPhone toolbar does it. (William, Nov 20,
-        // 2026: the old text call buttons were awful.)
-        Row(
-            Modifier.align(Alignment.TopCenter).fillMaxWidth().glass(RoundedCornerShape(28.dp)).padding(horizontal = 6.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            IconButton(onClick = { if (s.chatGroup != null) vm.openLivingRoom() else vm.goHouse() }) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-            }
-            Column(Modifier.weight(1f)) {
-                Text(s.chatTitle, style = MaterialTheme.typography.titleLarge)
+        // Floating glass header: back, the name on as many lines as it
+        // needs, and for a person the call buttons. The name opens that
+        // person's own screen, or who is in the group. At large text the
+        // name gets a line of its own.
+        val headerGroup = s.chatGroup?.let { g -> s.groups.firstOrNull { it.groupIdHex.equals(g.groupIdHex, ignoreCase = true) } ?: g }
+        val showsMembers = headerGroup != null && groupAllowsMemberManagement(headerGroup, s.bulletin)
+        val name: @Composable (Modifier) -> Unit = { modifier ->
+            val partner = s.chatPartner
+            Column(
+                modifier.then(
+                    when {
+                        partner != null && !vm.isClan() -> Modifier.clickable(onClickLabel = "Call them, or see where they are") { vm.openProfile(partner) }
+                        showsMembers -> Modifier.clickable(onClickLabel = "Show who is in it") { showGroupMembers = true }
+                        else -> Modifier
+                    },
+                ).padding(horizontal = 6.dp, vertical = 6.dp),
+            ) {
+                Text(s.chatTitle, style = MaterialTheme.typography.titleMedium)
+                if (headerGroup != null && showsMembers) {
+                    Text("${headerGroup.membersHex.size} members", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
                 // A group call note already in this group still shows, as a plain line.
                 s.chatGroup?.let { g -> s.groupCallSummaries[g.groupIdHex.lowercase()] }?.let {
-                    Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
-                }
-            }
-            val headerGroup = s.chatGroup?.let { g -> s.groups.firstOrNull { it.groupIdHex.equals(g.groupIdHex, ignoreCase = true) } ?: g }
-            if (headerGroup != null && groupAllowsMemberManagement(headerGroup, s.bulletin)) {
-                TextButton(onClick = { showGroupMembers = true }) {
-                    Icon(Icons.Filled.Person, contentDescription = null)
-                    Text("${headerGroup.membersHex.size} members")
-                }
-            }
-            if (s.chatPartner != null && vm.canCall) {
-                IconButton(onClick = { requestChatCall(false) }) {
-                    Icon(Icons.Filled.Call, contentDescription = "Voice call")
-                }
-                IconButton(onClick = { requestChatCall(true) }) {
-                    Icon(Icons.Filled.Videocam, contentDescription = "Video call")
+                    Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         }
+        val largeText = isLargeText()
+        Column(
+            Modifier.align(Alignment.TopCenter).fillMaxWidth().onSizeChanged { headerHeight = it.height }
+                .glass(RoundedCornerShape(28.dp)).padding(horizontal = 6.dp, vertical = 4.dp),
+        ) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = { vm.goBack() }) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                }
+                if (largeText) androidx.compose.foundation.layout.Spacer(Modifier.weight(1f)) else name(Modifier.weight(1f))
+                if (s.chatPartner != null && vm.canCall) {
+                    IconButton(onClick = { requestChatCall(false) }) {
+                        Icon(Icons.Filled.Call, contentDescription = "Voice call")
+                    }
+                    IconButton(onClick = { requestChatCall(true) }) {
+                        Icon(Icons.Filled.Videocam, contentDescription = "Video call")
+                    }
+                }
+            }
+            if (largeText) name(Modifier.fillMaxWidth().padding(start = 6.dp))
+        }
         // No group call button in a group chat (Will, Dec 26, 2026): the
         // iPhone's group chat has none, so nobody there could join. Group
-        // voice lives in the game room's lobby; one-to-one calls stay above.
+        // voice lives in TV & games; one-to-one calls stay above.
         // Glass composer: the message box and a round send
         // button, floating over the messages.
         Column(
-            Modifier.align(Alignment.BottomCenter).fillMaxWidth().glass(RoundedCornerShape(28.dp)).padding(horizontal = 12.dp, vertical = 10.dp),
+            Modifier.align(Alignment.BottomCenter).fillMaxWidth().onSizeChanged { composerHeight = it.height }.glass(RoundedCornerShape(28.dp)).padding(horizontal = 12.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             // Whoever else reads this chat, said to both people in it.

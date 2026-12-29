@@ -105,6 +105,75 @@ class ChatsController internal constructor(private val host: FeatureHost, privat
         beside.groupOpened()
     }
 
+    /** Opens a chat from the list. */
+    fun open(row: ChatRow) {
+        if (row.kind == ChatRow.Kind.PERSON) openDirectChatByHex(row.key)
+        else (state.groups + listOfNotNull(state.bulletin)).firstOrNull { it.groupIdHex.equals(row.key, ignoreCase = true) }?.let { openGroupChat(it) }
+    }
+
+    /**
+     * Makes a group with these people and this phone's own person in it,
+     * and opens it. [failed] gets the reason in plain words when it could
+     * not, so the form can say it with everything still filled in.
+     */
+    fun createGroup(name: String, memberHexes: List<String>, made: () -> Unit, failed: (String) -> Unit) =
+        host.request(failing = { e -> failed(HumanError.forThrowable(e)) }) { id ->
+            val group = withContext(Dispatchers.IO) { host.client().createGroup(id, name, memberHexes) }
+            host.update { it.copy(groups = it.groups.filter { g -> !g.groupIdHex.equals(group.groupIdHex, ignoreCase = true) } + group) }
+            made()
+            openGroupChat(group)
+        }
+
+    /** Group messages this phone could not open and has asked the box for the key of, so it asks once for each. */
+    private val askedForKeys = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+
+    /**
+     * The newest message of each chat in [recent], opened on this phone,
+     * for the list of chats: by the group's id or the other person's key.
+     * Messages between two other people, which a parent may be able to
+     * read, are in no chat of this person's.
+     */
+    internal fun newestLines(id: Identity, recent: List<TinyMessage>): Map<String, NewestLine> {
+        val me = id.memberHex()
+        val newest = mutableMapOf<String, TinyMessage>()
+        for (msg in recent) {
+            val sender = Hex.encode(msg.header.senderPubkey)
+            val key = when {
+                msg.sessionId.isNotEmpty() -> Hex.encode(msg.header.groupId)
+                sender.equals(me, ignoreCase = true) -> msg.header.recipientsPubkey.map { Hex.encode(it) }.firstOrNull { !it.equals(me, ignoreCase = true) }
+                msg.header.recipientsPubkey.any { it.contentEquals(id.memberPubkey) } -> sender
+                else -> null
+            }?.lowercase() ?: continue
+            val kept = newest[key]
+            if (kept == null || kept.header.timestamp < msg.header.timestamp) newest[key] = msg
+        }
+        // A group's keys are learned when its chat is opened, and forgotten
+        // with the app. Ask for them here too, or every group would say
+        // only who wrote.
+        val locked = newest.values.filter { it.sessionId.isNotEmpty() && !it.header.senderPubkey.contentEquals(id.memberPubkey) && beside.groupSessions.decryptPayload(it) == null }
+        if (locked.map { askedForKeys.add(ThreadIds.itemId(it)) }.any { it }) {
+            try { learnGroupKeys(host.client(), id) } catch (e: Exception) { /* The list says who wrote. */ }
+        }
+        return newest.mapValues { (_, msg) ->
+            NewestLine(Hex.encode(msg.header.senderPubkey), msg.header.timestamp, if (msg.sessionId.isNotEmpty()) groupText(msg) else directText(msg, id))
+        }
+    }
+
+    private fun directText(msg: TinyMessage, id: Identity): String? {
+        val decoded = Chat.decodeDirect(msg, id)
+        return decoded.text?.takeIf { it.isNotBlank() } ?: ChatList.PICTURE.takeIf { decoded.mediaRef != null }
+    }
+
+    private fun groupText(msg: TinyMessage): String? {
+        val payload = beside.groupSessions.decryptPayload(msg) ?: return host.family()?.ownTexts?.get(ThreadIds.itemId(msg))
+        return PayloadV2.parse(payload.text).text.takeIf { it.isNotBlank() } ?: ChatList.PICTURE.takeIf { payload.mediaRef.isNotEmpty() }
+    }
+
+    /** Takes in the group keys that others shared with this phone. */
+    private fun learnGroupKeys(c: NodeClient, id: Identity) {
+        for (f in c.contentRecent(id, id.deviceHex(), win.tinyweb.wire.ContentTypes.GROUP_KEY_SHARE, 200)) beside.groupSessions.acceptShare(f.envelope)
+    }
+
     /**
      * Adds an enrolled member to a group (any member may; the box is the
      * gate). Refreshes the group list and the open conversation the way
@@ -119,7 +188,7 @@ class ChatsController internal constructor(private val host: FeatureHost, privat
 
     /**
      * Removes a member from a group. Removing yourself is leaving: the
-     * conversation closes and the chat list (Living Room) comes back.
+     * conversation closes and the list of chats comes back.
      */
     fun removeGroupMember(group: NodeGroup, memberHex: String) = host.run {
         val id = host.signedIn()
@@ -181,9 +250,7 @@ class ChatsController internal constructor(private val host: FeatureHost, privat
         val group = s.chatGroup
         if (group != null) {
             // Accept pending shares, then filter recent by group.
-            try {
-                for (f in c.contentRecent(id, id.deviceHex(), win.tinyweb.wire.ContentTypes.GROUP_KEY_SHARE, 200)) beside.groupSessions.acceptShare(f.envelope)
-            } catch (e: Exception) { }
+            try { learnGroupKeys(c, id) } catch (e: Exception) { }
             raw = c.recentMessages(id, id.memberHex(), 100).filter { it.sessionId.isNotEmpty() && Hex.encode(it.header.groupId).equals(group.groupIdHex, true) }
         } else {
             val partner = s.chatPartner ?: return

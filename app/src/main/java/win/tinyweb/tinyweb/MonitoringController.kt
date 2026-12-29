@@ -50,10 +50,6 @@ class MonitoringController internal constructor(private val host: FeatureHost, p
         loadMonitoringMember(memberHex)
     }
 
-    fun backToPerson() { host.update { it.copy(screen = Screen.PERSON) } }
-
-    fun backToMonitoringMember() { host.update { it.copy(screen = Screen.MONITORING_MEMBER) } }
-
     private fun loadMonitoringMember(memberHex: String) {
         val id = host.identity() ?: return
         if (!id.enrolled) return

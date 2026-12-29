@@ -69,7 +69,7 @@ class LocationController internal constructor(private val host: FeatureHost, pri
 
     fun openFamilyMap(focusMemberHex: String?) {
         if (state.isClanSpace()) return
-        host.update { it.copy(screen = Screen.FAMILY_MAP, mapFocusMemberHex = focusMemberHex) }
+        host.update { it.copy(screen = Screen.FAMILY_MAP, cameFrom = if (it.screen == Screen.PROFILE) Screen.PROFILE else null, mapFocusMemberHex = focusMemberHex) }
         loadLocations()
     }
 }

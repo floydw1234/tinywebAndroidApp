@@ -156,13 +156,21 @@ data class ChatMediaResolutionUi(
     val errorMessage: String? = null,
 )
 
+/** Every screen. Which one opens from where, and back, is in Tabs.kt and Navigation.kt. */
 enum class Screen {
-    FIRST_RUN, PENDING, HOUSE, LIVING_ROOM, KITCHEN, BEDROOM, CHAT, SETTINGS, FRONT_DOOR, ADD_FAMILY,
-    SCAN_ENTRY, FAMILY_MAP, TV_PLAYER, GAME_ROOM, GAME_MATCH, TROPHY_SHELF, PERSON, MONITORING_MEMBER,
-    MONITORING_THREAD, PHOTO_WALL, PHOTO_DETAIL, STREET, NEIGHBORHOODS,
+    // Before the tabs: joining a family, or setting one up.
+    FIRST_RUN, PENDING, ADD_FAMILY, SCAN_ENTRY,
+    // The first screen of each tab (AppTab).
+    CHATS, PHOTO_WALL, CALENDAR, GAMES, MORE,
+    // Opened from them. PROFILE is one person, to message and call them;
+    // PERSON is what that person may do, in the settings.
+    CHAT, PROFILE, PHOTO_DETAIL, GAME_MATCH, TROPHY_SHELF, TV_PLAYER,
+    ADD_SOMEONE, FAMILY_MAP, SETTINGS, PERSON, MONITORING_MEMBER, MONITORING_THREAD, NEIGHBORHOODS,
+    // Inside a neighborhood, which has one page in place of the tabs.
+    NEIGHBORHOOD_HOME, MEMBER_FAMILIES, STREET,
 }
 
-/** A missed call left at the top of that person's bedroom (persisted per family on this device). */
+/** A missed call, shown in Chats and on that person's screen (persisted per family on this device). */
 data class MissedCallNote(val memberHex: String, val atSeconds: Long, val isVideo: Boolean)
 
 /** An offer to leave a voice note, raised when my outgoing call never connected. */
@@ -214,15 +222,21 @@ data class NearbyJoinerUi(
 
 data class UiState(
     val families: List<Family> = emptyList(), val activeFamily: Int = 0,
-    val screen: Screen = Screen.FIRST_RUN, val nodeUrl: String = "",
+    /** The screen last gone to; what is drawn is [shownScreen]. */
+    val screen: Screen = Screen.FIRST_RUN,
+    /** Where a screen with more than one way in was opened from; null for its usual way back. */
+    val cameFrom: Screen? = null,
+    val nodeUrl: String = "",
     val busy: Boolean = false, val error: String? = null, val notice: String? = null,
     val pairingCode: String? = null, val enrollmentStatus: String? = null,
     val members: List<NodeUser> = emptyList(), val groups: List<NodeGroup> = emptyList(),
     /** Direct threads from GET /messages/conversations (iOS loadConversations). */
     val conversations: List<ConversationSummary> = emptyList(),
     val bulletin: NodeGroup? = null, val badges: Map<String, Int> = emptyMap(),
+    /** The last message of each chat, for the list of chats, kept like [badges]. */
+    val newestLines: Map<String, NewestLine> = emptyMap(),
     val chatTitle: String = "", val chatContext: String = "", val chatGroup: NodeGroup? = null,
-    val chatPartner: NodeUser? = null, val bedroomMember: NodeUser? = null,
+    val chatPartner: NodeUser? = null, val profileMember: NodeUser? = null,
     val chatLines: List<ChatLine> = emptyList(), val replyTo: ChatLine? = null,
     val events: List<NodeClient.EventRow> = emptyList(),
     // RSVPs: latest answer per member for each event, by event id hex.
@@ -231,7 +245,7 @@ data class UiState(
     val rsvpErrorsByEvent: Map<String, String> = emptyMap(),
     // Event ids whose own answer is currently being posted.
     val rsvpPostingEventIds: Set<String> = emptySet(),
-    // Chore chart (Kitchen fridge; definitions 181, updates 182): the folded chart from GET /chores, in the box's order.
+    // Chores (definitions 181, updates 182): the folded chart from GET /chores, in the box's order.
     val chores: List<NodeChore> = emptyList(),
     // Last chore-chart fetch failure, shown on the chart itself; known-good chores are kept on failure.
     val choresError: String? = null,
@@ -241,15 +255,15 @@ data class UiState(
     val chorePostingIds: Set<String> = emptySet(),
     // Flat family roles from GET /family/roles; parents are founders and super users.
     val familyRoles: List<NodeFamilyRole> = emptyList(),
-    // House intercom (type 179): newest announcement first, from GET /announcements merged with /content/recent.
+    // Announcements (type 179): newest first, from GET /announcements merged with /content/recent.
     val announcements: List<NodeAnnouncement> = emptyList(),
-    // Last announcement-load failure as a house warning; known-good announcements are kept on failure.
+    // Last announcement-load failure; known-good announcements are kept on failure.
     val announcementsError: String? = null,
-    // Plain failure for the intercom composer (post refused, etc.); null when the last post went through.
+    // Plain failure for the announcement composer (post refused, etc.); null when the last post went through.
     val intercomNotice: String? = null,
     /** A computer's sign-in code scanned here, waiting for the person to say yes or no. */
     val webSigninRequest: win.tinyweb.wire.WebSigninRequest? = null,
-    /** Why a computer's sign-in did not go through, said in the Utility Room. */
+    /** Why a computer's sign-in did not go through, said in Settings. */
     val webSigninMessage: String? = null,
     /** Where the family's box is, for Settings ([BoxAddressController]). */
     val boxAddress: BoxAddressState = BoxAddressState(),
@@ -401,7 +415,7 @@ data class UiState(
     val chatReaders: Map<String, ChatReaders> = emptyMap(),
     /** A game chat line is on its way: Send stays off until it lands or fails. */
     val isSendingGameChat: Boolean = false,
-    // Remote invites (link + 3 words): founder card on the Front Door, joiner card on first run.
+    // Remote invites (link + 3 words): founder card in Add someone, joiner card on first run.
     val remoteAddEnabled: Boolean? = null,
     // What this phone's person may do, as the box last said (people,
     // chores, visits and families carry their own). Empty until it has.
@@ -419,9 +433,9 @@ data class UiState(
     val isRemoteInviteBusy: Boolean = false,
     val remoteJoinLink: RemoteInviteLink? = null,
     val remoteJoinError: String? = null,
-    /** The "Join with a link" card is open at the door (tapped, or a link came in). */
+    /** The "Join with a link" card is open (tapped, or a link came in). */
     val remoteJoinOpen: Boolean = false,
-    // Backup key (Utility Room, BK2): registered state, plain-words error, busy flag.
+    // Backup key (Settings, BK2): registered state, plain-words error, busy flag.
     val backupKeyStatus: BackupKeyStatus? = null,
     val backupKeyError: String? = null,
     val isBackupKeyBusy: Boolean = false,
@@ -462,16 +476,15 @@ internal fun remoteBoxMessage(error: Exception): String {
 }
 
 /**
- * Bedrooms shown in the viewer's House: every member except the viewer
- * (iOS `HouseViewModel.bedrooms`, commit 4ad93a0). The owner never sees
- * their own bedroom tile; every other member still sees it in theirs.
- * Case-insensitive; a null/unknown viewer excludes nothing.
+ * The other people in the family: every member except the viewer, who
+ * never stands in their own list. Case-insensitive; a null/unknown
+ * viewer excludes nothing.
  */
-fun bedroomMembers(members: List<NodeUser>, myMemberHex: String?): List<NodeUser> =
+fun otherMembers(members: List<NodeUser>, myMemberHex: String?): List<NodeUser> =
     members.filter { !it.pubkeyHex.equals(myMemberHex, ignoreCase = true) }
 
 /** True when [memberHex] is the viewer's own member pubkey (case-insensitive). */
-fun isOwnBedroomMember(memberHex: String, myMemberHex: String?): Boolean =
+fun isThisMember(memberHex: String, myMemberHex: String?): Boolean =
     memberHex.equals(myMemberHex, ignoreCase = true)
 
 /** Enrolled members who can be added to [group]: everyone not already in it (case-insensitive). */
@@ -485,7 +498,7 @@ fun isBulletinGroup(group: NodeGroup, bulletin: NodeGroup?): Boolean =
 /**
  * The bulletin, matching iOS `House.bulletinGroup`: the group the box
  * marks as this dataset's own (`"bulletin": true`) — the family's
- * Living Room chat or the neighborhood's Bulletin Board. The box
+ * chat or the neighborhood's. The box
  * creates it and keeps its members in step with the family or roster,
  * so the phone never guesses from member sets: a hand-made group is
  * never promoted. Null until the box has one. Selection only.
@@ -568,15 +581,15 @@ fun groupAllowsMemberManagement(group: NodeGroup, bulletin: NodeGroup?): Boolean
 fun isEventCreator(event: NodeClient.EventRow, myMemberHex: String?): Boolean =
     myMemberHex != null && event.createdByHex.equals(myMemberHex, ignoreCase = true)
 
-/** The state after leaving a group: conversation closed, back on the Living Room chat list. */
+/** The state after leaving a group: conversation closed, back on the list of chats. */
 fun leftGroupState(state: UiState, groups: List<NodeGroup>, bulletin: NodeGroup?): UiState =
     state.copy(
         groups = groups, bulletin = bulletin,
         chatGroup = null, chatPartner = null, chatLines = emptyList(), replyTo = null,
-        screen = Screen.LIVING_ROOM,
+        screen = Screen.CHATS,
     )
 
-/** Which announcement shows at the top of the House at [now]: the newest still showing and not closed (iOS `HouseAnnouncements.bannerCandidate`). */
+/** Which announcement shows at the top of Chats at [now]: the newest still showing and not closed (iOS `HouseAnnouncements.bannerCandidate`). */
 fun houseAnnouncementBanner(announcements: List<NodeAnnouncement>, closedIds: Set<String>, now: Long): NodeAnnouncement? =
     HouseAnnouncements.bannerCandidate(announcements, closedIds, now)
 
@@ -636,42 +649,6 @@ fun directConversations(
 /** Resolves a DM partner from the enrolled member list (case-insensitive pubkey hex). */
 fun memberForDirectChat(members: List<NodeUser>, partnerHex: String): NodeUser? =
     members.firstOrNull { it.pubkeyHex.equals(partnerHex, ignoreCase = true) }
-
-/**
- * Plaintext last-message preview for the conversations list.
- * Null when empty, not strict UTF-8, or not plausible display text (e.g. encrypted preview bytes).
- */
-fun conversationLastMessagePreviewText(preview: ByteArray): String? {
-    if (preview.isEmpty()) return null
-    val text = try {
-        Charsets.UTF_8.newDecoder()
-            .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
-            .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
-            .decode(java.nio.ByteBuffer.wrap(preview))
-            .toString()
-    } catch (_: Exception) {
-        return null
-    }
-    if (!isPlausibleConversationPreviewText(text)) return null
-    return text
-}
-
-private fun isPlausibleConversationPreviewText(text: String): Boolean {
-    if (text.isEmpty()) return false
-    for (ch in text) {
-        when (ch) {
-            '\n', '\r', '\t' -> continue
-        }
-        if (Character.isISOControl(ch)) return false
-        if (!Character.isDefined(ch)) return false
-        when (Character.getType(ch)) {
-            Character.PRIVATE_USE.toInt(),
-            Character.SURROGATE.toInt(),
-            -> return false
-        }
-    }
-    return true
-}
 
 /** Decrypted snippet for a flag, from the messages feed; null at metadata level or when not in the feed. */
 fun monitoringFlagSnippet(flag: MonitoringFlag, feed: List<MonitoringRecord>, texts: Map<Long, String>): String? =
@@ -812,7 +789,7 @@ fun familyRoleDisplayName(role: String): String = when (role) {
 }
 
 /** Caption shown to a helper in that family's house (P4 helper display). */
-const val HELPER_HOUSE_CAPTION: String = "you help run this house"
+const val HELPER_CAPTION: String = "You help run this family"
 
 /** Shown when a family record cannot be saved; the change stays only in this session. */
 const val STORE_UNSAVEABLE_MESSAGE: String =
@@ -855,11 +832,11 @@ fun isHelperMember(roles: List<NodeFamilyRole>, myMemberHex: String?): Boolean =
     myFamilyRoleRow(roles, myMemberHex)?.isHelper == true
 
 /**
- * Bedrooms a viewer sees: every member except the viewer, and none at
- * all for a helper — a helper has no room tab in that family.
+ * The people a viewer can write to: every member except the viewer, and
+ * none at all for a helper, who has the groups only.
  */
-fun bedroomsForViewer(members: List<NodeUser>, myMemberHex: String?, isHelper: Boolean): List<NodeUser> =
-    if (isHelper) emptyList() else bedroomMembers(members, myMemberHex)
+fun peopleForViewer(members: List<NodeUser>, myMemberHex: String?, isHelper: Boolean): List<NodeUser> =
+    if (isHelper) emptyList() else otherMembers(members, myMemberHex)
 
 /**
  * Detail lines for one roles row: membership kind, sponsor and the
@@ -980,7 +957,7 @@ class AppViewModel(
     /**
      * This family goes off screen: everything that runs stops and its
      * live call or lobby ends. What it has loaded stays; the next visit
-     * starts at the front of the house.
+     * starts at the first tab.
      */
     internal fun leaveScreen() {
         markOnScreenSeen()
@@ -1316,7 +1293,7 @@ class AppViewModel(
 
     /** An open chat or the photo wall is in front of this person: what it shows is seen. */
     private fun markOnScreenSeen() {
-        when (_state.value.screen) {
+        when (_state.value.shownScreen()) {
             Screen.CHAT -> chats.markOpenChatSeen()
             Screen.PHOTO_WALL, Screen.PHOTO_DETAIL -> photos.markPhotoWallSeen()
             else -> Unit
@@ -1435,6 +1412,8 @@ class AppViewModel(
                         houseCan = full?.can ?: it.houseCan,
                     )
                 }
+                // The tab they were on may have gone.
+                if (_state.value.shownScreen() != _state.value.screen) scope.launch { show(_state.value.shownScreen()) }
             },
             HouseStep("Neighborhoods", idempotent = true) { if (home == null) askNeighborhoods() },
             // A family made before families had ids gets one the next time
@@ -1471,12 +1450,12 @@ class AppViewModel(
                     val since = fam.lastEntered[g.groupIdHex.lowercase()] ?: fam.lastEntered["__init__"] ?: 0L
                     computed[g.groupIdHex.lowercase()] = DotCounts.group(recent, g.groupIdHex, id.memberPubkey, since)
                 }
-                _state.update { it.copy(badges = computed) }
+                _state.update { it.copy(badges = computed, newestLines = it.newestLines + chats.newestLines(id, recent)) }
             },
             // P5: chores and locations are house-only (box 404s them in a clan).
             HouseStep("Chores", idempotent = true) { choreChart.loadChoresThrowing(id) },
-            // What the Kitchen and the Front Door hold for this person, read
-            // here so their dots show in the House.
+            // What waits for this person in Calendar and More, read here for
+            // the numbers on the tabs.
             HouseStep("Events", idempotent = true) { calendar.loadEventsThrowing(id) },
             HouseStep("Join requests", idempotent = true) { if (home == null && !isClan()) lettingIn.loadJoinRequests(id) },
             HouseStep("Front Door invitations", idempotent = true) {
@@ -1508,33 +1487,107 @@ class AppViewModel(
 
     }
 
-    fun enterBedroom(member: NodeUser) {
-        // You cannot open your own room (iOS AppModel.selectPerson
-        // self-guard, commit 4ad93a0). Defense in depth: the tile is
-        // already hidden, but other callers / stale state must not
-        // open the own room either.
-        if (isOwnBedroomMember(member.pubkeyHex, identity()?.memberHex())) return
-        // A helper has no bedroom/room tab in this family (P4).
-        if (choreChart.iAmHelper()) return
-        // No bedrooms in a clan (P5).
-        if (isClan()) return
-        // K33: entering the room no longer clears the unread badge.
-        // The badge lives on the room's Message button and clears when
-        // the chat itself is opened (openDirectChat marks entered),
-        // matching the iPhone room.
-        _state.update { it.copy(bedroomMember = member, screen = Screen.BEDROOM) }
-        location.loadLocations()
-    }
-
-    fun openLivingRoom() { markOnScreenSeen(); _state.update { it.copy(screen = Screen.LIVING_ROOM) }; loadHouse(); watch.loadWatch(); watch.loadTv(); watch.startTvPolling(); photos.refreshPhotoPosts() }
-
     /** In a 1:1 or a group call; the voice lobby is not one. */
     val isInAnyCall: Boolean get() = _state.value.let { it.call.phase != CallPhase.IDLE || it.inGroupCall }
 
-    fun openKitchen() {
-        _state.update { it.copy(screen = Screen.KITCHEN) }; calendar.loadEvents()
-        if (!isClan()) { choreChart.loadChores(); location.loadLocations() }
+    // ---- Going somewhere ----
+
+    /** A tab was pressed: its first screen, whatever was open in it. */
+    fun show(tab: AppTab) = show(tab.first)
+
+    /**
+     * Goes to [screen] and loads what it shows. The tabs and every way
+     * back come through here. Something to open in a screen (which chat,
+     * whose map) has a function of its own.
+     */
+    internal fun show(screen: Screen) {
+        markOnScreenSeen()
+        if (!screen.asksForGames()) stopAskingForGames()
+        when (screen) {
+            Screen.PHOTO_WALL -> if (_state.value.screen == Screen.PHOTO_DETAIL) photos.backToPhotoWall() else photos.openPhotoWall()
+            Screen.CALENDAR -> openCalendar()
+            Screen.GAMES -> openGames()
+            else -> _state.update { it.copy(screen = screen, cameFrom = null, replyTo = null) }
+        }
+        // Coming to a first screen looks for news.
+        if (screen == Screen.CHATS || screen == Screen.MORE || screen == Screen.NEIGHBORHOOD_HOME) loadHouse()
     }
+
+    /** Where this family opens: its first tab, or a neighborhood's own page. */
+    fun goHome() {
+        // A family still waiting to be let in has no tabs yet: its front is the waiting screen.
+        if (familyId != null && identity()?.enrolled != true) { _state.update { it.copy(screen = Screen.PENDING, replyTo = null) }; return }
+        show(_state.value.frontScreen())
+    }
+
+    /**
+     * One step back, for the back buttons on the screens and the system's
+     * own, decided by [backActionFor]. [BackAction.Exit] and
+     * [BackAction.Ignore] do nothing here: Exit leaves the press to the
+     * system (the activity finishes), and Ignore swallows it.
+     */
+    fun goBack() {
+        when (val action = backActionFor(_state.value)) {
+            BackAction.Exit, BackAction.Ignore -> Unit
+            is BackAction.Show -> show(action.screen)
+            BackAction.GoHome -> goHome()
+            BackAction.CloseTvPlayer -> watch.closeTvPlayer()
+            BackAction.CloseScanner -> joining.closeScanner()
+            BackAction.AbandonJoin -> joining.abandonJoin()
+            BackAction.ClearEntryRoute -> joining.clearEntryRoute()
+            BackAction.LeaveNeighborhood -> leaveNeighborhood()
+        }
+    }
+
+    /**
+     * Where a notification leads: the first tab with something new, and
+     * the chat itself when it is the only one. A notification says what
+     * happened in words, not which chat it was in.
+     */
+    fun showWhatIsNew() {
+        val before = _state.value.let { it.screen to it.chatContext }
+        request(failing = { e -> android.util.Log.w("TinyWeb", "notice: reload failed: ${HumanError.detail(e)}") }) { id ->
+            if (!id.enrolled || nodeUrlFor() == null) return@request
+            withContext(Dispatchers.IO) { loadHouseInternal(); photos.refreshPhotoPostsNow() }
+            markOnScreenSeen()
+            val s = _state.value
+            // Whoever went somewhere meanwhile stays there.
+            if (s.screen to s.chatContext != before) return@request
+            val attention = s.attention()
+            val next = s.visibleTabs().firstOrNull { s.badge(it, attention) > 0 } ?: return@request
+            val only = s.chatRows().filter { it.unread > 0 }.singleOrNull()
+            if (next == AppTab.CHATS && only != null) { stopAskingForGames(); chats.open(only) } else show(next)
+        }
+    }
+
+    /** The TV and the tables are asked every few seconds, only while they are on screen. */
+    private fun stopAskingForGames() { watch.stopTvPolling(); games.stopPolling() }
+
+    /** One person: message and call them, and see where they are. */
+    fun openProfile(member: NodeUser) {
+        // Nobody opens a screen about themselves (iOS commit 4ad93a0).
+        // They are in no list, but a stale state must not open it either.
+        if (isThisMember(member.pubkeyHex, identity()?.memberHex())) return
+        // A helper has the groups but no people in this family (P4).
+        if (choreChart.iAmHelper()) return
+        // No people of its own in a clan (P5).
+        if (isClan()) return
+        // Opening this leaves the unread count: it goes when the chat
+        // itself is opened (openDirectChat marks entered).
+        _state.update { it.copy(profileMember = member, screen = Screen.PROFILE, cameFrom = it.screen) }
+        location.loadLocations()
+    }
+
+    private fun openGames() {
+        if (_state.value.screen.asksForGames()) games.backToRoom() else games.openRoom()
+        watch.loadWatch(); watch.loadTv(); watch.startTvPolling()
+    }
+
+    private fun openCalendar() {
+        _state.update { it.copy(screen = Screen.CALENDAR) }; calendar.loadEvents()
+        if (!isClan()) choreChart.loadChores()
+    }
+
     fun openSettings() {
         if (isClan()) return
         _state.update { it.copy(screen = Screen.SETTINGS) }; loadHouse(); loadSyncStatus(); people.loadPeoplePermissions()
@@ -1552,44 +1605,13 @@ class AppViewModel(
             }
         }
     }
-    fun openFrontDoor() {
-        _state.update { it.copy(screen = Screen.FRONT_DOOR) }
-        loadHouse()
-        if (isClan()) { hood.loadNeighborhoodMembers(); return }
-        remoteInvites.loadRemoteInviteState()
-        // Each neighborhood says whether this person may invite families to it.
-        neighborhoods().forEach { neighborhoodModel(it.hoodBaseUrl)?.hood?.loadNeighborhoodMembers() }
-    }
-    fun goHouse() {
-        // A family still waiting to be let in has no house yet: its front is the waiting screen.
-        if (familyId != null && identity()?.enrolled != true) { _state.update { it.copy(screen = Screen.PENDING, replyTo = null) }; return }
-        markOnScreenSeen()
-        watch.stopTvPolling(); games.stopPolling(); _state.update { it.copy(screen = Screen.HOUSE, replyTo = null) }; loadHouse()
-    }
 
-    /**
-     * One system-back press, routed by [backActionFor] through the same
-     * transitions the on-screen back/close buttons use. [BackAction.Exit]
-     * and [BackAction.Ignore] do nothing here: Exit leaves the press to
-     * the system (the activity finishes), and Ignore swallows it.
-     */
-    fun onSystemBack() {
-        when (backActionFor(_state.value)) {
-            BackAction.Exit, BackAction.Ignore -> Unit
-            BackAction.GoHouse -> goHouse()
-            BackAction.OpenLivingRoom -> openLivingRoom()
-            BackAction.OpenKitchen -> openKitchen()
-            BackAction.OpenGameRoom -> games.backToRoom()
-            BackAction.CloseTvPlayer -> watch.closeTvPlayer()
-            BackAction.CloseScanner -> joining.closeScanner()
-            BackAction.AbandonJoin -> joining.abandonJoin()
-            BackAction.ClearEntryRoute -> joining.clearEntryRoute()
-            BackAction.OpenSettings -> goSettings()
-            BackAction.OpenPerson -> monitoring.backToPerson()
-            BackAction.OpenMonitoringMember -> monitoring.backToMonitoringMember()
-            BackAction.OpenPhotoWall -> photos.backToPhotoWall()
-            BackAction.LeaveNeighborhood -> leaveNeighborhood()
-        }
+    /** Letting someone into the family, next to you or from afar. */
+    fun openAddSomeone() {
+        if (isClan()) return
+        _state.update { it.copy(screen = Screen.ADD_SOMEONE, cameFrom = it.shownScreen()) }
+        loadHouse()
+        remoteInvites.loadRemoteInviteState()
     }
 
     /**
@@ -1634,7 +1656,7 @@ class AppViewModel(
 
     private val neighborhoodModels = LinkedHashMap<String, AppViewModel>()
     private val _openNeighborhood = MutableStateFlow<AppViewModel?>(null)
-    /** The neighborhood on screen in place of this house, if any. */
+    /** The neighborhood on screen in place of this family's tabs, if any. */
     val openNeighborhood: StateFlow<AppViewModel?> = _openNeighborhood
 
     fun neighborhoods(): List<NeighborhoodMembership> =
@@ -1648,7 +1670,20 @@ class AppViewModel(
         }
     }
 
-    fun openNeighborhoodList() = _state.update { it.copy(screen = Screen.NEIGHBORHOODS) }
+    /** This family's neighborhoods, the invites to and from them, and starting one. */
+    fun openNeighborhoodList() {
+        _state.update { it.copy(screen = Screen.NEIGHBORHOODS, cameFrom = if (it.screen == Screen.SETTINGS) Screen.SETTINGS else null) }
+        loadHouse()
+        // Each neighborhood says whether this person may invite families to it.
+        neighborhoods().forEach { neighborhoodModel(it.hoodBaseUrl)?.hood?.loadNeighborhoodMembers() }
+    }
+
+    /** Inside a neighborhood: its families, and inviting, removing and leaving. */
+    fun openMemberFamilies() {
+        _state.update { it.copy(screen = Screen.MEMBER_FAMILIES) }
+        loadHouse()
+        hood.loadNeighborhoodMembers()
+    }
 
     fun openNeighborhood(hoodBaseUrl: String) {
         val model = neighborhoodModel(hoodBaseUrl) ?: return
@@ -1657,7 +1692,7 @@ class AppViewModel(
         model.hood.loadNeighborhoodMembers()
     }
 
-    /** Back to the family's house, which nothing in the neighborhood has touched. */
+    /** Back to the family, which nothing in the neighborhood has touched. */
     private fun closeNeighborhood() {
         val open = _openNeighborhood.value ?: return
         _openNeighborhood.value = null
@@ -1671,14 +1706,12 @@ class AppViewModel(
 
     // -- Joiner remote redeem --
 
-    fun goSettings() { _state.update { it.copy(screen = Screen.SETTINGS) } }
-
     /** Rows of the family list, by position; see [PhoneModel] for what each does. */
     fun forgetFamily(index: Int) { _state.value.families.getOrNull(index)?.let { phone.forgetFamily(it.id) } }
 
     fun switchFamily(index: Int) { _state.value.families.getOrNull(index)?.let { phone.switchFamily(it.id) } }
 
-    fun addFamily() = _state.update { it.copy(screen = Screen.ADD_FAMILY, pairingCode = null) }
+    fun addFamily() = _state.update { it.copy(screen = Screen.ADD_FAMILY, cameFrom = Screen.SETTINGS, pairingCode = null) }
 
     /** Chooses which sections the house shows. A refusal is said every time, and the boxes stay as the box has them. */
     fun setEnabledApps(apps: List<String>) {

@@ -60,14 +60,14 @@ class GamesController internal constructor(private val host: FeatureHost, privat
 
     fun openRoom() {
         if (!ClanSpaces.showsGames(state.isClanSpace())) return
-        host.update { it.copy(screen = Screen.GAME_ROOM, gameError = null) }
+        host.update { it.copy(screen = Screen.GAMES, gameError = null) }
         refresh()
         lobby.refresh()
         startPolling()
     }
 
     fun backToRoom() {
-        host.update { it.copy(screen = Screen.GAME_ROOM) }
+        host.update { it.copy(screen = Screen.GAMES) }
         refresh()
         startPolling()
     }
@@ -142,7 +142,7 @@ class GamesController internal constructor(private val host: FeatureHost, privat
      */
     private suspend fun maybePostFinish() {
         val s = state
-        if (s.screen != Screen.GAME_MATCH && s.screen != Screen.GAME_ROOM) return
+        if (s.screen != Screen.GAME_MATCH && s.screen != Screen.GAMES) return
         val meHex = host.identity()?.memberHex() ?: return
         val g = s.games.firstOrNull { it.gameIdHex == s.openGameIdHex } ?: return
         if (g.finished || g.gap) return

@@ -175,7 +175,7 @@ class JoiningModelTest {
 
         answers["/b/enroll/status"] = """{"status":"approved"}"""
         on { phone.model.joining.pollEnrollment() }
-        eventually("in") { phone.state.screen == Screen.HOUSE }
+        eventually("in") { phone.state.screen == Screen.CHATS }
         assertTrue(saved.families.single().identity.enrolled)
         assertNull(phone.state.pairingCode)
     }
@@ -188,7 +188,7 @@ class JoiningModelTest {
             assertFalse(phone.tellsParentsReadChats.value)
             answers["/b/enroll/status"] = """{"status":"approved"$said}"""
             on { phone.model.joining.pollEnrollment() }
-            eventually("in") { phone.state.screen == Screen.HOUSE }
+            eventually("in") { phone.state.screen == Screen.CHATS }
             assertEquals(said, told, on { phone.tellsParentsReadChats.value })
             on { phone.toldParentsReadChats() }
             assertFalse(phone.tellsParentsReadChats.value)
@@ -299,8 +299,8 @@ class JoiningModelTest {
         on { phone.model.joining.openInviteLink("https://box.tinyweb.win/#/remote/$id/sealedpart") }
         assertEquals(win.tinyweb.wire.RemoteInviteLink("https://box.tinyweb.win", id), phone.state.remoteJoinLink)
         // Leaving it goes back to the house.
-        on { phone.model.goHouse() }
-        assertEquals(Screen.HOUSE, phone.state.screen)
+        on { phone.model.goHome() }
+        assertEquals(Screen.CHATS, phone.state.screen)
         assertTrue(server.asked.none { it.contains("remote-redeem") })
     }
 
@@ -310,7 +310,7 @@ class JoiningModelTest {
         on { phone.model.joining.openInviteLink("https://box.tinyweb.win/join#${"55".repeat(16)}") }
         assertEquals(Screen.ADD_FAMILY, phone.state.screen)
         assertEquals("55".repeat(16), phone.state.remoteJoinLink?.inviteId)
-        on { phone.model.goHouse() }
+        on { phone.model.goHome() }
         assertEquals(Screen.PENDING, phone.state.screen)
     }
 

@@ -2,14 +2,12 @@ package win.tinyweb.tinyweb
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.ui.Alignment
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.fillMaxSize
@@ -20,6 +18,8 @@ import androidx.compose.runtime.key
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -27,6 +27,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.layout.size
@@ -34,36 +35,43 @@ import win.tinyweb.wire.NodeClient
 import java.text.SimpleDateFormat
 import java.util.Locale
 
+/** Calendar: the family's events and its chores. In a neighborhood, its events. */
 @Composable
-internal fun KitchenScreen(vm: AppViewModel, s: UiState) {
+internal fun CalendarScreen(vm: AppViewModel, s: UiState) {
+    var showsChores by remember { mutableStateOf(false) }
+    // The app draws edge to edge, so the window doesn't shrink for the
+    // keyboard: this screen makes room itself (imePadding) and scrolls as
+    // one column, so the field being typed in is brought into view (Dec 25).
+    Column(
+        Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        val refresh: @Composable RowScope.() -> Unit = {
+            IconButton(onClick = { vm.calendar.loadEvents(); if (!vm.isClan()) vm.choreChart.loadChores() }, enabled = !s.busy) {
+                Icon(Icons.Filled.Refresh, contentDescription = "Refresh")
+            }
+        }
+        if (vm.isClan()) BackTitleRow("Events", onBack = { vm.goBack() }, actions = refresh) else TabTitleRow(AppTab.CALENDAR.title, refresh)
+        if (ClanSpaces.showsChores(vm.isClan())) {
+            val waiting = s.attention().choresToConfirm.size
+            TabRow(selectedTabIndex = if (showsChores) 1 else 0, containerColor = Color.Transparent) {
+                Tab(selected = !showsChores, onClick = { showsChores = false }, text = { Text("Events") })
+                Tab(selected = showsChores, onClick = { showsChores = true }, text = { Text(if (waiting > 0) "Chores ($waiting)" else "Chores") })
+            }
+        }
+        if (showsChores && ClanSpaces.showsChores(vm.isClan())) ChoreChartSection(vm, s) else Events(vm, s)
+    }
+}
+
+@Composable
+private fun Events(vm: AppViewModel, s: UiState) {
     var detailEvent by remember { mutableStateOf<NodeClient.EventRow?>(null) }
     var title by remember { mutableStateOf("") }
     var start by remember { mutableStateOf("") }
     var end by remember { mutableStateOf("") }
     var dateProblem by remember { mutableStateOf<String?>(null) }
     val fmt = remember { SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()) }
-    // Bug 5 (Dec 25): the keyboard covered the event form. The app draws
-    // edge to edge (target SDK 36), so the window no longer shrinks for
-    // the keyboard: this screen makes room itself (imePadding) and scrolls
-    // as one column, so the field being typed in is brought into view.
-    Column(
-        Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            IconButton(onClick = { vm.goHouse() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
-            Text(ClanSpaces.kitchenTitle(vm.isClan()), style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
-            IconButton(onClick = { vm.calendar.loadEvents(); if (!vm.isClan()) vm.choreChart.loadChores() }, enabled = !s.busy) { Icon(Icons.Filled.Refresh, contentDescription = "Refresh") }
-        }
-        if (ClanSpaces.showsFamilyMap(vm.isClan())) Card(onClick = { vm.location.openFamilyMap(null) }, modifier = Modifier.fillMaxWidth()) { Column(Modifier.padding(14.dp)) {
-            Text("🗺 Family map", fontWeight = FontWeight.SemiBold)
-            Text(when (s.locations.size) {
-                0 -> "Nobody is sharing their location right now."
-                1 -> "1 person is sharing their location."
-                else -> "${s.locations.size} people are sharing their location."
-            }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        } }
-        if (ClanSpaces.showsChores(vm.isClan())) ChoreChartSection(vm, s)
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         val attention = s.attention()
         s.events.forEach { e ->
             key(e.eventIdHex) {

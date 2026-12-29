@@ -3,6 +3,7 @@ package win.tinyweb.tinyweb
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.People
@@ -30,15 +31,14 @@ import androidx.compose.ui.graphics.Color
 import win.tinyweb.wire.CallPhase
 
 /**
- * K36: the game room — a table with the family's games on it,
- * a standing voice lobby (177/178, which never
- * rings anyone), and the checkers board. Playing, typing, and
- * talking all happen in this one room.
+ * Talking while you play: a standing voice lobby (177/178, which
+ * never rings anyone) under the games in TV & games.
  *
  * While you are in the lobby (iOS `LobbyBarView`): the room
  * stays on screen — quick mute and leave, no call UI, and no
  * button that reopens a call surface.
  */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 internal fun LobbyBar(vm: AppViewModel, s: UiState) {
     var routeMenuOpen by remember { mutableStateOf(false) }
@@ -48,43 +48,43 @@ internal fun LobbyBar(vm: AppViewModel, s: UiState) {
             val names = s.lobbyOccupants.map { occupant ->
                 s.members.firstOrNull { it.pubkeyHex.equals(occupant.memberPubkey, true) }?.username ?: "Someone"
             }
-            Text("In the lobby: ${names.joinToString(", ")}")
+            Text("Here now: ${names.joinToString(", ")}")
         }
-        Row(
-            Modifier.fillMaxWidth().glass(RoundedCornerShape(16.dp)).padding(12.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
-        ) {
-            Icon(Icons.Filled.People, contentDescription = null, tint = Color(0xFF2E7D32))
-            Text("In the voice lobby", fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-            Button(onClick = { vm.lobby.setLobbyMuted(!s.lobbyMuted) }) { Text(if (s.lobbyMuted) "Unmute" else "Mute") }
-            Box {
-                TextButton(onClick = { routeMenuOpen = true }) {
-                    Text(CallAudioPolicy.lobbyRouteLabel(s.lobbyAudioRoute))
-                }
-                DropdownMenu(expanded = routeMenuOpen, onDismissRequest = { routeMenuOpen = false }) {
-                    CallAudioPolicy.LobbyAudioRoute.entries.forEach { route ->
-                        DropdownMenuItem(
-                            text = { Text(CallAudioPolicy.lobbyRouteLabel(route)) },
-                            onClick = { vm.lobby.setLobbyAudioRoute(route); routeMenuOpen = false },
-                        )
+        Column(Modifier.fillMaxWidth().glass(RoundedCornerShape(16.dp)).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Filled.People, contentDescription = null, tint = Color(0xFF2E7D32))
+                Text("You're talking", fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+            }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = { vm.lobby.setLobbyMuted(!s.lobbyMuted) }) { Text(if (s.lobbyMuted) "Unmute" else "Mute") }
+                Box {
+                    TextButton(onClick = { routeMenuOpen = true }) {
+                        Text(CallAudioPolicy.lobbyRouteLabel(s.lobbyAudioRoute))
+                    }
+                    DropdownMenu(expanded = routeMenuOpen, onDismissRequest = { routeMenuOpen = false }) {
+                        CallAudioPolicy.LobbyAudioRoute.entries.forEach { route ->
+                            DropdownMenuItem(
+                                text = { Text(CallAudioPolicy.lobbyRouteLabel(route)) },
+                                onClick = { vm.lobby.setLobbyAudioRoute(route); routeMenuOpen = false },
+                            )
+                        }
                     }
                 }
+                Button(
+                    onClick = { vm.lobby.leaveLobby() },
+                    colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError,
+                    ),
+                ) { Text("Leave") }
             }
-            Button(
-                onClick = { vm.lobby.leaveLobby() },
-                colors = androidx.compose.material3.ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.error,
-                    contentColor = MaterialTheme.colorScheme.onError,
-                ),
-            ) { Text("Leave") }
         }
     }
 }
 
 /**
  * The slim voice-lobby bar (iOS `GameRoomVoiceLobbySection`):
- * who's in, or "Quiet right now", plus Join. Joining posts the
+ * who's in, or that nobody is, plus Join. Joining posts the
  * 177 presence record and starts the 178 mesh, mic included.
  */
 @Composable
@@ -118,7 +118,7 @@ internal fun GameRoomLobbyBar(vm: AppViewModel, s: UiState) {
             val names = live.map { occupant ->
                 s.members.firstOrNull { it.pubkeyHex.equals(occupant.memberPubkey, true) }?.username ?: "Someone"
             }
-            Text("In the lobby: ${names.joinToString(", ")}")
+            Text("Here now: ${names.joinToString(", ")}")
         }
         Row(
             Modifier.fillMaxWidth().glass(RoundedCornerShape(16.dp)).padding(12.dp),
@@ -130,7 +130,7 @@ internal fun GameRoomLobbyBar(vm: AppViewModel, s: UiState) {
                 tint = if (live != null) Color(0xFF2E7D32) else MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Column(Modifier.weight(1f)) {
-                Text(if (live != null) "Someone is in the lobby" else "Quiet right now", fontWeight = FontWeight.Bold)
+                Text(if (live != null) "Someone is here" else "Nobody is here right now", fontWeight = FontWeight.Bold)
                 if ((live?.size ?: 0) >= win.tinyweb.wire.Lobby.MAX_OCCUPANTS && !inThisLobby) {
                     Text("Full — ${win.tinyweb.wire.Lobby.MAX_OCCUPANTS} people max", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }

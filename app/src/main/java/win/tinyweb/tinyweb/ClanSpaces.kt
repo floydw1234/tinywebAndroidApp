@@ -4,7 +4,7 @@ package win.tinyweb.tinyweb
  * P5 clan (neighborhood) spaces scoping.
  *
  * Governing rule: social life crosses, household operations stay home.
- * A clan family is the same house screens re-aimed at the clan dataset
+ * A clan family is the same screens re-aimed at the clan dataset
  * (its node base is the clan `/d/<name>` base, so every existing
  * NodeClient call already reads and writes the clan dataset). This file
  * is the single place that decides what crosses and what stays home.
@@ -23,9 +23,9 @@ object ClanSpaces {
 
     /** Features that cross into the clan view (brief scope 2). */
     val CROSSED_FEATURES: List<String> = listOf(
-        "bulletin chat",
+        "group chat",
         "messages",
-        "photo wall",
+        "photos",
         "events",
         "announcements",
     )
@@ -34,11 +34,11 @@ object ClanSpaces {
     val EXCLUDED_FEATURES: List<String> = listOf(
         "chores",
         "shopping",
-        "bedrooms",
+        "people",
         "parent controls",
         "monitoring",
-        "utility room",
-        "game room",
+        "settings",
+        "games",
     )
 
     /** True when this family/dataset is a clan (neighborhood) space. */
@@ -60,56 +60,39 @@ object ClanSpaces {
     fun houseLoaderMayRun(isClan: Boolean): Boolean = !isClan
 
     // Excluded-feature gates: every one is false in a clan.
-    fun showsBedrooms(isClan: Boolean): Boolean = !isClan
+    fun showsPeople(isClan: Boolean): Boolean = !isClan
     fun showsChores(isClan: Boolean): Boolean = !isClan
     fun showsShopping(isClan: Boolean): Boolean = !isClan
     fun showsFamilyMap(isClan: Boolean): Boolean = !isClan
     fun showsMonitoring(isClan: Boolean): Boolean = !isClan
     fun showsParentControls(isClan: Boolean): Boolean = !isClan
-    fun showsUtilityRoom(isClan: Boolean): Boolean = !isClan
     fun showsGames(isClan: Boolean): Boolean = !isClan
     fun showsWatchTv(isClan: Boolean): Boolean = !isClan
-    /** The board is a group space: no list of private chats on it. */
-    fun showsDirectChats(isClan: Boolean): Boolean = !isClan
 
     // Crossed-feature gates: every one stays available in a clan.
     fun showsPhotoWall(isClan: Boolean): Boolean = true
     fun showsEvents(isClan: Boolean): Boolean = true
 
-    /** House hub title in a clan; the home wording otherwise. */
-    fun houseTitle(isClan: Boolean): String = if (isClan) "Neighborhood" else "House"
-
-    /** The shared bulletin's room: a board in a neighborhood, a room at home. */
-    fun livingRoomTitle(isClan: Boolean): String = if (isClan) "Bulletin Board" else "Living Room"
-
-    /** Calendar hub title in a clan (events without the chore chart / family map). */
-    fun kitchenTitle(isClan: Boolean): String =
-        if (isClan) "Neighborhood — Clan events" else "Kitchen — Family calendar"
-
     /**
-     * In a neighborhood the Bulletin Board is the room and the chat in
-     * it is the Group Chat (Will, Dec 26), whatever name an older box
-     * still gives it. Every other chat goes by its own name.
+     * What everyone's own chat is called (Will, Dec 26 and 28), whatever
+     * name the box still gives it. Every other chat goes by its own name.
      */
-    const val NEIGHBORHOOD_CHAT = "Group Chat"
+    const val NEIGHBORHOOD_CHAT = "Group chat"
+    const val FAMILY_CHAT = "Family chat"
 
     fun groupChatName(isClan: Boolean, group: win.tinyweb.wire.NodeGroup): String =
-        if (isClan && group.isBulletin) NEIGHBORHOOD_CHAT else group.name
-
-    /** Bulletin card label: the Group Chat in a clan, the family's chat by its name at home. */
-    fun bulletinLabel(isClan: Boolean, groupName: String): String =
-        if (isClan) "📋 $NEIGHBORHOOD_CHAT" else "📋 Family bulletin — $groupName"
+        if (!group.isBulletin) group.name else if (isClan) NEIGHBORHOOD_CHAT else FAMILY_CHAT
 }
 
 /** True when [state]'s active family is a clan space. */
 fun UiState.isClanSpace(): Boolean =
     ClanSpaces.isClan(families.getOrNull(activeFamily)?.kind, datasetKind)
 
-/** Bedrooms for a viewer, with the clan gate applied on top of the helper gate. */
-fun bedroomsForClanViewer(
+/** The people a viewer can write to, with the clan gate applied on top of the helper gate. */
+fun peopleForClanViewer(
     members: List<win.tinyweb.wire.NodeUser>,
     myMemberHex: String?,
     isHelper: Boolean,
     isClan: Boolean,
 ): List<win.tinyweb.wire.NodeUser> =
-    if (isClan) emptyList() else bedroomsForViewer(members, myMemberHex, isHelper)
+    if (isClan) emptyList() else peopleForViewer(members, myMemberHex, isHelper)

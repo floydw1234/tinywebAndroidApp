@@ -3,9 +3,12 @@ package win.tinyweb.tinyweb
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Call
-import androidx.compose.material.icons.filled.Chat
+import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Stop
@@ -16,6 +19,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Button
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Card
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -26,12 +30,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 
+/** One person: message and call them, and where they are. Reached by their name on top of the chat. */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
-internal fun BedroomScreen(vm: AppViewModel, s: UiState) {
-    val m = s.bedroomMember ?: return
-    val mine = m.pubkeyHex.equals(s.identity?.memberHex(), true)
+internal fun ProfileScreen(vm: AppViewModel, s: UiState) {
+    val m = s.profileMember ?: return
     val context = androidx.compose.ui.platform.LocalContext.current
     var pendingCallVideo by remember { mutableStateOf<Boolean?>(null) }
     val callPermissionLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
@@ -48,11 +54,14 @@ internal fun BedroomScreen(vm: AppViewModel, s: UiState) {
         }
         if (missing.isEmpty()) vm.calls.startCall(m, video) else { pendingCallVideo = video; callPermissionLauncher.launch(missing.toTypedArray()) }
     }
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        BackTitleRow(m.username) { vm.goHouse() }
-        // Missed-call note at the top of this person's bedroom.
+    Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        BackTitleRow("", onBack = { vm.goBack() })
+        Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            ChatCircle(m.username, m.pubkeyHex.lowercase(), size = 96.dp)
+            Text(m.username, style = screenTitle(), textAlign = TextAlign.Center)
+        }
         val missed = s.missedCalls[m.pubkeyHex.lowercase()]
-        if (missed != null && !mine) {
+        if (missed != null) {
             Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("Missed ${if (missed.isVideo) "video" else "voice"} call from ${m.username}", fontWeight = FontWeight.SemiBold)
                 Text(fmtTime(missed.atSeconds), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -69,27 +78,23 @@ internal fun BedroomScreen(vm: AppViewModel, s: UiState) {
                 }
             } }
         }
-        Text(if (mine) "This is your room." else "${m.username}'s room")
+        val unread = s.badges[m.pubkeyHex.lowercase()] ?: 0
+        // Beside one another while the words fit, else under one another.
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = { vm.chats.openDirectChat(m) }) { IconText(Icons.AutoMirrored.Filled.Chat, if (unread > 0) "Message \u00b7 $unread new" else "Message") }
+            // We use your microphone so they can hear you; camera too on a video call. Nothing is recorded.
+            OutlinedButton(onClick = { requestCall(false) }) { IconText(Icons.Filled.Call, "Call") }
+            OutlinedButton(onClick = { requestCall(true) }) { IconText(Icons.Filled.Videocam, "Video") }
+        }
+        s.callError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         // Location card: only when this person is currently sharing.
-        val loc = s.locations.firstOrNull { it.memberHex.equals(m.pubkeyHex, ignoreCase = true) }
+        val loc = s.locations.firstOrNull { it.memberHex.equals(m.pubkeyHex, ignoreCase = true) }?.takeIf { s.appOn("location") }
         if (loc != null) {
             val place = s.placeNames[m.pubkeyHex.lowercase()]
             Card(onClick = { vm.location.openFamilyMap(m.pubkeyHex) }, modifier = Modifier.fillMaxWidth()) { Column(Modifier.padding(14.dp)) {
-                Text("📍 ${if (place != null) place else "%.4f, %.4f".format(loc.latitude, loc.longitude)}", fontWeight = FontWeight.SemiBold)
-                Text("Updated ${freshnessText(loc.updatedAt, System.currentTimeMillis() / 1000)} · tap to see the family map", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("${if (place != null) place else "%.4f, %.4f".format(loc.latitude, loc.longitude)}", fontWeight = FontWeight.SemiBold)
+                Text("Updated ${freshnessText(loc.updatedAt, System.currentTimeMillis() / 1000)} · tap to see the map", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             } }
         }
-        Text(m.pubkeyHex.take(16) + "…", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        if (!mine) {
-            val unread = s.badges[m.pubkeyHex.lowercase()] ?: 0
-            Button(onClick = { vm.chats.openDirectChat(m) }, enabled = !s.busy, modifier = Modifier.fillMaxWidth()) { IconText(Icons.Filled.Chat, if (unread > 0) "Message ${m.username} \u00b7 $unread new" else "Message ${m.username}") }
-            // We use your microphone so they can hear you; camera too on a video call. Nothing is recorded.
-            Row(horizontalArrangement = Arrangement.SpaceEvenly, modifier = Modifier.fillMaxWidth()) {
-                LabeledIconButton(Icons.Filled.Call, "Voice call", onClick = { requestCall(false) })
-                LabeledIconButton(Icons.Filled.Videocam, "Video call", onClick = { requestCall(true) })
-            }
-            s.callError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-        }
-        else Text("Open the Living Room bulletin or message someone from their door.")
     }
 }

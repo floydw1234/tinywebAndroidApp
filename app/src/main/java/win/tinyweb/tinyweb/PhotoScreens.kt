@@ -117,12 +117,12 @@ internal fun PhotoWallScreen(vm: AppViewModel, s: UiState) {
         }
     }
     Column(Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        BackTitleRow("Photo Wall") { vm.openLivingRoom() }
+        if (vm.isClan()) BackTitleRow("Photos", onBack = { vm.goBack() }) else TabTitleRow(AppTab.PHOTOS.title)
         Button(onClick = { picker.launch("image/*") }, enabled = !s.isPostingWallPhoto) { Text(if (s.isPostingWallPhoto) "Posting…" else "Add photo") }
         s.wallPhotoPostError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         if (s.wallPosts.isEmpty()) {
             if (s.photoWallError != null) Text("Photos couldn't load: ${s.photoWallError}", color = MaterialTheme.colorScheme.error)
-            else Text("No photos on the wall yet.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            else Text("No photos yet. Add the first one above.", color = MaterialTheme.colorScheme.onSurfaceVariant)
         } else {
             s.photoWallError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             s.wallPosts.forEach { post -> PhotoPostCard(vm, s, post) }
@@ -156,7 +156,7 @@ internal fun PhotoWallScreen(vm: AppViewModel, s: UiState) {
 internal fun PhotoDetailScreen(vm: AppViewModel, s: UiState) {
     val post = s.wallPosts.firstOrNull { it.blobId.equals(s.photoDetailBlobId, ignoreCase = true) }
     Column(Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        BackTitleRow("Photo") { vm.photos.backToPhotoWall() }
+        BackTitleRow("Photo", onBack = { vm.goBack() })
         if (post == null) {
             Text("This photo isn't on the wall anymore.", color = MaterialTheme.colorScheme.onSurfaceVariant)
         } else {

@@ -6,7 +6,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Icon
@@ -26,29 +25,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.layout.size
 
-/** Pick a neighborhood when the family belongs to more than one. */
-@Composable
-internal fun NeighborhoodsScreen(vm: AppViewModel) {
-    Column(Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        BackTitleRow("Neighborhoods") { vm.goHouse() }
-        vm.neighborhoods().forEach { n ->
-            RoomRow(Icons.Filled.Home, n.displayLabel, n.hoodBaseUrl) { vm.openNeighborhood(n.hoodBaseUrl) }
-        }
-    }
-}
-
+/** Visits: the families in this neighborhood, and who asks to visit yours. */
 @Composable
 internal fun StreetScreen(vm: AppViewModel, s: UiState) {
     val houses = vm.hood.streetHouses()
     val context = androidx.compose.ui.platform.LocalContext.current
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = { vm.goHouse() }) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                }
-                Text(vm.hood.neighborhoodName() ?: "Street", style = MaterialTheme.typography.titleLarge)
-            }
+    Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        BackTitleRow("Visits", onBack = { vm.goBack() }) {
             IconButton(onClick = { vm.hood.loadNeighborhoodMembers() }, enabled = !s.busy) {
                 Icon(Icons.Filled.Refresh, contentDescription = "Refresh")
             }
@@ -56,7 +39,7 @@ internal fun StreetScreen(vm: AppViewModel, s: UiState) {
         s.neighborhoodMembersError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         s.streetVisitNotice?.let { Text(it, color = MaterialTheme.colorScheme.primary) }
         if (s.hostPendingVisits.isNotEmpty()) {
-            Text("Knocks at your door", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            Text("Asking to visit you", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
             for (visit in s.hostPendingVisits) {
                 Card(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -84,15 +67,15 @@ internal fun StreetScreen(vm: AppViewModel, s: UiState) {
         }
         if (houses.isEmpty()) {
             Text(
-                "No houses on this street yet. When another family joins the neighborhood, their house will appear here.",
+                "No other families yet. When one joins the neighborhood, it will appear here.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         } else {
-            // A house is not a page of its own: the neighborhood shares one
-            // Bulletin Board and Photo Wall. Visits come later (Will, Dec 25).
+            // A family is not a page of its own: the neighborhood shares one
+            // chat and its photos. Visits come later (Will, Dec 25).
             for (house in houses) {
-                // The look of a room card, but not a door: only the button answers.
+                // The look of a row that opens something, but only the button answers.
                 Column(Modifier.fillMaxWidth().glass(androidx.compose.foundation.shape.RoundedCornerShape(24.dp)).padding(14.dp)) {
                     StreetHouseCardContent(house) {
                         android.widget.Toast.makeText(context, SHORT_VISITS_SOON, android.widget.Toast.LENGTH_SHORT).show()
@@ -103,7 +86,7 @@ internal fun StreetScreen(vm: AppViewModel, s: UiState) {
     }
 }
 
-/** What a tap on a house's Visit button says until home visits exist. */
+/** What a tap on a family's Visit button says until home visits exist. */
 const val SHORT_VISITS_SOON = "Short home visits available soon"
 
 @Composable
@@ -120,7 +103,7 @@ private fun StreetHouseCardContent(house: StreetHouse, onVisit: () -> Unit) {
                     Text("Founding family", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 if (house.isYours) {
-                    Text("Your house", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
+                    Text("Your family", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
                 }
             }
         }

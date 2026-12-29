@@ -8,7 +8,7 @@ import java.io.File
 
 /**
  * Watch UI parity (brief android-watch-ui-parity): the Android
- * living-room TV card, library picker, shelf rows and player chrome
+ * TV card, library picker, shelf rows and player chrome
  * mirror iOS WatchViews.swift wording and layout. Pure helpers are
  * asserted directly; Compose wiring follows the repo's existing
  * source-assertion style (see WatchPlayerTests).
@@ -61,11 +61,11 @@ class WatchUiParityTest {
     @Test
     fun tvCardMirrorsIosCard() {
         val card = screenSection("TvCard")
-        assertTrue(card.contains("\"Living Room TV\""))
+        assertTrue(card.contains("\"Family TV\""))
         assertTrue(card.contains("\"TV is off\""))
         assertTrue(card.contains("\"Put something on\""))
         assertTrue(card.contains("\"Tap to join the TV\""))
-        assertTrue(card.contains("\"On the couch: "))
+        assertTrue(card.contains("\"Watching: "))
         assertTrue(card.contains("\"Remote: "))
         // One tappable now-playing row joins the player; the card no
         // longer duplicates the player's transport/chat controls.
@@ -84,16 +84,6 @@ class WatchUiParityTest {
         assertTrue(card.contains("\"Cancel\""))
         assertTrue(card.contains("vm.watch.turnOnTv(pickerItem)"))
         assertTrue(card.contains("WatchPickerRow"))
-    }
-
-    @Test
-    fun livingRoomPutsTvFirst() {
-        val room = screenSection("LivingRoomScreen")
-        val tv = room.indexOf("TvCard(vm, s)")
-        val photo = room.indexOf("Photo Wall")
-        val groups = room.indexOf("\"Other groups\"")
-        val shelf = room.indexOf("ShelfList(vm, s)")
-        assertTrue(tv >= 0 && photo > tv && groups > photo && shelf > groups)
     }
 
     // MARK: Picker row + player chrome

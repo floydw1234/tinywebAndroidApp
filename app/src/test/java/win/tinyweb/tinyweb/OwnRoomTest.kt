@@ -7,7 +7,7 @@ import org.junit.Test
 import win.tinyweb.wire.NodeUser
 import java.io.File
 
-/** Own-room removal (iOS commit 4ad93a0): House bedroom filter + enterBedroom self-guard. */
+/** Nobody stands in their own list of people, or can open a screen about themselves (iOS commit 4ad93a0). */
 class OwnRoomTest {
 
   private fun source(fileName: String): String {
@@ -34,60 +34,60 @@ class OwnRoomTest {
   private val members = listOf(zoe, amy, ben)
 
   @Test
-  fun bedroomListExcludesExactlyTheViewersOwnPubkey() {
-    val doors = bedroomMembers(members, ben.pubkeyHex)
+  fun peopleListExcludesExactlyTheViewersOwnPubkey() {
+    val doors = otherMembers(members, ben.pubkeyHex)
     assertEquals(listOf("cc".repeat(32), "aa".repeat(32)), doors.map { it.pubkeyHex })
     assertEquals(listOf("Zoe", "Amy"), doors.map { it.username })
     assertFalse(doors.contains(ben))
   }
 
   @Test
-  fun bedroomListExclusionIsCaseInsensitive() {
-    val doors = bedroomMembers(members, ben.pubkeyHex.uppercase())
+  fun peopleListExclusionIsCaseInsensitive() {
+    val doors = otherMembers(members, ben.pubkeyHex.uppercase())
     assertEquals(listOf(zoe, amy), doors)
-    assertTrue(isOwnBedroomMember(ben.pubkeyHex, ben.pubkeyHex.uppercase()))
-    assertTrue(isOwnBedroomMember(ben.pubkeyHex.uppercase(), ben.pubkeyHex))
+    assertTrue(isThisMember(ben.pubkeyHex, ben.pubkeyHex.uppercase()))
+    assertTrue(isThisMember(ben.pubkeyHex.uppercase(), ben.pubkeyHex))
   }
 
   @Test
-  fun bedroomListKeepsEveryoneWhenViewerNotInMemberList() {
-    assertEquals(members, bedroomMembers(members, "dd".repeat(32)))
-    assertEquals(members, bedroomMembers(members, null))
-    assertFalse(isOwnBedroomMember(ben.pubkeyHex, "dd".repeat(32)))
-    assertFalse(isOwnBedroomMember(ben.pubkeyHex, null))
+  fun peopleListKeepsEveryoneWhenViewerNotInMemberList() {
+    assertEquals(members, otherMembers(members, "dd".repeat(32)))
+    assertEquals(members, otherMembers(members, null))
+    assertFalse(isThisMember(ben.pubkeyHex, "dd".repeat(32)))
+    assertFalse(isThisMember(ben.pubkeyHex, null))
   }
 
   @Test
-  fun bedroomListFromAnotherMemberStillIncludesEveryoneElse() {
-    assertEquals(listOf(zoe, ben), bedroomMembers(members, amy.pubkeyHex))
-    assertEquals(listOf(amy, ben), bedroomMembers(members, zoe.pubkeyHex))
+  fun peopleListFromAnotherMemberStillIncludesEveryoneElse() {
+    assertEquals(listOf(zoe, ben), otherMembers(members, amy.pubkeyHex))
+    assertEquals(listOf(amy, ben), otherMembers(members, zoe.pubkeyHex))
   }
 
   @Test
   fun selfGuardMatchesOnlyTheViewer() {
-    assertTrue(isOwnBedroomMember(amy.pubkeyHex, amy.pubkeyHex))
-    assertFalse(isOwnBedroomMember(amy.pubkeyHex, ben.pubkeyHex))
-    assertFalse(isOwnBedroomMember(ben.pubkeyHex, amy.pubkeyHex))
+    assertTrue(isThisMember(amy.pubkeyHex, amy.pubkeyHex))
+    assertFalse(isThisMember(amy.pubkeyHex, ben.pubkeyHex))
+    assertFalse(isThisMember(ben.pubkeyHex, amy.pubkeyHex))
   }
 
   @Test
-  fun houseScreenRendersFilteredBedroomsWithoutOwnLabels() {
+  fun theListOfChatsHasNobodyTwice() {
     val main = screenSources()
-    assertTrue(main.contains("bedroomsForViewer(s.members, s.identity?.memberHex(), vm.choreChart.iAmHelper())"))
+    val s = UiState(members = members)
+    assertEquals(3, s.chatRows().size)
     assertFalse(main.contains("(You)"))
-    assertFalse(main.contains("Your door"))
   }
 
   @Test
-  fun enterBedroomGuardsSelfBeforeAnyStateChange() {
-    val enter = vmFunction(modelSources(), "enterBedroom")
-    val guard = enter.indexOf("isOwnBedroomMember(member.pubkeyHex, identity()?.memberHex())")
-    assertTrue("enterBedroom must guard self", guard >= 0)
-    assertTrue(enter.contains("if (isOwnBedroomMember(member.pubkeyHex, identity()?.memberHex())) return"))
+  fun openProfileGuardsSelfBeforeAnyStateChange() {
+    val enter = vmFunction(modelSources(), "openProfile")
+    val guard = enter.indexOf("isThisMember(member.pubkeyHex, identity()?.memberHex())")
+    assertTrue("openProfile must guard self", guard >= 0)
+    assertTrue(enter.contains("if (isThisMember(member.pubkeyHex, identity()?.memberHex())) return"))
     // The guard runs before the navigation/state update, so self leaves state unchanged.
-    assertTrue(guard < enter.indexOf("bedroomMember = member"))
-    assertTrue(guard < enter.indexOf("Screen.BEDROOM"))
+    assertTrue(guard < enter.indexOf("profileMember = member"))
+    assertTrue(guard < enter.indexOf("Screen.PROFILE"))
     // Another member still navigates.
-    assertTrue(enter.contains("it.copy(bedroomMember = member, screen = Screen.BEDROOM)"))
+    assertTrue(enter.contains("it.copy(profileMember = member, screen = Screen.PROFILE, cameFrom = it.screen)"))
   }
 }

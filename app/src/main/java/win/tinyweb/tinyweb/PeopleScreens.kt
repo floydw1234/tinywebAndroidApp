@@ -117,7 +117,7 @@ internal fun PersonScreen(vm: AppViewModel, s: UiState) {
     var pendingFledgling by remember { mutableStateOf(false) }
     val target = s.familyRoles.firstOrNull { it.memberHex.equals(s.monitoringPersonHex, ignoreCase = true) }
     Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        BackTitleRow(vm.memberDisplayName(s.monitoringPersonHex)) { vm.goSettings() }
+        BackTitleRow(vm.memberDisplayName(s.monitoringPersonHex), onBack = { vm.goBack() })
         if (target == null) {
             Text("This person is no longer in the list.", style = MaterialTheme.typography.bodyMedium)
         } else {

@@ -32,12 +32,12 @@ class GameRoomRedesignTest {
   @Test
   fun gameRoomOrdersSectionsMostAliveFirst() {
     val room = screenSection("GameRoomScreen")
-    val table = room.indexOf("\"On the table\"")
-    val shelf = room.indexOf("\"Game shelf\"")
-    val group = room.indexOf("\"Group events\"")
-    val picker = room.indexOf("\"What is the cup played at?\"")
+    val table = room.indexOf("\"Your games\"")
+    val shelf = room.indexOf("\"Start a game\"")
+    val group = room.indexOf("\"For the whole family\"")
+    val picker = room.indexOf("\"Which game is the tournament?\"")
     val trophy = room.indexOf("TrophyShelf(vm, s)")
-    val lobby = room.indexOf("\"Voice lobby\"")
+    val lobby = room.indexOf("\"Talk while you play\"")
     assertTrue(table >= 0 && shelf > table && group > shelf && picker > group && trophy > picker && lobby > trophy)
   }
 
@@ -59,7 +59,7 @@ class GameRoomRedesignTest {
     ).forEach { assertTrue(tiles.contains(it)) }
     assertFalse(tiles.contains("charades"))
     val room = screenSection("GameRoomScreen")
-    assertTrue(room.contains("\"Tap one to set it out\""))
+    assertTrue(room.contains("\"Tap one to pick who plays\""))
     assertFalse(room.contains("\"Set out"))
     assertFalse(room.contains("Set out "))
   }
@@ -79,9 +79,10 @@ class GameRoomRedesignTest {
     assertTrue(room.contains("\"Family cup\""))
     assertTrue(room.contains("\"Trivia night\""))
     assertTrue(room.contains("\"Group quiz\""))
-    assertTrue(room.contains("clickable { pickingTournamentKind = true }"))
-    assertTrue(room.contains("clickable { pickingFor = \"trivia\" }"))
-    assertTrue(room.contains("RoundedCornerShape(16.dp)"))
+    assertTrue(room.contains("{ pickingTournamentKind = true }"))
+    assertTrue(room.contains("{ pickingFor = \"trivia\" }"))
+    // What a tap opens comes over the screen, not below the games.
+    assertTrue(room.contains("if (pickingTournamentKind || kind != null) Dialog("))
   }
 
   @Test
@@ -91,15 +92,15 @@ class GameRoomRedesignTest {
     assertTrue(compact.contains("vm.games.openTrophyShelf()"))
     assertFalse(compact.contains("recentResults"))
     val data = screenSection("trophyShelfData")
-    assertTrue(data.contains("leads the family cup"))
+    assertTrue(data.contains("has the most wins"))
     val detail = screenSection("TrophyShelfDetailScreen")
     assertTrue(detail.contains("data.lines"))
     assertTrue(detail.contains("data.recentResults"))
-    assertTrue(detail.contains("vm.games.backToRoom()"))
+    assertTrue(detail.contains("vm.goBack()"))
     val vm = source("GamesController.kt")
     assertTrue(vm.contains("fun openTrophyShelf()"))
     assertTrue(vm.contains("Screen.TROPHY_SHELF"))
-    assertTrue(source("Navigation.kt").contains("Screen.TROPHY_SHELF -> BackAction.OpenGameRoom"))
+    assertTrue(source("Navigation.kt").contains("Screen.TROPHY_SHELF -> BackAction.Show(Screen.GAMES)"))
   }
 
   @Test
@@ -107,11 +108,11 @@ class GameRoomRedesignTest {
     val room = screenSection("GameRoomScreen")
     assertTrue(room.contains("hasJoinedLobbyOnce"))
     assertTrue(room.contains("if (!hasJoinedLobbyOnce)"))
-    assertTrue(room.contains("Step in and talk while you play — a standing room, not a call. It never rings anyone."))
+    assertTrue(room.contains("Join, and talk with whoever else has joined. It isn't a call, so it never rings anyone."))
     assertTrue(room.contains("GameRoomLobbyBar(vm, s)"))
     val bar = screenSection("GameRoomLobbyBar")
-    assertTrue(bar.contains("\"Quiet right now\""))
-    assertTrue(bar.contains("\"In the lobby:"))
+    assertTrue(bar.contains("\"Nobody is here right now\""))
+    assertTrue(bar.contains("\"Here now:"))
     assertTrue(bar.contains("Text(\"Join\")"))
     assertTrue(bar.contains("vm.lobby.joinLobby()"))
     assertFalse(bar.contains("joinGroupCall"))
@@ -146,19 +147,19 @@ class GameRoomRedesignTest {
     val main = screenSources()
     assertTrue(main.contains("if (showsGroupCallOverlay(s)) GroupCallOverlay(vm, s)"))
     val bar = screenSection("LobbyBar")
-    assertTrue(bar.contains("\"In the voice lobby\""))
+    assertTrue(bar.contains("\"You're talking\""))
     assertTrue(bar.contains("\"Unmute\" else \"Mute\""))
     assertTrue(bar.contains("\"Leave\""))
     assertFalse(bar.contains("Show call"))
     assertFalse(bar.contains("setGroupCallMinimized(false)"))
     val roomBar = screenSection("GameRoomLobbyBar")
-    assertTrue(roomBar.contains("\"Someone is in the lobby\""))
-    assertTrue(roomBar.contains("\"In the lobby:"))
+    assertTrue(roomBar.contains("\"Someone is here\""))
+    assertTrue(roomBar.contains("\"Here now:"))
     // The in-lobby bar carries the audio-route selector and the
     // named occupant line; it never reopens a call surface.
     assertTrue(bar.contains("lobbyRouteLabel(s.lobbyAudioRoute)"))
     assertTrue(bar.contains("vm.lobby.setLobbyAudioRoute(route)"))
-    assertTrue(bar.contains("\"In the lobby:"))
+    assertTrue(bar.contains("\"Here now:"))
     val vm = modelSources()
     assertTrue(vm.contains("fun setLobbyAudioRoute"))
     assertTrue(vm.contains("lobbySession.setAudioRoute"))

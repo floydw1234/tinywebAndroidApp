@@ -4,12 +4,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.ui.Alignment
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
@@ -46,7 +40,7 @@ private fun trophyShelfData(s: UiState): TrophyShelfData {
         s.members.firstOrNull { it.pubkeyHex.equals(hex, ignoreCase = true) }?.username ?: "Someone"
     val leader = totals.maxByOrNull { it.value }
     val leaderLine = if (leader != null && leader.value > 0) {
-        "🏆 ${nameOf(leader.key)} leads the family cup — ${leader.value} wins"
+        "${nameOf(leader.key)} has the most wins: ${leader.value}"
     } else null
     val lines = byKind.toSortedMap().map { (kind, board) ->
         kind to board.entries.sortedByDescending { it.value }
@@ -56,7 +50,7 @@ private fun trophyShelfData(s: UiState): TrophyShelfData {
         val w = g.winnerHex
         if (w != null) {
             val loser = g.players.firstOrNull { !it.equals(w, ignoreCase = true) }
-            "${gameKindTitle(g.gameKind)} — ${nameOf(w)} beat ${loser?.let { nameOf(it) } ?: "the table"}"
+            "${gameKindTitle(g.gameKind)} — ${nameOf(w)} beat ${loser?.let { nameOf(it) } ?: "the others"}"
         } else {
             "${gameKindTitle(g.gameKind)} — a draw"
         }
@@ -64,14 +58,14 @@ private fun trophyShelfData(s: UiState): TrophyShelfData {
     return TrophyShelfData(leaderLine, lines, recentResults)
 }
 
-/** Compact trophy card in the Game Room: the leader line and See all only (iOS `trophySection`). */
+/** Compact card in TV & games: the leader line and See all only (iOS `trophySection`). */
 @Composable
 internal fun TrophyShelf(vm: AppViewModel, s: UiState) {
     val finished = s.games.filter { it.finished && it.gameKind != "telephone" }
     if (finished.isEmpty()) return
     val data = trophyShelfData(s)
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text("Trophy shelf", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+        SectionTitle("Wins")
         Column(
             Modifier.fillMaxWidth().glass(RoundedCornerShape(20.dp)).padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -82,12 +76,7 @@ internal fun TrophyShelf(vm: AppViewModel, s: UiState) {
     }
 }
 
-/**
- * Full trophy shelf: standings and recent results, one tap
- * down from the compact card in the Game Room. Content is the
- * existing rendering, moved unchanged from the room
- * (iOS `TrophyShelfDetailView`).
- */
+/** Wins: standings and recent results, one tap down from the compact card (iOS `TrophyShelfDetailView`). */
 @Composable
 internal fun TrophyShelfDetailScreen(vm: AppViewModel, s: UiState) {
     val data = trophyShelfData(s)
@@ -95,13 +84,10 @@ internal fun TrophyShelfDetailScreen(vm: AppViewModel, s: UiState) {
         Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = { vm.games.backToRoom() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
-            Text("Trophy shelf", style = MaterialTheme.typography.titleLarge)
-        }
+        BackTitleRow("Wins", onBack = { vm.goBack() })
         data.leaderLine?.let { Text(it, fontWeight = FontWeight.SemiBold) }
         for ((kind, text) in data.lines) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Column(Modifier.fillMaxWidth()) {
                 Text(gameKindTitle(kind))
                 Text(text, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }

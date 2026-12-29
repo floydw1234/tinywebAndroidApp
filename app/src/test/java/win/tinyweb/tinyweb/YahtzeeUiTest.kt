@@ -22,7 +22,7 @@ class YahtzeeUiTest {
     val main = screenSources()
     assertTrue(main.contains("GameShelfTile(\"yahtzee\", \"Yahtzee\", \"2–6 players · 20 min\")"))
     assertTrue(main.contains("\"yahtzee\" -> \"Yahtzee\""))
-    assertTrue(main.contains("Who's rolling? Pick at least one other player — up to six can sit at the table."))
+    assertTrue(main.contains("Who's rolling? Pick at least one other player — up to six can play."))
     assertTrue(main.contains("\"Start Yahtzee\""))
     assertTrue(main.contains("vm.games.setOutYahtzee(chosen)"))
     assertTrue(main.contains("\"yahtzee\" -> YahtzeeBoard(vm, s, g)"))

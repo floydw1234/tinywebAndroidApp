@@ -11,18 +11,18 @@ import win.tinyweb.wire.Tournament
 import win.tinyweb.wire.YahtzeeStatus
 
 /**
- * What still needs this person, room by room: the dots in the House
- * and on the items inside each room. Worked out from what the phone
+ * What still needs this person: the numbers on the tabs, the dots on the
+ * way to each thing and on the thing itself. Worked out from what the phone
  * already holds, every time it changes, with nothing remembered as
  * "seen": a dot stays while the thing still needs them and goes the
  * moment it does not (the move is made, the request answered, the
- * answer sent, the chore confirmed). The room's dot and the items'
- * dots read the same lists, so they always agree.
+ * answer sent, the chore confirmed). They all read the same lists, so
+ * they always agree.
  */
 data class Attention(
     /** Games on the table where the next move is this person's (lowercase game ids). */
     val gamesOnYourTurn: Set<String> = emptySet(),
-    /** People asking to join the family through the code now shown at the Front Door, for someone who may let them in. */
+    /** People asking to join the family through the code now shown in Add someone, for someone who may let them in. */
     val joinRequests: List<PendingInfo> = emptyList(),
     /** Neighborhood invitations this family has yet to accept or decline (invite ids). */
     val neighborhoodInvites: Set<String> = emptySet(),
@@ -33,9 +33,11 @@ data class Attention(
     /** Chores marked done that wait for this person to confirm (chore ids). */
     val choresToConfirm: Set<String> = emptySet(),
 ) {
-    val gameRoom: Boolean get() = gamesOnYourTurn.isNotEmpty()
-    val frontDoor: Boolean get() = joinRequests.isNotEmpty() || neighborhoodInvites.isNotEmpty() || familiesToApprove.isNotEmpty()
-    val kitchen: Boolean get() = unansweredEvents.isNotEmpty() || choresToConfirm.isNotEmpty()
+    /** How many things wait in a tab: the number on it. */
+    val calendar: Int get() = unansweredEvents.size + choresToConfirm.size
+    val games: Int get() = gamesOnYourTurn.size
+    val more: Int get() = joinRequests.size + neighborhoodInvites.size + familiesToApprove.size
+    val neighborhoods: Boolean get() = neighborhoodInvites.isNotEmpty() || familiesToApprove.isNotEmpty()
 
     fun isYourTurn(game: FoldedGame): Boolean = game.gameIdHex.lowercase() in gamesOnYourTurn
     fun isAskingToJoin(pendingKey: String?): Boolean =
@@ -108,7 +110,7 @@ data class Attention(
          * Requests to join that this person can answer now: they may let
          * people in, the request is still pending and unexpired, and it
          * came through the family's code that is still good (one from an
-         * older code can no longer be let in from the Front Door).
+         * older code can no longer be let in from Add someone).
          */
         fun joinRequestsForMe(
             rows: List<PendingInfo>,

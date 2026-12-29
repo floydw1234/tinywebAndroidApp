@@ -50,8 +50,8 @@ class NameStepSheetTest {
     @Test
     fun enrolledFrontDoorAndAddFamilyScansAlsoShowSheetOnSameScreen() {
         val join = EntryRoute.Join("https://home.tinyweb.win", "invite-code")
-        val frontDoor = enrolledState(Screen.FRONT_DOOR).withScannedEntryRoute(join)
-        assertEquals(Screen.FRONT_DOOR, frontDoor.screen)
+        val frontDoor = enrolledState(Screen.ADD_SOMEONE).withScannedEntryRoute(join)
+        assertEquals(Screen.ADD_SOMEONE, frontDoor.screen)
         assertTrue(frontDoor.showsNameStepSheet())
         assertEquals("invite-code", frontDoor.scannedJoinInvite)
 
@@ -107,7 +107,7 @@ class NameStepSheetTest {
 
     @Test
     fun systemBackDismissesSheetBeforeLeavingScreen() {
-        val shown = enrolledState(Screen.FRONT_DOOR)
+        val shown = enrolledState(Screen.ADD_SOMEONE)
             .withScannedEntryRoute(EntryRoute.Setup("https://home.tinyweb.win"))
         assertEquals(BackAction.ClearEntryRoute, backActionFor(shown))
     }

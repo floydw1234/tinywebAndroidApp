@@ -256,7 +256,7 @@ class CapabilitiesModelTest {
         answers["/a/family/roles"] = roles("founder")
         boxSays(true)
         val model = phone().current.value
-        model.openFrontDoor()
+        model.openAddSomeone()
         eventually("loaded") { Capability.INVITE in model.state.value.remoteAddCan }
         eventually("not busy") { !model.state.value.isRemoteInviteBusy }
         eventually("waiting invite asked for") { server.asked.contains("GET /a/enroll/remote-invite") }

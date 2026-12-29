@@ -193,7 +193,7 @@ class CallsModelTest {
         on { model.groupCalls.joinGroupCall(group) }
         assertEquals("Finish your current call before joining a group call.", state.groupCallError)
         on { model.lobby.joinLobby() }
-        assertEquals("Finish your current call before joining the voice lobby.", state.lobbyError)
+        assertEquals("Finish your current call before joining the talk.", state.lobbyError)
         on { model.calls.startCall(NodeUser(bea.memberHex(), "Bea"), video = false) }
         assertEquals("You are already in a call.", state.callError)
         on { model.calls.clearCallError() }
@@ -206,7 +206,7 @@ class CallsModelTest {
         on { model.groupCalls.startGroupCall(group) }
         eventually("in the call") { state.inGroupCall }
         on { model.lobby.joinLobby() }
-        assertEquals("Finish your group call before joining the voice lobby.", state.lobbyError)
+        assertEquals("Finish your group call before joining the talk.", state.lobbyError)
         on { model.groupCalls.startGroupCall(group) }
         assertEquals("You are already in a group call.", state.groupCallError)
         assertEquals(1, groupNotes().size)
@@ -376,7 +376,7 @@ class CallsModelTest {
         on { model.lobby.refreshLobbyPresence() }
         eventually("listed") { state.lobbyOccupants.isNotEmpty() }
         on { model.lobby.joinLobby() }
-        assertTrue(state.lobbyError!!.startsWith("The voice lobby is full"))
+        assertTrue(state.lobbyError!!.startsWith("The talk is full"))
         assertTrue(lobbySteps().isEmpty())
     }
 

@@ -1,8 +1,6 @@
 package win.tinyweb.tinyweb
 
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -11,9 +9,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.ChevronRight
-import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Tv
@@ -24,7 +20,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.OutlinedTextField
@@ -46,7 +41,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.graphics.Color
-import win.tinyweb.wire.Hex
 import win.tinyweb.wire.Capability
 
 /**
@@ -57,7 +51,7 @@ import win.tinyweb.wire.Capability
  * sends the signed tombstone the box's DELETE route requires.
  */
 @Composable
-private fun ShelfList(vm: AppViewModel, s: UiState) {
+internal fun ShelfList(vm: AppViewModel, s: UiState) {
     var addTitle by remember { mutableStateOf("") }
     var addKind by remember { mutableStateOf("movie") }
     var addShow by remember { mutableStateOf("") }
@@ -72,24 +66,24 @@ private fun ShelfList(vm: AppViewModel, s: UiState) {
     }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("On the shelf", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+            Text("Movies and shows", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
             IconButton(onClick = { vm.watch.loadWatch() }, enabled = !s.busy) { Icon(Icons.Filled.Refresh, contentDescription = "Refresh") }
         }
         Text(
-            "Everything on the shelf is watched together on the TV.",
+            "These play on the family's TV, for everyone together.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         s.watchWarning?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         if (s.watchItems.isEmpty() && s.watchWarning == null) {
-            Text("Nothing on the shelf yet — add a video below, or use the family web page.")
+            Text("Nothing here yet. Add a video below, or on the family web page.")
         }
         s.watchItems.forEach { item ->
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 WatchPickerRow(s, item, onClick = null, contentColor = MaterialTheme.colorScheme.onSurface)
                 if (Capability.DELETE in item.can) TextButton(onClick = { vm.watch.deleteWatchItem(item) }, enabled = !s.busy) {
                     Icon(Icons.Filled.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Text("Delete from shelf", modifier = Modifier.padding(start = 6.dp))
+                    Text("Delete", modifier = Modifier.padding(start = 6.dp))
                 }
                 HorizontalDivider()
             }
@@ -127,8 +121,8 @@ private fun ShelfList(vm: AppViewModel, s: UiState) {
 }
 
 /**
- * The one living-room TV, mirroring iOS TVCardView (WatchViews.swift):
- * a glass card, "Living Room TV" header with the status word, and —
+ * The family's one TV, mirroring iOS TVCardView (WatchViews.swift):
+ * a glass card, "Family TV" header with the status word, and —
  * when on — one tappable row (landscape poster, title, position,
  * remote holder, couch names) that joins the player. When off, the
  * single "Put something on" button opens the library picker. All
@@ -136,7 +130,7 @@ private fun ShelfList(vm: AppViewModel, s: UiState) {
  * on iOS; nothing is duplicated on this card.
  */
 @Composable
-private fun TvCard(vm: AppViewModel, s: UiState) {
+internal fun TvCard(vm: AppViewModel, s: UiState) {
     val tv = s.tvState
     val names = remember(s.members) { s.members.associate { it.pubkeyHex.lowercase() to it.username } }
     fun nameOf(hex: String) = names[hex.lowercase()] ?: hex.take(8)
@@ -152,7 +146,7 @@ private fun TvCard(vm: AppViewModel, s: UiState) {
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Icon(Icons.Filled.Tv, contentDescription = null, modifier = Modifier.size(24.dp))
-            Text("Living Room TV", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+            Text("Family TV", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
             if (on) {
                 Text(
                     tvStatusLabel(standingBy, tv!!.status),
@@ -185,7 +179,7 @@ private fun TvCard(vm: AppViewModel, s: UiState) {
                     }
                 }
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Text(item?.title ?: "On TV", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold, maxLines = 2)
+                    Text(item?.title ?: "On TV", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold)
                     if (standingBy) {
                         Text(tvStandingByText(item?.title), style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
@@ -196,8 +190,8 @@ private fun TvCard(vm: AppViewModel, s: UiState) {
                     Text("Remote: ${nameOf(tv!!.remoteMemberHex)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     if (s.couchSeats.isNotEmpty()) {
                         Text(
-                            "On the couch: ${s.couchSeats.joinToString(", ") { nameOf(it.memberHex) }}",
-                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2,
+                            "Watching: ${s.couchSeats.joinToString(", ") { nameOf(it.memberHex) }}",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 }
@@ -219,93 +213,10 @@ private fun TvCard(vm: AppViewModel, s: UiState) {
                 TextButton(onClick = { showPicker = false }) { Text("Cancel") }
                 Text("Put on the TV", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
             }
-            if (s.watchItems.isEmpty()) Text("Nothing on the shelf yet — add a video from the shelf below.")
+            if (s.watchItems.isEmpty()) Text("Nothing here yet. Add a video under Movies and shows first.")
             s.watchItems.forEach { pickerItem ->
                 WatchPickerRow(s, pickerItem, onClick = { showPicker = false; vm.watch.turnOnTv(pickerItem) }, contentColor = MaterialTheme.colorScheme.onSurface)
             }
         }
-    }
-}
-
-@Composable
-internal fun LivingRoomScreen(vm: AppViewModel, s: UiState) {
-    val apps = s.enabledApps
-    fun appOn(name: String) = apps == null || name in apps
-    Column(Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        BackTitleRow(ClanSpaces.livingRoomTitle(vm.isClan())) { vm.goHouse() }
-        // iOS LivingRoomView order: the TV first, then the photo
-        // wall, the other groups, and the family bulletin.
-        // Watch/TV stays home in this slice (P5 report).
-        if (ClanSpaces.showsWatchTv(vm.isClan())) TvCard(vm, s)
-        // Private chats belong to the family's own Living Room; the
-        // neighborhood Bulletin Board is a group space and lists none.
-        if (ClanSpaces.showsDirectChats(vm.isClan()) && appOn("messages") && s.conversations.isNotEmpty()) {
-            Text("Direct", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-            s.conversations.sortedByDescending { it.lastMessageTimestamp }.forEach { conv ->
-                val partnerHex = Hex.encode(conv.partnerPubkey)
-                val name = s.members.firstOrNull { it.pubkeyHex.equals(partnerHex, ignoreCase = true) }?.username
-                    ?: partnerHex.take(8) + "…"
-                Card(onClick = { vm.chats.openDirectChatByHex(partnerHex) }, modifier = Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(name, fontWeight = FontWeight.SemiBold)
-                        val preview = conversationLastMessagePreviewText(conv.lastMessagePreview)
-                        Text(
-                            preview ?: "Encrypted message · ${fmtTime(conv.lastMessageTimestamp)}",
-                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        val unread = s.badges[partnerHex.lowercase()] ?: 0
-                        if (unread > 0) {
-                            Text("$unread new", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
-                        }
-                    }
-                }
-            }
-        }
-        if (appOn("photos")) {
-            GlassRoomCard(onClick = { vm.photos.openPhotoWall() }, modifier = Modifier.fillMaxWidth()) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Icon(Icons.Filled.CameraAlt, contentDescription = null, modifier = Modifier.size(28.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text("Photo Wall", fontWeight = FontWeight.SemiBold)
-                        if (s.unseenPhotoCount > 0) Text("${s.unseenPhotoCount} new", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
-                    }
-                    Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
-        }
-        s.bulletin?.let { b ->
-            // The group chat is a tile like the photo wall
-            // (Dec 22, 2026), not a chat shown on this screen:
-            // tapping it opens the one chat surface
-            // (ChatsController.openGroupChat -> Screen.CHAT).
-            // The tile carries the same unread count the house
-            // card shows (s.badges, cleared by openGroupChat).
-            GlassRoomCard(onClick = { vm.chats.openGroupChat(b) }, modifier = Modifier.fillMaxWidth()) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = null, modifier = Modifier.size(28.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(ClanSpaces.bulletinLabel(vm.isClan(), b.name), fontWeight = FontWeight.SemiBold)
-                        Text(if (vm.isClan()) "Everyone in the neighborhood" else "Everyone in the family")
-                        val unread = s.badges[b.groupIdHex.lowercase()] ?: 0
-                        if (unread > 0) Text("$unread new", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
-                    }
-                    Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
-            // No voice lobby in the living room (William,
-            // Nov 20, 2026): the lobby lives in the game
-            // room only. The bulletin tile above opens chat.
-        } ?: Text(if (vm.isClan()) "No group chat yet. The neighborhood's box sets it up, and it will appear here once it's ready." else "No family chat yet. Your family box sets it up, and it will appear here once it's ready.")
-        Text("Other groups", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-        s.groups.filter { it.groupIdHex != s.bulletin?.groupIdHex }.forEach { g ->
-            Card(onClick = { vm.chats.openGroupChat(g) }, modifier = Modifier.fillMaxWidth()) { Column(Modifier.padding(14.dp)) {
-                Text(g.name, fontWeight = FontWeight.SemiBold); Text("${g.membersHex.size} members")
-                val unread = s.badges[g.groupIdHex.lowercase()] ?: 0
-                if (unread > 0) Text("$unread new", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
-                s.groupCallSummaries[g.groupIdHex.lowercase()]?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-            } }
-        }
-        if (s.groups.isEmpty()) Text("No group conversations yet.")
-        if (ClanSpaces.showsWatchTv(vm.isClan())) ShelfList(vm, s)
     }
 }

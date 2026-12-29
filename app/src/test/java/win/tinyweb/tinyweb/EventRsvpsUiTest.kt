@@ -4,7 +4,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
 
-/** Kitchen RSVP wiring: section in the event card, state refresh, posting. */
+/** RSVP wiring: section in the event card, state refresh, posting. */
 class EventRsvpsUiTest {
 
   private fun source(fileName: String): String {
@@ -36,9 +36,8 @@ class EventRsvpsUiTest {
   }
 
   @Test
-  fun kitchenEventCardShowsAnswerSection() {
-    val kitchen = screenSection("KitchenScreen")
-    assertTrue(kitchen.contains("EventRsvpSection"))
+  fun eventCardShowsAnswerSection() {
+    assertTrue(screenSection("Events").contains("EventRsvpSection"))
     val rsvp = screenSection("EventRsvpSection")
     assertTrue(rsvp.contains("\"Going\""))
     assertTrue(rsvp.contains("\"Not going\""))

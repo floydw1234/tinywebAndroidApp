@@ -69,7 +69,7 @@ class RemoteInviteUiTest {
         assertTrue(vm.contains("That link does not say where the family box is. Paste the whole link and try again."))
         // Redeem enrolls automatically: a fresh enrolled family lands on the House.
         assertTrue(vm.contains("joiner.copy(enrolled = true, nodeBaseUrl = nodeBase)"))
-        assertTrue(vm.contains("screen = Screen.HOUSE"))
+        assertTrue(vm.contains("screen = Screen.CHATS"))
     }
 
     @Test

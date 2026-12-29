@@ -26,9 +26,9 @@ class GroupCallTest {
 
     @Test fun systemBackNeverLeavesAGroupCall() {
         assertEquals(BackAction.Ignore, backActionFor(UiState(screen = Screen.CHAT, inGroupCall = true)))
-        assertEquals(BackAction.Ignore, backActionFor(UiState(screen = Screen.LIVING_ROOM, inGroupCall = true)))
+        assertEquals(BackAction.Ignore, backActionFor(UiState(screen = Screen.PROFILE, inGroupCall = true)))
         // Without a live group call the normal up-one-level rule stands.
-        assertEquals(BackAction.GoHouse, backActionFor(UiState(screen = Screen.LIVING_ROOM)))
+        assertEquals(BackAction.Show(Screen.CHATS), backActionFor(UiState(screen = Screen.PROFILE)))
     }
 
     @Test fun viewModelPostsNotesAndRunsPairwiseMesh() {

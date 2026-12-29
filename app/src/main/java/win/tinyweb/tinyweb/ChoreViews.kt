@@ -48,7 +48,7 @@ internal fun ChoreChartSection(vm: AppViewModel, s: UiState) {
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Chore chart", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                Text("Chores", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                 if (Capability.MANAGE in s.choresCan) {
                     TextButton(onClick = { vm.choreChart.clearChoreNotice(); showAddChore = true }) { IconText(Icons.Filled.Add, "Add a chore") }
                 }
@@ -58,9 +58,9 @@ internal fun ChoreChartSection(vm: AppViewModel, s: UiState) {
                 s.choresError != null && s.chores.isEmpty() ->
                     Text("Chores couldn't load: ${s.choresError}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
                 s.chores.isEmpty() ->
-                    Text("No chores yet — the chart is clear.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("No chores yet.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 else -> {
-                    s.choresError?.let { Text("Couldn't refresh the chart: $it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+                    s.choresError?.let { Text("Couldn't refresh the chores: $it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
                     s.chores.forEachIndexed { index, chore ->
                         ChoreRow(vm, s, chore, toConfirm = attention.awaitsConfirmation(chore))
                         if (index != s.chores.lastIndex) HorizontalDivider()

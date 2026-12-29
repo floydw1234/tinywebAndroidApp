@@ -11,11 +11,11 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -270,6 +271,7 @@ private fun applyTrackSelection(player: androidx.media3.exoplayer.ExoPlayer, typ
  * AppViewModel funnels; track selection, volume and brightness are
  * per-device and never published.
  */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 fun TvPlayerScreen(vm: AppViewModel, s: UiState) {
     val item = s.tvPlayerItem
@@ -277,8 +279,8 @@ fun TvPlayerScreen(vm: AppViewModel, s: UiState) {
     if (item == null || tv == null || !tv.isOn) {
         Column(Modifier.fillMaxSize().background(Color.Black).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = { vm.watch.closeTvPlayer() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Color.White) }
-                Text("Living Room", style = MaterialTheme.typography.titleLarge, color = Color.White)
+                IconButton(onClick = { vm.goBack() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Color.White) }
+                Text(AppTab.GAMES.title, style = MaterialTheme.typography.titleLarge, color = Color.White)
             }
             Text("The TV is off.", color = Color.White)
         }
@@ -612,16 +614,16 @@ fun TvPlayerScreen(vm: AppViewModel, s: UiState) {
                     ) {
                         ChromeRoundButton(Icons.Filled.Close, "Close") { vm.watch.closeTvPlayer() }
                         Column(Modifier.weight(1f)) {
-                            Text(item.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = Color.White, maxLines = 1)
+                            Text(item.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = Color.White, maxLines = 3)
                             if (item.kind == "episode") {
-                                Text(watchEpisodeLine(item.showTitle, item.season, item.episode), style = MaterialTheme.typography.bodySmall, color = Color.White.copy(alpha = 0.7f), maxLines = 1)
+                                Text(watchEpisodeLine(item.showTitle, item.season, item.episode), style = MaterialTheme.typography.bodySmall, color = Color.White.copy(alpha = 0.7f), maxLines = 3)
                             }
                             Text(
                                 if (standingBy) tvStandingByText(item.title) else tvStatusLabel(standingBy, tv.status),
                                 style = MaterialTheme.typography.bodySmall, color = Color.White.copy(alpha = 0.7f),
                             )
                         }
-                        ChromeRoundButton(Icons.Filled.Chat, "Couch chat") { note(); chrome = chrome.setChatOpen(!chrome.isChatOpen, System.currentTimeMillis()) }
+                        ChromeRoundButton(Icons.Filled.Chat, "Chat") { note(); chrome = chrome.setChatOpen(!chrome.isChatOpen, System.currentTimeMillis()) }
                         ChromeRoundButton(Icons.Filled.LockOpen, "Lock gestures") { chrome = chrome.setLocked(true, System.currentTimeMillis()) }
                     }
                     // Pending remote request banner, under the top bar.
@@ -673,7 +675,7 @@ fun TvPlayerScreen(vm: AppViewModel, s: UiState) {
                         )
                     }
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text(formatTvPosition(seekSeconds.toLong()), style = MaterialTheme.typography.bodySmall, color = Color.White, modifier = Modifier.width(52.dp))
+                        Text(formatTvPosition(seekSeconds.toLong()), style = MaterialTheme.typography.bodySmall, color = Color.White, modifier = Modifier.widthIn(min = 52.dp))
                         Box(Modifier.weight(1f)) {
                             CapsuleSeekBar(
                                 valueSeconds = seekSeconds, runtimeSeconds = runtimeDouble, bufferedSeconds = bufferedSeconds,
@@ -684,8 +686,10 @@ fun TvPlayerScreen(vm: AppViewModel, s: UiState) {
                         }
                         Text(formatTvRemaining(seekSeconds.toLong(), runtimeSeconds), style = MaterialTheme.typography.bodySmall, color = Color.White)
                     }
-                    // Transport row.
-                    if (iHoldRemote) {
+                    // The playing buttons and the menus: at the two ends of
+                    // one line on a phone held sideways, else one under the
+                    // other. Side by side they are wider than a phone.
+                    if (iHoldRemote) FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                             IconButton(onClick = { skipBy(-10L, forward = false) }) { Icon(Icons.Filled.Replay10, contentDescription = "-10s", tint = Color.White, modifier = Modifier.size(30.dp)) }
                             PlayerRoundButton(
@@ -694,7 +698,8 @@ fun TvPlayerScreen(vm: AppViewModel, s: UiState) {
                                 onClick = { note(); vm.watch.tvPlayPause(player.currentPosition / 1000) },
                             )
                             IconButton(onClick = { skipBy(30L, forward = true) }) { Icon(Icons.Filled.Forward30, contentDescription = "+30s", tint = Color.White, modifier = Modifier.size(30.dp)) }
-                            Spacer(Modifier.weight(1f))
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
                             val currentSpeed = TvMath.playbackRateEffective(tv.playbackRate)
                             Box {
                                 TextButton(onClick = { note(); speedOpen = true }) {
@@ -763,9 +768,9 @@ fun TvPlayerScreen(vm: AppViewModel, s: UiState) {
                             }
                         }
                     } else {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Text("Remote: ${nameOf(tv.remoteMemberHex)}", style = MaterialTheme.typography.bodySmall, color = Color.White.copy(alpha = 0.85f), modifier = Modifier.weight(1f))
-                            if (Capability.TAKE_REMOTE in tv.can) {
+                        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("Remote: ${nameOf(tv.remoteMemberHex)}", style = MaterialTheme.typography.bodySmall, color = Color.White.copy(alpha = 0.85f), modifier = Modifier.align(Alignment.CenterVertically))
+                            if (Capability.TAKE_REMOTE in tv.can) Row(verticalAlignment = Alignment.CenterVertically) {
                                 ChromePill(Icons.Filled.SwapHoriz, "Take the remote") { note(); vm.watch.takeRemote() }
                                 Box {
                                     IconButton(onClick = { note(); overflowOpen = true }) { Icon(Icons.Filled.MoreVert, contentDescription = "More", tint = Color.White) }
@@ -780,16 +785,13 @@ fun TvPlayerScreen(vm: AppViewModel, s: UiState) {
                     }
                     // Compact couch row.
                     if (s.couchSeats.isNotEmpty()) {
-                        Row(
-                            Modifier.horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
-                        ) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             s.couchSeats.forEach { seat ->
                                 Row(
-                                    Modifier.clip(CircleShape).background(Color.White.copy(alpha = 0.14f)).padding(horizontal = 9.dp, vertical = 5.dp),
+                                    Modifier.clip(RoundedCornerShape(16.dp)).background(Color.White.copy(alpha = 0.14f)).padding(horizontal = 9.dp, vertical = 5.dp),
                                     horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    Text(nameOf(seat.memberHex), style = MaterialTheme.typography.bodySmall, color = Color.White)
+                                    Text(nameOf(seat.memberHex), style = MaterialTheme.typography.bodySmall, color = Color.White, modifier = Modifier.weight(1f, fill = false))
                                     if (seat.memberHex.equals(tv.remoteMemberHex, ignoreCase = true)) {
                                         Text("remote", style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.65f))
                                     }
@@ -818,7 +820,7 @@ fun TvPlayerScreen(vm: AppViewModel, s: UiState) {
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Couch chat", fontWeight = FontWeight.SemiBold, color = Color.White, modifier = Modifier.weight(1f))
+                    Text("Chat", fontWeight = FontWeight.SemiBold, color = Color.White, modifier = Modifier.weight(1f))
                     IconButton(onClick = { chrome = chrome.setChatOpen(false, System.currentTimeMillis()) }) {
                         Icon(Icons.Filled.Close, contentDescription = "Close chat", tint = Color.White)
                     }

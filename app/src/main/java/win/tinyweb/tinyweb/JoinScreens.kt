@@ -19,7 +19,6 @@ import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -28,7 +27,6 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -51,7 +49,7 @@ internal fun ScannerScreen(vm: AppViewModel) {
         androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
     ) { granted -> cameraGranted = granted; denied = !granted }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        BackTitleRow("Scan a code") { vm.joining.closeScanner() }
+        BackTitleRow("Scan a code", onBack = { vm.goBack() })
         if (denied) {
             Text("TinyWeb needs the camera to scan codes. Open Settings, tap Apps, TinyWeb, Permissions, allow Camera, then try again.", color = MaterialTheme.colorScheme.error)
         }
@@ -124,7 +122,7 @@ internal fun FirstRunScreen(vm: AppViewModel, s: UiState) {
             ScannedNameStepContent(vm, s)
         }
         if (joiningByLink) RemoteJoinCard(vm, s)
-        if (s.screen == Screen.ADD_FAMILY) IconPillButton(Icons.AutoMirrored.Filled.ArrowBack, "Back", onClick = { vm.goHouse() }, modifier = Modifier.fillMaxWidth())
+        if (s.screen == Screen.ADD_FAMILY) IconPillButton(Icons.AutoMirrored.Filled.ArrowBack, "Back", onClick = { vm.goBack() }, modifier = Modifier.fillMaxWidth())
         if (s.busy) Text("Working…")
     }
 }
@@ -149,7 +147,7 @@ internal fun FirstRunScreen(vm: AppViewModel, s: UiState) {
             Button(onClick = { vm.joining.submitScannedEntry(name) }, enabled = !s.busy && name.isNotBlank(), modifier = Modifier.fillMaxWidth()) { IconText(Icons.Filled.GroupAdd, "Join my family") }
         }
         if (s.entryRoute != null) IconPillButton(Icons.Filled.RestartAlt, "Start over", onClick = { vm.joining.clearEntryRoute() }, modifier = Modifier.fillMaxWidth(), enabled = !s.busy)
-        if (s.screen == Screen.ADD_FAMILY) IconPillButton(Icons.AutoMirrored.Filled.ArrowBack, "Back", onClick = { vm.goHouse() }, modifier = Modifier.fillMaxWidth())
+        if (s.screen == Screen.ADD_FAMILY) IconPillButton(Icons.AutoMirrored.Filled.ArrowBack, "Back", onClick = { vm.goBack() }, modifier = Modifier.fillMaxWidth())
         if (s.busy) Text("Working…")
         BackupRecoveryCard(vm, s)
     }
@@ -181,7 +179,7 @@ internal fun PendingScreen(vm: AppViewModel, s: UiState) {
             Button(onClick = { vm.joining.pollEnrollment() }, enabled = !s.busy, modifier = Modifier.fillMaxWidth()) { IconText(Icons.Filled.Refresh, "Check now") }
             IconPillButton(Icons.Filled.Close, "Cancel", onClick = { vm.joining.abandonJoin() }, modifier = Modifier.fillMaxWidth(), enabled = !s.busy)
         }
-        if (s.families.size > 1) IconPillButton(Icons.Filled.SwapHoriz, "Switch family", onClick = { vm.openFrontDoor() }, modifier = Modifier.fillMaxWidth())
+        if (s.families.size > 1) YourFamiliesCard(vm, s)
     }
 }
 

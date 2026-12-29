@@ -72,50 +72,35 @@ class ClanSpacesP5Test {
         assertTrue(vm.contains("nodeUrlFor(fam) ?: throw NodeUrlMissingException()"))
         assertTrue(vm.contains("ClanSpaces.kindForDatasetKind(full?.datasetKind"))
         // No parallel feature code: crossed lists name the reused features only.
-        assertEquals(listOf("bulletin chat", "messages", "photo wall", "events", "announcements"), ClanSpaces.CROSSED_FEATURES)
+        assertEquals(listOf("group chat", "messages", "photos", "events", "announcements"), ClanSpaces.CROSSED_FEATURES)
     }
 
     @Test
     fun excludedFeaturesAbsentFromClanView() {
-        assertEquals(listOf("chores", "shopping", "bedrooms", "parent controls", "monitoring", "utility room", "game room"), ClanSpaces.EXCLUDED_FEATURES)
-        assertFalse(ClanSpaces.showsBedrooms(isClan = true))
+        assertEquals(listOf("chores", "shopping", "people", "parent controls", "monitoring", "settings", "games"), ClanSpaces.EXCLUDED_FEATURES)
+        assertFalse(ClanSpaces.showsPeople(isClan = true))
         assertFalse(ClanSpaces.showsChores(isClan = true))
         assertFalse(ClanSpaces.showsShopping(isClan = true))
         assertFalse(ClanSpaces.showsMonitoring(isClan = true))
         assertFalse(ClanSpaces.showsParentControls(isClan = true))
-        assertFalse(ClanSpaces.showsUtilityRoom(isClan = true))
         assertFalse(ClanSpaces.showsFamilyMap(isClan = true))
         assertFalse(ClanSpaces.showsWatchTv(isClan = true))
-        assertTrue(ClanSpaces.showsBedrooms(isClan = false))
+        assertTrue(ClanSpaces.showsPeople(isClan = false))
         assertTrue(ClanSpaces.showsChores(isClan = false))
         assertFalse(ClanSpaces.showsGames(isClan = true))
         assertTrue(ClanSpaces.showsGames(isClan = false))
         assertTrue(ClanSpaces.showsEvents(isClan = true))
         assertTrue(ClanSpaces.showsPhotoWall(isClan = true))
-        // No bedrooms for a clan viewer even with members present.
+        // No people for a clan viewer even with members present.
         val members = listOf(NodeUser("aa".repeat(32), "Amy"), NodeUser("bb".repeat(32), "Ben"))
-        assertTrue(bedroomsForClanViewer(members, "aa".repeat(32), isHelper = false, isClan = true).isEmpty())
-        assertEquals(1, bedroomsForClanViewer(members, "aa".repeat(32), isHelper = false, isClan = false).size)
+        assertTrue(peopleForClanViewer(members, "aa".repeat(32), isHelper = false, isClan = true).isEmpty())
+        assertEquals(1, peopleForClanViewer(members, "aa".repeat(32), isHelper = false, isClan = false).size)
         // Screens and navigation are gated, not just hidden by convention.
         val main = screenSources()
-        assertTrue(main.contains("ClanSpaces.showsBedrooms(vm.isClan())"))
         assertTrue(main.contains("ClanSpaces.showsChores(vm.isClan())"))
-        assertTrue(main.contains("ClanSpaces.showsUtilityRoom(vm.isClan())"))
-        assertTrue(main.contains("ClanSpaces.showsWatchTv(vm.isClan())"))
         val vm = modelSources()
         assertTrue(vm.contains("if (isClan()) return"))
-        assertTrue(vm.contains("if (!isClan()) { choreChart.loadChores(); location.loadLocations() }"))
-    }
-
-    @Test
-    fun clanTitlesAndBulletinLabel() {
-        assertEquals("Neighborhood", ClanSpaces.houseTitle(isClan = true))
-        assertEquals("House", ClanSpaces.houseTitle(isClan = false))
-        assertEquals("Neighborhood — Clan events", ClanSpaces.kitchenTitle(isClan = true))
-        assertEquals("📋 Group Chat", ClanSpaces.bulletinLabel(isClan = true, "Bulletin Board"))
-        assertTrue(ClanSpaces.bulletinLabel(isClan = false, "Living Room").contains("Family bulletin — Living Room"))
-        // The room stays the Bulletin Board; the chat in it is the Group Chat.
-        assertEquals("Bulletin Board", ClanSpaces.livingRoomTitle(isClan = true))
+        assertTrue(vm.contains("if (!isClan()) choreChart.loadChores()"))
     }
 
     @Test
@@ -123,8 +108,8 @@ class ClanSpacesP5Test {
         val board = win.tinyweb.wire.NodeGroup("aa", "Bulletin Board", "bb", emptyList(), isBulletin = true)
         val other = win.tinyweb.wire.NodeGroup("cc", "Adults", "bb", emptyList())
         val living = win.tinyweb.wire.NodeGroup("dd", "Living Room", "bb", emptyList(), isBulletin = true)
-        assertEquals("Group Chat", ClanSpaces.groupChatName(isClan = true, board))
+        assertEquals("Group chat", ClanSpaces.groupChatName(isClan = true, board))
         assertEquals("Adults", ClanSpaces.groupChatName(isClan = true, other))
-        assertEquals("Living Room", ClanSpaces.groupChatName(isClan = false, living))
+        assertEquals("Family chat", ClanSpaces.groupChatName(isClan = false, living))
     }
 }

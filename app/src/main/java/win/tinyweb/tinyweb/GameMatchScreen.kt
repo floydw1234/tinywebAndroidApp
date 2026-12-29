@@ -44,7 +44,7 @@ internal fun GameMatchScreen(vm: AppViewModel, s: UiState) {
             Text(gameKindTitle(g?.gameKind ?: "checkers"), style = MaterialTheme.typography.titleLarge)
         }
         if (g == null) {
-            Text("This game is not on the box yet — head back to the Game Room and it will catch up.")
+            Text("This game is not on the box yet. Go back and it will catch up.")
         } else {
             val meHex = s.identity?.memberHex()
             val names = g.players.map { hex ->
@@ -115,7 +115,7 @@ internal fun GameMatchScreen(vm: AppViewModel, s: UiState) {
                     shape = CircleShape,
                 ) { Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send") }
             }
-            Text("Voice lobby", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            SectionTitle("Talk while you play")
             if (s.inLobby) {
                 LobbyBar(vm, s)
             } else {

@@ -58,7 +58,7 @@ class GroupEventMgmtUiTest {
     val group = NodeGroup("g1", "Book club", me, listOf(me, bob))
     val before = UiState(screen = Screen.CHAT, chatGroup = group, chatTitle = "Book club", chatLines = listOf(ChatLine("1", "hi", false, "Bob", 1L, false)))
     val after = leftGroupState(before, groups = emptyList(), bulletin = null)
-    assertEquals(Screen.LIVING_ROOM, after.screen)
+    assertEquals(Screen.CHATS, after.screen)
     assertEquals(null, after.chatGroup)
     assertTrue(after.chatLines.isEmpty())
   }

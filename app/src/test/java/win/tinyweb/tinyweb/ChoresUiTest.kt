@@ -4,7 +4,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
 
-/** Kitchen chore chart wiring: placement, viewer-correct actions, add-a-chore flow. */
+/** Chore wiring: placement, viewer-correct actions, add-a-chore flow. */
 class ChoresUiTest {
 
   private fun source(fileName: String): String {
@@ -36,17 +36,16 @@ class ChoresUiTest {
   }
 
   @Test
-  fun kitchenShowsChoreChartNextToCalendarWithoutMovingIt() {
-    val kitchen = screenSection("KitchenScreen")
-    assertTrue(kitchen.contains("ChoreChartSection"))
-    // The chart sits on the fridge before the calendar events list; the calendar itself stays put.
-    assertTrue(kitchen.indexOf("ChoreChartSection") < kitchen.indexOf("s.events.forEach"))
-    assertTrue(kitchen.contains("EventRsvpSection"))
+  fun calendarShowsEventsAndChores() {
+    val calendar = screenSection("CalendarScreen")
+    assertTrue(calendar.contains("ChoreChartSection(vm, s) else Events(vm, s)"))
+    assertTrue(calendar.contains("if (waiting > 0) \"Chores (\$waiting)\" else \"Chores\""))
+    assertTrue(screenSection("Events").contains("EventRsvpSection"))
     val chart = screenSection("ChoreChartSection")
-    assertTrue(chart.contains("\"Chore chart\""))
-    assertTrue(chart.contains("No chores yet — the chart is clear."))
+    assertTrue(chart.contains("\"Chores\""))
+    assertTrue(chart.contains("No chores yet."))
     assertTrue(chart.contains("Chores couldn't load:"))
-    assertTrue(chart.contains("Couldn't refresh the chart:"))
+    assertTrue(chart.contains("Couldn't refresh the chores:"))
   }
 
   @Test
@@ -90,7 +89,7 @@ class ChoresUiTest {
     val load = vmFunction(vm, "loadChoresInternal")
     assertTrue(load.contains("client().chores"))
     assertTrue(load.contains("choresError = HumanError.forThrowable(e)"))
-    assertTrue(vmFunction(vm, "openKitchen").contains("loadChores"))
+    assertTrue(vmFunction(vm, "openCalendar").contains("loadChores"))
     assertTrue(vmFunction(vm, "loadHouseInternal").contains("loadChoresThrowing"))
   }
 

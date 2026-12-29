@@ -172,7 +172,7 @@ class OneTapOneMessageTest {
         assertEquals("Not Delivered", Delivery.NOT_DELIVERED.words)
         assertNull("beneath the message, not in the banner", model.state.value.error)
         // Leave the chat, look at another, come back: it is still there.
-        model.onSystemBack()
+        model.goBack()
         model.chats.openDirectChat(someoneElse)
         assertTrue(model.mineShown().isEmpty())
         model.chats.openDirectChat(partner)

@@ -32,17 +32,17 @@ class LobbyController internal constructor(private val host: FeatureHost, privat
     fun joinLobby() {
         if (state.inLobby) return
         if (state.inGroupCall) {
-            host.update { it.copy(lobbyError = "Finish your group call before joining the voice lobby.") }
+            host.update { it.copy(lobbyError = "Finish your group call before joining the talk.") }
             return
         }
         if (phone.hasOneToOneCall) {
-            host.update { it.copy(lobbyError = "Finish your current call before joining the voice lobby.") }
+            host.update { it.copy(lobbyError = "Finish your current call before joining the talk.") }
             return
         }
         val deviceHex = host.identity()?.deviceHex()?.lowercase() ?: ""
         val alreadyListed = state.lobbyOccupants.any { it.devicePubkey.equals(deviceHex, ignoreCase = true) }
         if (state.lobbyOccupants.size >= win.tinyweb.wire.Lobby.MAX_OCCUPANTS && !alreadyListed) {
-            host.update { it.copy(lobbyError = "The voice lobby is full — it holds up to ${win.tinyweb.wire.Lobby.MAX_OCCUPANTS} people.") }
+            host.update { it.copy(lobbyError = "The talk is full. It holds up to ${win.tinyweb.wire.Lobby.MAX_OCCUPANTS} people.") }
             return
         }
         host.update { it.copy(lobbyError = null) }

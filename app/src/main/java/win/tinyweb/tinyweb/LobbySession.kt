@@ -75,7 +75,7 @@ class LobbySession(
 
     suspend fun join() {
         if (isJoined) return
-        val identity = identityProvider() ?: throw IllegalStateException("Not ready to join the lobby.")
+        val identity = identityProvider() ?: throw IllegalStateException("Not ready to join the talk.")
         val client = clientProvider()
         myDeviceHex = identity.deviceHex().lowercase()
         iceServers = iceServersProvider()
@@ -121,7 +121,7 @@ class LobbySession(
                 withContext(Dispatchers.IO) { client.submitContent(identity, envelope) }
             } catch (e: Exception) {
                 Log.e(CALL_LOG_TAG, "lobby: leave record failed: ${e.message}", e)
-                onError("Could not tell the lobby you left — check your connection.")
+                onError("Could not tell the others that you left. Check your connection.")
             }
         }
         // Mesh teardown runs even when the 177 leave failed above:
@@ -291,7 +291,7 @@ class LobbySession(
             if (standing.heartbeatFailedDrops(now())) {
                 drop(DROPPED_MESSAGE)
             } else {
-                onError("Could not keep the lobby presence fresh — check your connection.")
+                onError("The talk may drop. Check your connection.")
             }
         }
     }
@@ -342,7 +342,7 @@ class LobbySession(
                     true
                 } catch (e: Exception) {
                     Log.e(CALL_LOG_TAG, "lobby: answer failed: ${e.message}", e)
-                    onError("Could not answer voice from someone in the lobby.")
+                    onError("Could not connect to someone in the talk.")
                     false
                 }
             }
@@ -361,7 +361,7 @@ class LobbySession(
                     flushCandidates(peer)
                 } catch (e: Exception) {
                     Log.e(CALL_LOG_TAG, "lobby: remote answer failed: ${e.message}", e)
-                    onError("Could not apply voice answer from someone in the lobby — they may be silent until it retries.")
+                    onError("Could not connect to someone in the talk. You may not hear them until it tries again.")
                     // A dead voice is hung up so the next poll offers afresh.
                     disconnect(peerHex)
                 }
@@ -434,14 +434,14 @@ class LobbySession(
             engine.setMuted(isMuted)
         } catch (e: Exception) {
             Log.e(CALL_LOG_TAG, "lobby: engine start failed: ${e.message}", e)
-            onError("Could not start voice with someone in the lobby.")
+            onError("Could not connect to someone in the talk.")
             peers.remove(peerHex)
             return
         }
         if (!asAnswerer && LobbyPairing.isOfferer(myDeviceHex, peerHex)) {
             try { engine.createOffer() } catch (e: Exception) {
                 Log.e(CALL_LOG_TAG, "lobby: offer failed: ${e.message}", e)
-                onError("Could not start voice with someone in the lobby.")
+                onError("Could not connect to someone in the talk.")
                 disconnect(peerHex)
             }
         }
@@ -478,7 +478,7 @@ class LobbySession(
             withContext(Dispatchers.IO) { client.submitContent(identity, envelope) }
         } catch (e: Exception) {
             Log.e(CALL_LOG_TAG, "lobby: signal $kind submit failed: ${e.message}", e)
-            onError("Voice signaling to the lobby failed — you may not hear everyone.")
+            onError("The talk hit a problem. You may not hear everyone.")
         }
     }
 
@@ -492,6 +492,6 @@ class LobbySession(
 
     companion object {
         const val MAX_PROCESSED_SIGNAL_KEYS: Int = 512
-        const val DROPPED_MESSAGE: String = "You dropped out of the voice lobby. Tap Join to go back in."
+        const val DROPPED_MESSAGE: String = "You dropped out of the talk. Tap Join to go back in."
     }
 }

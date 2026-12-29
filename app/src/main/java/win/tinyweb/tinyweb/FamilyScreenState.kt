@@ -9,7 +9,7 @@ fun openingState(families: List<Family>, familyId: String?, neighborhoodUrl: Str
     val nodeUrl = NodeUrlGate.resolvedBaseUrl(family?.identity?.nodeBaseUrl.orEmpty()).orEmpty()
     val missing = if (enrolled && nodeUrl.isEmpty()) NodeUrlGate.MISSING_MESSAGE else null
     return UiState(
-        screen = frontScreen(family),
+        screen = frontScreen(family, neighborhoodUrl),
         neighborhoodUrl = neighborhoodUrl,
         nodeUrl = nodeUrl,
         pairingCode = family?.pairingCode.takeIf { !enrolled },
@@ -27,22 +27,23 @@ fun openingState(families: List<Family>, familyId: String?, neighborhoodUrl: Str
 fun UiState.showingFamilies(all: List<Family>, familyId: String?): UiState =
     copy(families = all, activeFamily = all.indexOfFirst { it.id == familyId })
 
-private fun frontScreen(family: Family?): Screen = when {
+private fun frontScreen(family: Family?, neighborhoodUrl: String?): Screen = when {
     family == null -> Screen.FIRST_RUN
-    family.identity.enrolled -> Screen.HOUSE
-    else -> Screen.PENDING
+    !family.identity.enrolled -> Screen.PENDING
+    neighborhoodUrl != null || family.kind == FamilyKind.CLAN -> Screen.NEIGHBORHOOD_HOME
+    else -> Screen.CHATS
 }
 
 /**
- * This family's screen as it goes out of view: back at the front of the
- * house, with nothing half-typed, half-joined or shown-once left behind.
+ * This family's screen as it goes out of view: back where it opens,
+ * with nothing half-typed, half-joined or shown-once left behind.
  * What it has loaded stays, so this is not a list of everything it owns.
  */
 fun UiState.offScreen(family: Family?): UiState = copy(
-    screen = frontScreen(family),
+    screen = frontScreen(family, neighborhoodUrl), cameFrom = null,
     nodeUrl = family?.identity?.nodeBaseUrl.orEmpty(),
     error = null, notice = null, foundingError = null, foundingNotice = null, neighborhoodMembersNotice = null,
-    chatGroup = null, chatPartner = null, bedroomMember = null, replyTo = null,
+    chatGroup = null, chatPartner = null, profileMember = null, replyTo = null,
     openGameIdHex = "", tvPlayerItem = null, tvPlayerUrl = null, tvSeated = false,
     inLobby = false, lobbyMuted = false, voiceNoteOffer = null, playingVoiceNoteCallId = null,
     callError = null, callMuted = false, callCameraOn = true, callSpeakerOn = false,

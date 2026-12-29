@@ -172,7 +172,7 @@ class PhoneModelTest {
         assertEquals("CODE", phone.current.value.state.value.pairingCode)
         phone.current.value.joining.abandonJoin()
         assertEquals(a.id, phone.current.value.familyId)
-        assertEquals(Screen.HOUSE, phone.current.value.state.value.screen)
+        assertEquals(Screen.CHATS, phone.current.value.state.value.screen)
         assertEquals(listOf(a.id), saved.families.map { it.id })
 
         // An enrolled family is never dropped by it.

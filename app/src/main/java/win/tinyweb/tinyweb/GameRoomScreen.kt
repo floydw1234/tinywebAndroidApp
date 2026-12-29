@@ -3,11 +3,14 @@ package win.tinyweb.tinyweb
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Brush
 import androidx.compose.material.icons.filled.Casino
 import androidx.compose.material.icons.filled.Draw
@@ -37,6 +40,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.window.Dialog
+import androidx.compose.material3.Surface
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.background
@@ -103,6 +110,16 @@ private fun GameTableRow(vm: AppViewModel, s: UiState, g: win.tinyweb.wire.Folde
     }
     val meHex = s.identity?.memberHex()
     val iPlay = meHex != null && g.players.any { it.equals(meHex, ignoreCase = true) }
+    // The iOS Play/Watch capsule is a label on this same
+    // open-match action; there is no separate watch path.
+    val capsule: @Composable () -> Unit = {
+        Text(
+            if (iPlay) "Play" else "Watch",
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.background(MaterialTheme.colorScheme.surfaceVariant, CircleShape).padding(horizontal = 8.dp, vertical = 4.dp),
+        )
+    }
     Card(onClick = { vm.games.openGame(g.gameIdHex) }, modifier = Modifier.fillMaxWidth()) {
         Row(
             Modifier.padding(14.dp),
@@ -111,18 +128,12 @@ private fun GameTableRow(vm: AppViewModel, s: UiState, g: win.tinyweb.wire.Folde
         ) {
             GameKindMark(g.gameKind)
             Column(Modifier.weight(1f)) {
-                TitleWithDot(gameKindTitle(g.gameKind), NeedsYou.YOUR_TURN.takeIf { yourTurn }, maxLines = 1)
-                Text(names.joinToString(" vs "), style = MaterialTheme.typography.bodyMedium, maxLines = 1)
+                TitleWithDot(gameKindTitle(g.gameKind), NeedsYou.YOUR_TURN.takeIf { yourTurn })
+                Text(names.joinToString(" vs "), style = MaterialTheme.typography.bodyMedium)
                 Text(gameStatusText(s, g), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (isLargeText()) capsule()
             }
-            // The iOS Play/Watch capsule is a label on this same
-            // open-match action; there is no separate watch path.
-            Text(
-                if (iPlay) "Play" else "Watch",
-                style = MaterialTheme.typography.labelSmall,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.background(MaterialTheme.colorScheme.surfaceVariant, CircleShape).padding(horizontal = 8.dp, vertical = 4.dp),
-            )
+            if (!isLargeText()) capsule()
             Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
@@ -145,6 +156,55 @@ private val gameShelfTiles = listOf(
     GameShelfTile("yahtzee", "Yahtzee", "2–6 players · 20 min"),
 )
 
+/** The games to start: as many beside one another as fit with their names whole. */
+@Composable
+private fun GameTiles(onPick: (String) -> Unit) {
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val gap = 10.dp
+        val columns = ((maxWidth + gap) / (104.dp * LocalDensity.current.fontScale + gap)).toInt().coerceIn(1, 3)
+        Column(verticalArrangement = Arrangement.spacedBy(gap)) {
+            gameShelfTiles.chunked(columns).forEach { rowTiles ->
+                Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(gap)) {
+                    rowTiles.forEach { tile ->
+                        Column(
+                            Modifier.weight(1f).fillMaxHeight().glass(RoundedCornerShape(20.dp)).clickable { onPick(tile.kind) }
+                                .padding(vertical = 12.dp, horizontal = 4.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            GameKindMark(tile.kind)
+                            Text(tile.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
+                            Text(
+                                tile.caption,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center,
+                            )
+                        }
+                    }
+                    repeat(columns - rowTiles.size) { Spacer(Modifier.weight(1f)) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GroupEventTile(icon: androidx.compose.ui.graphics.vector.ImageVector, title: String, caption: String, modifier: Modifier, onClick: () -> Unit) {
+    Row(
+        modifier.glass(RoundedCornerShape(16.dp)).clickable(onClick = onClick).padding(vertical = 10.dp, horizontal = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(icon, contentDescription = null)
+        Column {
+            Text(title, fontWeight = FontWeight.Bold)
+            Text(caption, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+/** TV & games: the family's TV, its games, talking while you play, wins, and the movies and shows. */
 @Composable
 internal fun GameRoomScreen(vm: AppViewModel, s: UiState) {
     var pickingFor by remember { mutableStateOf<String?>(null) }
@@ -159,82 +219,46 @@ internal fun GameRoomScreen(vm: AppViewModel, s: UiState) {
         Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = { vm.goHouse() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
-            Text("Game Room", style = MaterialTheme.typography.titleLarge)
-        }
-        Text("On the table", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+        TabTitleRow(AppTab.GAMES.title)
+        // The family has one TV, first here as on the iPhone.
+        TvCard(vm, s)
+        Text("Your games", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
         // Finished games put themselves away (William,
         // Nov 20, 2026): the table holds only live games;
         // finished ones live on the trophy shelf.
         val onTable = s.games.filter { !it.finished }
         if (onTable.isEmpty()) {
-            Text("No games on the table right now. Set one out and someone will wander over.")
+            Text("No games going right now. Start one below.")
         }
         val attention = s.attention()
         onTable.forEach { g -> GameTableRow(vm, s, g, yourTurn = attention.isYourTurn(g)) }
-        Text("Game shelf", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+        Text("Start a game", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
         Text(
-            "Tap one to set it out",
+            "Tap one to pick who plays",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        gameShelfTiles.chunked(3).forEach { rowTiles ->
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                rowTiles.forEach { tile ->
-                    Column(
-                        Modifier.weight(1f).glass(RoundedCornerShape(20.dp)).clickable { pickingFor = tile.kind }
-                            .padding(vertical = 12.dp, horizontal = 4.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        GameKindMark(tile.kind)
-                        Text(tile.name, fontWeight = FontWeight.Bold, maxLines = 1)
-                        Text(
-                            tile.caption,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                        )
-                    }
-                }
-                if (rowTiles.size < 3) {
-                    repeat(3 - rowTiles.size) { Spacer(Modifier.weight(1f)) }
-                }
-            }
-        }
+        GameTiles { pickingFor = it }
         // Charades stays off the shelf while the lobby is
         // voice-only (William, Nov 20, 2026) — it needs
         // a camera. The game itself stays in the code.
-        Text("Group events", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-            Row(
-                Modifier.weight(1f).glass(RoundedCornerShape(16.dp)).clickable { pickingTournamentKind = true }
-                    .padding(vertical = 10.dp, horizontal = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(Icons.Filled.EmojiEvents, contentDescription = null)
-                Column {
-                    Text("Tournament", fontWeight = FontWeight.Bold)
-                    Text("Family cup", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
-            Row(
-                Modifier.weight(1f).glass(RoundedCornerShape(16.dp)).clickable { pickingFor = "trivia" }
-                    .padding(vertical = 10.dp, horizontal = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(Icons.Filled.HelpOutline, contentDescription = null)
-                Column {
-                    Text("Trivia night", fontWeight = FontWeight.Bold)
-                    Text("Group quiz", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
+        Text("For the whole family", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+        val tournament: @Composable (Modifier) -> Unit = { GroupEventTile(Icons.Filled.EmojiEvents, "Tournament", "Family cup", it) { pickingTournamentKind = true } }
+        val trivia: @Composable (Modifier) -> Unit = { GroupEventTile(Icons.Filled.HelpOutline, "Trivia night", "Group quiz", it) { pickingFor = "trivia" } }
+        if (LocalDensity.current.fontScale >= 1.3f) {
+            tournament(Modifier.fillMaxWidth()); trivia(Modifier.fillMaxWidth())
+        } else Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+            tournament(Modifier.weight(1f)); trivia(Modifier.weight(1f))
         }
         val kind = pickingFor
+        // Over the screen: below the games it opened out of sight, and a
+        // tap on one looked dead (the iPhone's fix, Dec 17).
+        if (pickingTournamentKind || kind != null) Dialog(onDismissRequest = {
+            pickingTournamentKind = false; pickingFor = null
+            telephonePicks = emptySet(); tournamentPicks = emptySet(); triviaPicks = emptySet(); promptPicks = emptySet(); yahtzeePicks = emptySet()
+        }) { Surface(shape = RoundedCornerShape(24.dp)) { Column(Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (s.members.size < 2) Text("Nobody else is in the family yet. Add someone from More, then start a game together.")
         if (pickingTournamentKind) {
-            Text("What is the cup played at?", fontWeight = FontWeight.SemiBold)
+            Text("Which game is the tournament?", fontWeight = FontWeight.SemiBold)
             for (cupKind in listOf("checkers", "chess", "connectfour", "dominoes", "backgammon", "battleship", "crazyeights")) {
                 OutlinedButton(
                     onClick = {
@@ -247,7 +271,7 @@ internal fun GameRoomScreen(vm: AppViewModel, s: UiState) {
             }
             IconButton(onClick = { pickingTournamentKind = false }) { Icon(Icons.Filled.Close, contentDescription = "Cancel") }
         } else if (kind == "tournament") {
-            Text("Who's in the cup? Pick at least one other player — seeds go in pick order.", fontWeight = FontWeight.SemiBold)
+            Text("Who's playing in the tournament? Pick at least one other player.", fontWeight = FontWeight.SemiBold)
             s.members
                 .filter { !it.pubkeyHex.equals(s.identity?.memberHex(), ignoreCase = true) }
                 .forEach { m ->
@@ -275,7 +299,7 @@ internal fun GameRoomScreen(vm: AppViewModel, s: UiState) {
                 },
                 enabled = tournamentPicks.isNotEmpty(),
                 modifier = Modifier.fillMaxWidth(),
-            ) { IconText(Icons.Filled.PlayArrow, "Start the cup") }
+            ) { IconText(Icons.Filled.PlayArrow, "Start the tournament") }
             IconButton(onClick = { pickingFor = null; tournamentPicks = emptySet() }) { Icon(Icons.Filled.Close, contentDescription = "Cancel") }
         } else if (kind == "trivia") {
             Text("Who's playing trivia? Pick at least one other player.", fontWeight = FontWeight.SemiBold)
@@ -376,7 +400,7 @@ internal fun GameRoomScreen(vm: AppViewModel, s: UiState) {
             ) { IconText(Icons.Filled.PlayArrow, "Pass out the books") }
             IconButton(onClick = { pickingFor = null; telephonePicks = emptySet() }) { Icon(Icons.Filled.Close, contentDescription = "Cancel") }
         } else if (kind == "yahtzee") {
-            Text("Who's rolling? Pick at least one other player — up to six can sit at the table.", fontWeight = FontWeight.SemiBold)
+            Text("Who's rolling? Pick at least one other player — up to six can play.", fontWeight = FontWeight.SemiBold)
             s.members
                 .filter { !it.pubkeyHex.equals(s.identity?.memberHex(), ignoreCase = true) }
                 .forEach { m ->
@@ -431,17 +455,19 @@ internal fun GameRoomScreen(vm: AppViewModel, s: UiState) {
                 }
             IconButton(onClick = { pickingFor = null }) { Icon(Icons.Filled.Close, contentDescription = "Cancel") }
         }
+        } } }
         TrophyShelf(vm, s)
         s.gameError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-        Text("Voice lobby", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+        Text("Talk while you play", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
         val hasJoinedLobbyOnce = s.families.getOrNull(s.activeFamily)?.hasJoinedLobbyOnce == true
         if (!hasJoinedLobbyOnce) {
             Text(
-                "Step in and talk while you play — a standing room, not a call. It never rings anyone.",
+                "Join, and talk with whoever else has joined. It isn't a call, so it never rings anyone.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
         if (s.inLobby) LobbyBar(vm, s) else GameRoomLobbyBar(vm, s)
+        ShelfList(vm, s)
     }
 }
 

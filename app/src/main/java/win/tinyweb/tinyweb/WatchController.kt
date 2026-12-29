@@ -12,7 +12,7 @@ import win.tinyweb.wire.HumanError
 import win.tinyweb.wire.NodeHttpException
 import win.tinyweb.wire.NodeUser
 
-/** The film shelf, and watching together on the living-room TV. */
+/** The movies and shows, and watching together on the family's TV. */
 class WatchController internal constructor(private val host: FeatureHost) {
 
     private val state: UiState get() = host.state.value
@@ -100,7 +100,7 @@ class WatchController internal constructor(private val host: FeatureHost) {
                 android.util.Log.e("TinyWebWatch", "watch: item delete failed: ${HumanError.detail(e)}", e)
                 val plain = when {
                     e is NodeHttpException && e.statusCode == 404 ->
-                        "\"${item.title}\" is already gone from the shelf."
+                        "\"${item.title}\" is already gone."
                     else -> HumanError.forThrowable(e)
                 }
                 host.update { it.copy(watchWarning = plain) }
@@ -137,7 +137,7 @@ class WatchController internal constructor(private val host: FeatureHost) {
         host.request(
             failing = { e ->
                 android.util.Log.e("TinyWebWatch", "watch: item add failed: ${HumanError.detail(e)}", e)
-                host.update { it.copy(watchAdd = WatchAddState(phase = "failed", message = "That video could not be added: ${HumanError.forThrowable(e)} Nothing was put on the shelf.")) }
+                host.update { it.copy(watchAdd = WatchAddState(phase = "failed", message = "That video could not be added: ${HumanError.forThrowable(e)} Nothing was added.")) }
             },
         ) { id ->
             val picked = withContext(Dispatchers.IO) { WatchAdd.probe(ctx, uri) }
@@ -147,12 +147,12 @@ class WatchController internal constructor(private val host: FeatureHost) {
                 return@request
             }
             if (decision == win.tinyweb.wire.FormatDecision.CONVERT) {
-                host.update { it.copy(watchAdd = WatchAddState(phase = "failed", message = "That video is not yet MP4 with H.264 video and AAC sound, so it cannot go on the shelf from this phone. Convert it to MP4 on a computer first, then add it here. Nothing was uploaded.")) }
+                host.update { it.copy(watchAdd = WatchAddState(phase = "failed", message = "That video is not yet MP4 with H.264 video and AAC sound, so it cannot be added from this phone. Convert it to MP4 on a computer first, then add it here. Nothing was uploaded.")) }
                 return@request
             }
             val cleanKind = if (kind == "episode") "episode" else "movie"
             if (cleanKind == "episode" && showTitle.isBlank()) {
-                host.update { it.copy(watchAdd = WatchAddState(phase = "failed", message = "Give the show a name first, so this episode lands on the right shelf.")) }
+                host.update { it.copy(watchAdd = WatchAddState(phase = "failed", message = "Give the show a name first, so this episode goes with the right show.")) }
                 return@request
             }
             val workDir = java.io.File(ctx.cacheDir, "watch-add").apply { mkdirs() }
@@ -202,7 +202,7 @@ class WatchController internal constructor(private val host: FeatureHost) {
             )
             withContext(Dispatchers.IO) { c.submitWatchItem(id, win.tinyweb.wire.Watch.buildWatchItemEnvelope(id, item)) }
             try { mediaFile.delete() } catch (e: Exception) { }
-            host.update { it.copy(watchAdd = WatchAddState(phase = "done", percent = 100, message = "\"$cleanTitle\" is on the shelf.")) }
+            host.update { it.copy(watchAdd = WatchAddState(phase = "done", percent = 100, message = "\"$cleanTitle\" is ready to watch.")) }
             loadWatch()
         }
     }
@@ -483,7 +483,7 @@ class WatchController internal constructor(private val host: FeatureHost) {
             sessionId = ByteArray(0), updatedAt = stamp,
         )
         val ok = withContext(Dispatchers.IO) { publishTvEnvelope(id, win.tinyweb.wire.Tv.buildTvStateEnvelope(id, state)) }
-        if (ok) host.update { it.copy(tvSeated = false, couchSeats = emptyList(), couchChat = emptyList(), tvPlayerItem = null, tvPlayerUrl = null, screen = if (it.screen == Screen.TV_PLAYER) Screen.LIVING_ROOM else it.screen) }
+        if (ok) host.update { it.copy(tvSeated = false, couchSeats = emptyList(), couchChat = emptyList(), tvPlayerItem = null, tvPlayerUrl = null, screen = if (it.screen == Screen.TV_PLAYER) Screen.GAMES else it.screen) }
         try { withContext(Dispatchers.IO) { loadTvInternal() } } catch (e: Exception) { }
     }
 
@@ -578,13 +578,13 @@ class WatchController internal constructor(private val host: FeatureHost) {
     fun openTvPlayer() {
         val tv = state.tvState ?: return; if (!tv.isOn) return
         val item = state.watchItems.firstOrNull { it.itemIdHex.equals(tv.itemIdHex, ignoreCase = true) }
-        if (item == null) { host.update { it.copy(tvRefusal = "That video is no longer on the shelf, so it cannot be joined here.") }; return }
+        if (item == null) { host.update { it.copy(tvRefusal = "That video is gone, so it cannot be joined here.") }; return }
         host.update { it.copy(screen = Screen.TV_PLAYER, tvPlayerItem = item, tvPlayerUrl = null) }
         startTvPolling()
         host.request(
             failing = { e ->
                 android.util.Log.e("TinyWebTV", "tv: join failed: ${HumanError.detail(e)}", e)
-                host.update { it.copy(tvRefusal = HumanError.forThrowable(e), screen = Screen.LIVING_ROOM, tvPlayerItem = null) }
+                host.update { it.copy(tvRefusal = HumanError.forThrowable(e), screen = Screen.GAMES, tvPlayerItem = null) }
             },
         ) { id ->
             val (token, _) = withContext(Dispatchers.IO) { host.client().streamToken(id, item.mediaBlobHex) }
@@ -593,6 +593,6 @@ class WatchController internal constructor(private val host: FeatureHost) {
     }
 
     fun closeTvPlayer() {
-        host.update { it.copy(screen = Screen.LIVING_ROOM, tvPlayerItem = null, tvPlayerUrl = null) }
+        host.update { it.copy(screen = Screen.GAMES, tvPlayerItem = null, tvPlayerUrl = null) }
     }
 }

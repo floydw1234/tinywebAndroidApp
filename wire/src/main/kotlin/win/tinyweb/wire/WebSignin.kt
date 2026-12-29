@@ -9,16 +9,16 @@ import java.net.URLDecoder
  * into the family: the box refuses those routes to every computer.
  */
 enum class WebPassScope(val wire: String) {
-    /** Add movies and shows to the Living Room. */
+    /** Add movies and shows for the TV. */
     LIVING_ROOM_UPLOADS("living-room-uploads"),
-    /** The Kitchen, the Game Room, the Living Room and the photo wall, without what is encrypted. */
+    /** The calendar, TV & games and photos, without what is encrypted. */
     HOUSEHOLD("household");
 
     /** What the computer will be able to do, in plain words, for the person to confirm. */
     val canDo: String
         get() = when (this) {
-            LIVING_ROOM_UPLOADS -> "It can add movies and shows to the Living Room."
-            HOUSEHOLD -> "It can do what you do in the Kitchen, the Game Room, the Living Room and on the photo wall: events and answers, chores, house announcements, games and their chat, movies and shows, the TV and couch chat, family photos and their comments."
+            LIVING_ROOM_UPLOADS -> "It can add movies and shows for the TV."
+            HOUSEHOLD -> "It can do what you do in the calendar, TV & games and photos: events and answers, chores, announcements, games and their chat, movies and shows, the TV and its chat, family photos and their comments."
         }
 
     /** What it can never do, in plain words. */
@@ -31,8 +31,8 @@ enum class WebPassScope(val wire: String) {
     /** A short name for a computer signed in now. */
     val shortName: String
         get() = when (this) {
-            LIVING_ROOM_UPLOADS -> "Living Room uploads"
-            HOUSEHOLD -> "Kitchen, Game Room, Living Room and Photos"
+            LIVING_ROOM_UPLOADS -> "Movies and shows"
+            HOUSEHOLD -> "Calendar, TV & games and photos"
         }
 
     companion object {

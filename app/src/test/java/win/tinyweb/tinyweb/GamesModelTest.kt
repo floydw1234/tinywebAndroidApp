@@ -206,7 +206,7 @@ class GamesModelTest {
         eventually("first") { asked() > 0 }
         val opened = asked()
         eventually("again") { asked() > opened }
-        model.goHouse()
+        model.goHome()
         Thread.sleep(1_000)
         val left = asked()
         Thread.sleep(3_500)

@@ -95,7 +95,7 @@ class WebSigninModelTest {
     }
 
     @Test
-    fun aCodeForTheWholeHouseIsSignedForTheWholeHouse() {
+    fun aCodeForTheWholeFamilyIsSignedForTheWholeFamily() {
         val model = model()
         model.webSignin.handleScanned(code(server.url) + "&scope=household")
         assertEquals(win.tinyweb.wire.WebPassScope.HOUSEHOLD, model.state.value.webSigninRequest?.scope)
@@ -107,7 +107,7 @@ class WebSigninModelTest {
         val expires = NodeClient.extractJsonLong(body, "expires_at")!!
         val digest = WebSignin.passDigest(me.identity.memberPubkey, Hex.decode(browser), "household", "Chrome on Mac", issued, expires)
         assertTrue(Crypto.ed25519Verify(Hex.decode(NodeClient.extractJsonString(body, "signature")!!), digest, me.identity.memberPubkey))
-        eventually("told") { model.state.value.notice?.contains("Kitchen, the Game Room, the Living Room and the photo wall") == true }
+        eventually("told") { model.state.value.notice?.contains("calendar, TV & games and photos") == true }
     }
 
     @Test

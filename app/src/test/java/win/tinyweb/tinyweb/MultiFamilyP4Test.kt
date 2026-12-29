@@ -104,7 +104,7 @@ class MultiFamilyP4Test {
     }
 
     @Test
-    fun helperDisplayRuleHidesBedroomsAndShowsCaption() {
+    fun aHelperSeesNoPeopleAndACaption() {
         val me = "aa".repeat(32)
         val roles = listOf(
             NodeFamilyRole(me, "user", membershipKind = "helper"),
@@ -114,16 +114,15 @@ class MultiFamilyP4Test {
         assertTrue(isHelperMember(roles, me.uppercase()))
         assertFalse(isHelperMember(roles, "bb".repeat(32)))
         assertFalse(isHelperMember(emptyList(), me))
-        assertEquals("you help run this house", HELPER_HOUSE_CAPTION)
+        assertEquals("You help run this family", HELPER_CAPTION)
         val members = listOf(NodeUser(me, "Me"), NodeUser("bb".repeat(32), "Ben"))
-        assertTrue(bedroomsForViewer(members, me, isHelper = true).isEmpty())
+        assertTrue(peopleForViewer(members, me, isHelper = true).isEmpty())
         assertEquals(
             listOf("bb".repeat(32)),
-            bedroomsForViewer(members, me, isHelper = false).map { it.pubkeyHex },
+            peopleForViewer(members, me, isHelper = false).map { it.pubkeyHex },
         )
         val main = screenSources()
-        assertTrue(main.contains("HELPER_HOUSE_CAPTION"))
-        assertTrue(main.contains("if (!vm.choreChart.iAmHelper())"))
+        assertTrue(main.contains("HELPER_CAPTION"))
         val vm = modelSources()
         assertTrue(vm.contains("if (choreChart.iAmHelper()) return"))
     }

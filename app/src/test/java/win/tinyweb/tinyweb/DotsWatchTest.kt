@@ -180,9 +180,9 @@ class DotsWatchTest {
     }
 
     @Test
-    fun leavingAChatOrRoomMarksWhatWasOnScreenSeen() {
+    fun leavingAScreenMarksWhatWasOnItSeen() {
         val vm = src("AppViewModel.kt")
-        for (f in listOf("fun leaveScreen()", "fun goHouse()", "fun openLivingRoom()")) {
+        for (f in listOf("fun leaveScreen()", "fun show(screen: Screen)")) {
             val body = vm.substringAfter(f).substringBefore("\n    fun ")
             assertTrue("$f marks what was on screen seen", body.contains("markOnScreenSeen()"))
         }
@@ -201,10 +201,9 @@ class DotsWatchTest {
         assertTrue(badges.contains("DotCounts.direct("))
         assertTrue(badges.contains("DotCounts.group("))
         assertFalse(badges.contains("computed[partnerKey] = fromRoute.unreadCount"))
-        val living = src("LivingRoomScreen.kt")
-        assertFalse(living.contains("conv.unreadCount"))
-        assertTrue(living.contains("s.badges[partnerHex.lowercase()]"))
-        assertTrue(living.substringAfter("Other groups").contains("s.badges[g.groupIdHex.lowercase()]"))
+        val list = src("ChatList.kt")
+        assertFalse(list.contains("unreadCount"))
+        assertTrue(list.contains("unread = badges"))
     }
 
     @Test

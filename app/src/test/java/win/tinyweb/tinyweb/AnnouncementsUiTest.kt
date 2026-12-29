@@ -8,7 +8,7 @@ import win.tinyweb.wire.NodeAnnouncement
 import win.tinyweb.wire.NodeUser
 import java.io.File
 
-/** House intercom wiring: banner placement, parent-only composer, post guards, dismiss. */
+/** Announcement wiring: banner placement, parent-only composer, post guards, dismiss. */
 class AnnouncementsUiTest {
 
   private fun source(fileName: String): String {
@@ -75,16 +75,16 @@ class AnnouncementsUiTest {
   }
 
   @Test
-  fun houseShowsBannerAtTopAndParentsOnlyIntercom() {
-    val house = screenSection("HouseScreen")
-    // Banner sits at the top of the House, above Bedrooms.
-    assertTrue(house.contains("AnnouncementBanner"))
-    assertTrue(house.indexOf("AnnouncementBanner") < house.indexOf("\"Bedrooms\""))
-    assertTrue(house.contains("vm.intercom.houseAnnouncementBanner(bannerNow)"))
-    // The Intercom button shows to whoever the box says may post.
-    assertTrue(house.contains("Capability.POST in s.announcementsCan"))
-    assertTrue(house.contains("\"Intercom\""))
-    assertTrue(house.contains("IntercomDialog"))
+  fun chatsShowTheBannerFirstAndOnlyParentsMayPost() {
+    val chats = screenSection("ChatsScreen")
+    // It stands above the chats, and in More when the family has those off.
+    assertTrue(chats.indexOf("NewsFromTheFamily(vm, s)") in 0 until chats.indexOf("s.chatRows().forEach"))
+    val more = screenSection("MoreScreen")
+    assertTrue(more.contains("if (AppTab.CHATS !in s.visibleTabs()) NewsFromTheFamily(vm, s)"))
+    assertTrue(screenSection("NewsFromTheFamily").contains("vm.intercom.houseAnnouncementBanner(bannerNow)"))
+    // Writing one shows to whoever the box says may post.
+    assertTrue(more.contains("if (Capability.POST in s.announcementsCan) RoomRow(Icons.Filled.Campaign, \"Announcement\")"))
+    assertTrue(more.contains("IntercomDialog"))
     val banner = screenSection("AnnouncementBanner")
     assertTrue(banner.contains("Icons.Filled.Campaign"))
     assertTrue(banner.contains("vm.intercom.announcementAuthorName"))
@@ -96,8 +96,7 @@ class AnnouncementsUiTest {
   @Test
   fun intercomDialogMirrorsIosWording() {
     val dialog = screenSection("IntercomDialog")
-    assertTrue(dialog.contains("\"Intercom\""))
-    assertTrue(dialog.contains("Everyone in the house will see this at the top of Home."))
+    assertTrue(dialog.contains("Everyone in the family will see this at the top of Chats."))
     assertTrue(dialog.contains("\"Announcement\""))
     assertTrue(dialog.contains("minLines = 2"))
     assertTrue(dialog.contains("maxLines = 6"))

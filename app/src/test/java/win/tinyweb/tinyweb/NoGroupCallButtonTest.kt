@@ -7,7 +7,7 @@ import org.junit.Test
 /**
  * No group call button in a group chat (Will, Dec 26, 2026): the iPhone's
  * group chat has none, so nobody there could join. One-to-one calls and
- * the game room's voice lobby stay.
+ * the talk in TV & games stay.
  */
 class NoGroupCallButtonTest {
     @Test
@@ -24,7 +24,7 @@ class NoGroupCallButtonTest {
     fun aCallNoteInAGroupStillShowsAsAPlainLine() {
         val chat = src("ChatScreen.kt")
         assertTrue(chat.contains("s.chatGroup?.let { g -> s.groupCallSummaries[g.groupIdHex.lowercase()] }"))
-        assertTrue(src("LivingRoomScreen.kt").contains("s.groupCallSummaries[g.groupIdHex.lowercase()]"))
+        assertTrue(src("ChatsScreen.kt").contains("callNote = s.groupCallSummaries[row.key]"))
     }
 
     @Test

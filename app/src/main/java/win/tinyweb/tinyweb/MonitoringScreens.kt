@@ -44,7 +44,7 @@ internal fun MonitoringMemberScreen(vm: AppViewModel, s: UiState) {
     val level = s.monitoringLevel
     val searchResults = if (monitoringShowsContents(level) && query.isNotBlank()) monitoringSearchResults(query, s.monitoringFeed, s.monitoringTexts) else emptyList()
     Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        BackTitleRow(s.monitoringMemberName) { vm.monitoring.backToPerson() }
+        BackTitleRow(s.monitoringMemberName, onBack = { vm.goBack() })
         Card(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("Messages of ${s.monitoringMemberName}", fontWeight = FontWeight.SemiBold)
@@ -135,7 +135,7 @@ internal fun MonitoringThreadScreen(vm: AppViewModel, s: UiState) {
         if (s.monitoringHighlightId != null) { delay(2500); vm.monitoring.clearMonitoringHighlight() }
     }
     Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        BackTitleRow("Messages") { vm.monitoring.backToMonitoringMember() }
+        BackTitleRow("Messages", onBack = { vm.goBack() })
         if (!monitoringShowsContents(s.monitoringLevel)) {
             Card(Modifier.fillMaxWidth()) { Text("Message contents are off at this level.", Modifier.padding(12.dp)) }
         } else {

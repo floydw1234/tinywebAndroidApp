@@ -89,7 +89,7 @@ internal fun PromptGameBoard(vm: AppViewModel, s: UiState, g: win.tinyweb.wire.F
                 val prompt = pg.currentPrompt
                 if (prompt != null) {
                     Text(
-                        if (isPictionary) "Your word:" else "Your prompt — act it out on the lobby video:",
+                        if (isPictionary) "Your word:" else "Your prompt. Act it out on the video:",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -121,7 +121,7 @@ internal fun PromptGameBoard(vm: AppViewModel, s: UiState, g: win.tinyweb.wire.F
                     }
                 } else {
                     Text(
-                        "Watch ${nameOf(performer)} on the lobby video and guess what they're acting out.",
+                        "Watch ${nameOf(performer)} on the video and guess what they're acting out.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

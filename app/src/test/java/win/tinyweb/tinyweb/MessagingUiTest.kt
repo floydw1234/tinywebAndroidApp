@@ -24,16 +24,14 @@ class MessagingUiTest {
         return file.readText()
     }
 
-    @Test fun conversationsRouteWiredInHouseLoadAndLivingRoom() {
+    @Test fun conversationsRouteWiredInLoadAndTheListOfChats() {
         val vm = modelSources()
         assertTrue(vm.contains("HouseStep(\"Conversations\""))
         assertTrue(vm.contains("conversations(id, id.memberHex())"))
         assertTrue(vm.contains("conversations: List<ConversationSummary>"))
         assertTrue(vm.contains("fun openDirectChatByHex"))
 
-        val room = screenSection("LivingRoomScreen")
-        assertTrue(room.contains("s.conversations"))
-        assertTrue(room.contains("openDirectChatByHex"))
+        assertTrue(vm.contains("openDirectChatByHex(row.key)"))
     }
 
     @Test fun groupMessagesUseDecryptPayloadMediaRefAndReplyTimestamp() {
@@ -67,18 +65,6 @@ class MessagingUiTest {
         assertTrue(fn.contains("Couldn't open that chat"))
     }
 
-    @Test fun conversationPreviewGuardsUtf8AndPrintableText() {
-        assertEquals("hello preview", conversationLastMessagePreviewText("hello preview".toByteArray(Charsets.UTF_8)))
-        assertNull(conversationLastMessagePreviewText(ByteArray(0)))
-        assertNull(conversationLastMessagePreviewText(byteArrayOf(0xFF.toByte(), 0xFE.toByte())))
-        assertNull(conversationLastMessagePreviewText(byteArrayOf(0x00, 0x01, 0x02)))
-        assertNull(conversationLastMessagePreviewText("line\u0001break".toByteArray(Charsets.UTF_8)))
-    }
-
-    @Test fun livingRoomUsesConversationPreviewGuard() {
-        val room = screenSection("LivingRoomScreen")
-        assertTrue(room.contains("conversationLastMessagePreviewText"))
-    }
     private fun row(partnerHex: String, ts: Long = 1L) = ConversationSummary(Hex.decode(partnerHex), ts)
 
     @Test fun groupPostRowsNeverBecomePrivateChats() {
@@ -106,12 +92,13 @@ class MessagingUiTest {
     }
 
     @Test fun neighborhoodBoardShowsNoPrivateChatList() {
-        assertFalse(ClanSpaces.showsDirectChats(isClan = true))
-        assertTrue(ClanSpaces.showsDirectChats(isClan = false))
-        val room = screenSection("LivingRoomScreen")
-        val direct = room.indexOf("Text(\"Direct\"")
-        assertTrue(direct > 0)
-        val gate = room.lastIndexOf("if (", direct)
-        assertTrue(room.substring(gate, direct).contains("ClanSpaces.showsDirectChats(vm.isClan())"))
+        val me = "aa".repeat(32)
+        val board = NodeGroup("cc".repeat(32), "Bulletin Board", me, listOf(me), isBulletin = true)
+        val s = UiState(
+            members = listOf(NodeUser("bb".repeat(32), "Bob")), groups = listOf(board), bulletin = board,
+            conversations = listOf(row("bb".repeat(32))), datasetKind = ClanSpaces.DATASET_KIND_NEIGHBORHOOD,
+        )
+        assertEquals(listOf("Group chat"), s.chatRows().map { it.name })
+        assertEquals(listOf("Family chat", "Bob"), s.copy(datasetKind = null).chatRows().map { it.name })
     }
 }

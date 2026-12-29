@@ -2,11 +2,11 @@ package win.tinyweb.tinyweb
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Home
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.ui.Alignment
@@ -55,26 +55,27 @@ internal val INTERCOM_SHOW_FOR: List<Pair<Long, String>> = listOf(
     win.tinyweb.wire.Announcements.ONE_WEEK to "1 week",
 )
 
-/** Parent-only composer for a house-wide announcement. */
+/** Parent-only composer for an announcement to everyone. */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 internal fun IntercomDialog(vm: AppViewModel, s: UiState, onDismiss: () -> Unit) {
     var draft by remember { mutableStateOf("") }
     var showFor by remember { mutableStateOf(win.tinyweb.wire.Announcements.DEFAULT_SHOW_FOR_SECONDS) }
     androidx.compose.material3.AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Intercom") },
+        title = { Text("Announcement") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Everyone in the house will see this at the top of Home.")
+                Text(if (vm.isClan()) "Everyone in the neighborhood will see this on its first page." else "Everyone in the family will see this at the top of Chats.")
                 OutlinedTextField(
                     draft, { draft = it },
-                    label = { Text("Announcement") },
+                    label = { Text("Your message") },
                     modifier = Modifier.fillMaxWidth(),
                     minLines = 2,
                     maxLines = 6,
                 )
                 Text("Shows for", style = MaterialTheme.typography.labelMedium)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     INTERCOM_SHOW_FOR.forEach { (seconds, label) ->
                         androidx.compose.material3.FilterChip(
                             selected = showFor == seconds,

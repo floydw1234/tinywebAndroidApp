@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
 import androidx.compose.foundation.layout.height
@@ -57,7 +58,7 @@ class MainActivity : ComponentActivity() {
         if (android.os.Build.VERSION.SDK_INT >= 33) setRecentsScreenshotEnabled(false)
         setContent {
             TinyWebTheme {
-                // Root inset: no screen (first-run, waiting, house, players,
+                // Root inset: no screen (first-run, waiting, the tabs, players,
                 // call overlay) draws under the status bar. The surface
                 // background still fills the inset area; only content is held below it.
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
@@ -91,11 +92,12 @@ class MainActivity : ComponentActivity() {
         handleRemoteIntent(intent)
     }
 
-    /** A tapped notification opens the family it came from. */
+    /** A tapped notification opens the family it came from, where there is something new. */
     private fun handleNoticeIntent(intent: android.content.Intent?) {
         val familyId = intent?.getStringExtra(Notices.EXTRA_FAMILY_ID) ?: return
         intent.removeExtra(Notices.EXTRA_FAMILY_ID)
         phone.switchFamily(familyId)
+        phone.current.value.takeIf { it.familyId == familyId }?.showWhatIsNew()
     }
 
     /**
@@ -138,7 +140,7 @@ fun TinyWebApp(phone: PhoneModel) {
             notifLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
         }
     }
-    // A neighborhood takes the place of its family's house until it is left.
+    // A neighborhood takes the place of its family's tabs until it is left.
     val neighborhood by vm.openNeighborhood.collectAsState()
     val shown = neighborhood ?: vm
     androidx.compose.runtime.key(shown) { FamilyApp(shown) }
@@ -160,9 +162,9 @@ fun TinyWebApp(phone: PhoneModel) {
 private fun FamilyApp(vm: AppViewModel) {
     val s by vm.state.collectAsState()
     // System back goes up one level (see Navigation.kt); only at the
-    // House home / untouched first-run is it left to the system to exit.
+    // first tab / untouched first-run is it left to the system to exit.
     // A live call overlay swallows it so a call is never hung up by back.
-    androidx.activity.compose.BackHandler(enabled = backActionFor(s) != BackAction.Exit) { vm.onSystemBack() }
+    androidx.activity.compose.BackHandler(enabled = backActionFor(s) != BackAction.Exit) { vm.goBack() }
     // Glass pass (William, Nov 20, 2026): the app sits on
     // the same soft gradient as the iPhone, every screen
     // draws into one shared backdrop, and the chrome
@@ -170,45 +172,53 @@ private fun FamilyApp(vm: AppViewModel) {
     val hazeState = rememberHazeState()
     CompositionLocalProvider(LocalHazeState provides hazeState) {
     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).background(appGradient())) {
-    Column(Modifier.fillMaxSize().hazeSource(hazeState).padding(16.dp)) {
+    val storeFatalMessage = s.storeFatalMessage
+    val tab = if (storeFatalMessage == null) s.shownTab() else null
+    Column(Modifier.fillMaxSize()) {
+    Column(Modifier.fillMaxWidth().weight(1f).hazeSource(hazeState).padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = if (tab == null) 16.dp else 0.dp)) {
         // No banner (William, Nov 20, 2026): the app's name
         // does not need to sit at the top of every screen.
-        // Settings is the Utility Room, off the House screen.
         s.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         s.notice?.let { Text(it, color = MaterialTheme.colorScheme.primary) }
         s.configRefusal?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-        if (s.configWarning && s.identity?.enrolled == true) Text("Could not load household config — showing all sections.", color = MaterialTheme.colorScheme.error)
+        if (s.configWarning && s.identity?.enrolled == true) Text("Could not load your family's settings, so everything is shown.", color = MaterialTheme.colorScheme.error)
         Spacer(Modifier.height(10.dp))
         // shim-familystore-fatal-visible: an unreadable on-disk family
-        // store blocks the whole app — no first-run, house, or other
+        // store blocks the whole app: no first-run, tab, or other
         // screen is reachable on an assumed-empty store.
-        val storeFatalMessage = s.storeFatalMessage
         if (storeFatalMessage != null) {
             StoreFatalScreen(vm, storeFatalMessage)
-        } else when (s.screen) {
+        } else when (s.shownScreen()) {
             Screen.FIRST_RUN, Screen.ADD_FAMILY -> FirstRunScreen(vm, s)
             Screen.PENDING -> PendingScreen(vm, s)
-            Screen.HOUSE -> HouseScreen(vm, s)
-            Screen.LIVING_ROOM -> LivingRoomScreen(vm, s)
-            Screen.KITCHEN -> KitchenScreen(vm, s)
-            Screen.BEDROOM -> BedroomScreen(vm, s)
-            Screen.CHAT -> ChatScreen(vm, s)
-            Screen.SETTINGS -> SettingsScreen(vm, s)
-            Screen.FRONT_DOOR -> FrontDoorScreen(vm, s)
             Screen.SCAN_ENTRY -> ScannerScreen(vm)
-            Screen.FAMILY_MAP -> FamilyMapScreen(vm, s)
-            Screen.TV_PLAYER -> TvPlayerScreen(vm, s)
-            Screen.GAME_ROOM -> GameRoomScreen(vm, s)
+            Screen.CHATS -> ChatsScreen(vm, s)
+            Screen.PHOTO_WALL -> PhotoWallScreen(vm, s)
+            Screen.CALENDAR -> CalendarScreen(vm, s)
+            Screen.GAMES -> GameRoomScreen(vm, s)
+            Screen.MORE -> MoreScreen(vm, s)
+            Screen.CHAT -> ChatScreen(vm, s)
+            Screen.PROFILE -> ProfileScreen(vm, s)
+            Screen.PHOTO_DETAIL -> PhotoDetailScreen(vm, s)
             Screen.GAME_MATCH -> GameMatchScreen(vm, s)
             Screen.TROPHY_SHELF -> TrophyShelfDetailScreen(vm, s)
+            Screen.TV_PLAYER -> TvPlayerScreen(vm, s)
+            Screen.ADD_SOMEONE -> AddSomeoneScreen(vm, s)
+            Screen.FAMILY_MAP -> FamilyMapScreen(vm, s)
+            Screen.SETTINGS -> SettingsScreen(vm, s)
             Screen.PERSON -> PersonScreen(vm, s)
             Screen.MONITORING_MEMBER -> MonitoringMemberScreen(vm, s)
             Screen.MONITORING_THREAD -> MonitoringThreadScreen(vm, s)
-            Screen.PHOTO_WALL -> PhotoWallScreen(vm, s)
-            Screen.PHOTO_DETAIL -> PhotoDetailScreen(vm, s)
+            Screen.NEIGHBORHOODS -> NeighborhoodsScreen(vm, s)
+            Screen.NEIGHBORHOOD_HOME -> NeighborhoodHomeScreen(vm, s)
+            Screen.MEMBER_FAMILIES -> MemberFamiliesScreen(vm, s)
             Screen.STREET -> StreetScreen(vm, s)
-            Screen.NEIGHBORHOODS -> NeighborhoodsScreen(vm)
         }
+    }
+    if (tab != null) {
+        val attention = s.attention()
+        TabBar(s.visibleTabs(), tab, badge = { s.badge(it, attention) }, onPick = { vm.show(it) })
+    }
     }
     if (s.storeFatalMessage == null && s.call.phase != CallPhase.IDLE) CallOverlay(vm, s)
     // The voice lobby never takes over the screen (iPhone parity):
@@ -216,7 +226,7 @@ private fun FamilyApp(vm: AppViewModel) {
     if (showsGroupCallOverlay(s)) GroupCallOverlay(vm, s)
     if (s.storeFatalMessage == null) s.voiceNoteOffer?.let { VoiceNoteOfferDialog(vm, s, it) }
     // Enrolled name step as a sheet over whichever screen the user is on
-    // (Settings / Front Door / Add Family); unenrolled scans stay full-screen.
+    // (Settings / Add someone / Add Family); unenrolled scans stay full-screen.
     if (s.storeFatalMessage == null && s.showsNameStepSheet()) NameStepSheet(vm, s)
     }
     }
