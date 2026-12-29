@@ -54,16 +54,16 @@ class OneTapOneMessageTest {
             path.endsWith("/messages/submit") -> {
                 hold?.await()
                 // As the box does: the age check comes before the duplicate check.
-                if (win.tinyweb.wire.TinyMessage.parse(server.sentBytes.last().second).header.timestamp < staleBefore) {
+                if (win.tinyweb.wire.TinyMessage.parse(lastSubmit()).header.timestamp < staleBefore) {
                     return@LocalBox """400 {"error":"Message expired (outside 60s window)"}"""
                 }
                 when (answer) {
                     Answer.REFUSE -> """403 {"error":"Refused for the test"}"""
                     // The box keeps it, then the answer never reaches the phone.
-                    Answer.LOSE_THE_ANSWER -> { keep(server.sentBytes.last().second); throw IllegalStateException("dropped") }
+                    Answer.LOSE_THE_ANSWER -> { keep(lastSubmit()); throw IllegalStateException("dropped") }
                     // Lost on the way: the box never had it.
                     Answer.NEVER_ARRIVES -> throw IllegalStateException("dropped")
-                    Answer.OK -> { keep(server.sentBytes.last().second); "{}" }
+                    Answer.OK -> { keep(lastSubmit()); "{}" }
                 }
             }
             path.endsWith("/content/submit") -> { hold?.await(); "{}" }
@@ -74,6 +74,12 @@ class OneTapOneMessageTest {
     }.also { box ->
         box.bytesAnswer = { path -> if (!listingDown && (path.endsWith("/messages/conversation") || path.endsWith("/messages/recent"))) listing() else null }
     }
+
+    /**
+     * This submit's message. A group chat also saves its keys on the box
+     * (`/content/submit`) at the same time, so the last body sent may not be it.
+     */
+    private fun lastSubmit() = server.sentBytes.last { it.first.endsWith("/messages/submit") }.second
 
     @Synchronized private fun keep(bytes: ByteArray) { if (kept.none { it.contentEquals(bytes) }) kept.add(bytes) }
 
