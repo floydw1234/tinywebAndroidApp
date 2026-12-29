@@ -43,7 +43,7 @@ fun UiState.offScreen(family: Family?): UiState = copy(
     screen = frontScreen(family, neighborhoodUrl), cameFrom = null,
     nodeUrl = family?.identity?.nodeBaseUrl.orEmpty(),
     error = null, notice = null, foundingError = null, foundingNotice = null, neighborhoodMembersNotice = null,
-    chatGroup = null, chatPartner = null, profileMember = null, replyTo = null,
+    chatGroup = null, chatPartner = null, chatOlderLoad = OlderLoad.IDLE, profileMember = null, replyTo = null,
     openGameIdHex = "", tvPlayerItem = null, tvPlayerUrl = null, tvSeated = false,
     inLobby = false, lobbyMuted = false, voiceNoteOffer = null, playingVoiceNoteCallId = null,
     callError = null, callMuted = false, callCameraOn = true, callSpeakerOn = false,

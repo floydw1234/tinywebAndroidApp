@@ -5,6 +5,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import win.tinyweb.wire.Chat
+import win.tinyweb.wire.ChatHistory
 import win.tinyweb.wire.ChatMedia
 import win.tinyweb.wire.ChatMediaError
 import win.tinyweb.wire.ChatMediaState
@@ -14,12 +15,14 @@ import win.tinyweb.wire.GroupMessagePayload
 import win.tinyweb.wire.GroupSessions
 import win.tinyweb.wire.Hex
 import win.tinyweb.wire.Identity
+import win.tinyweb.wire.MessageList
 import win.tinyweb.wire.NodeClient
 import win.tinyweb.wire.NodeHttpException
 import win.tinyweb.wire.HumanError
 import win.tinyweb.wire.NodeGroup
 import win.tinyweb.wire.NodeUser
 import win.tinyweb.wire.PayloadV2
+import win.tinyweb.wire.ReactionLog
 import win.tinyweb.wire.Records
 import win.tinyweb.wire.SenderSession
 import win.tinyweb.wire.ThreadIds
@@ -60,10 +63,44 @@ fun chatLinesWithOutbox(lines: List<ChatLine>, outbox: List<OutgoingText>, conte
     return all.mapIndexed { i, l -> if (l.delivery == Delivery.DELIVERED && i != newestDelivered) l.copy(delivery = null) else l }
 }
 
+/**
+ * One quiet line stands for a run of messages this phone has no key for,
+ * under the last one's id: a page added on top never changes it.
+ */
+fun withoutRunsLackingKeys(lines: List<ChatLine>): List<ChatLine> =
+    lines.filterIndexed { i, line -> !line.lacksKey || lines.getOrNull(i + 1)?.lacksKey != true }
+
+/** What was read of one chat since it was opened. */
+private class OpenChat(val context: String) {
+    val history = ChatHistory()
+    val reactions = ReactionLog()
+    /** Direct messages as opened, so a long chat is not opened again every few seconds. */
+    val opened = java.util.concurrent.ConcurrentHashMap<String, Chat.DecodedDirect>()
+    /** The box is from before a group had pages of its own. */
+    @Volatile var withoutPages = false
+    /** The past was scrolled into: reactions on all of it are wanted. */
+    @Volatile var wantsThePast = false
+}
+
 /** The open conversation, one to one or a group: its messages, pictures, reactions and members. */
 class ChatsController internal constructor(private val host: FeatureHost, private val beside: BesideTheChats) {
 
     private val state: UiState get() = host.state.value
+
+    private var openChat = OpenChat("")
+
+    /** What was read of the chat on screen, or a new start for another one. */
+    @Synchronized
+    private fun readSoFar(context: String): OpenChat {
+        if (openChat.context != context) openChat = OpenChat(context)
+        return openChat
+    }
+
+    /** A chat opens with its newest messages, however far back it was read before. */
+    @Synchronized
+    private fun startOver(context: String) {
+        openChat = OpenChat(context)
+    }
 
     private fun markEntered(key: String) {
         host.updateFamily { it.lastEntered[key.lowercase()] = System.currentTimeMillis() / 1000; it }
@@ -82,7 +119,8 @@ class ChatsController internal constructor(private val host: FeatureHost, privat
 
     fun openDirectChat(partner: NodeUser) {
         markEntered(partner.pubkeyHex)
-        host.update { it.copy(chatPartner = partner, chatGroup = null, chatTitle = partner.username, chatContext = ThreadIds.dmContext(partner.pubkeyHex), screen = Screen.CHAT, replyTo = null) }
+        startOver(ThreadIds.dmContext(partner.pubkeyHex))
+        host.update { it.copy(chatPartner = partner, chatGroup = null, chatTitle = partner.username, chatContext = ThreadIds.dmContext(partner.pubkeyHex), chatOlder = "", chatOlderLoad = OlderLoad.IDLE, screen = Screen.CHAT, replyTo = null) }
         loadChat()
     }
 
@@ -100,7 +138,8 @@ class ChatsController internal constructor(private val host: FeatureHost, privat
 
     fun openGroupChat(group: NodeGroup) {
         markEntered(group.groupIdHex)
-        host.update { it.copy(chatGroup = group, chatPartner = null, chatTitle = ClanSpaces.groupChatName(it.isClanSpace(), group), chatContext = ThreadIds.groupContext(group.groupIdHex), screen = Screen.CHAT, replyTo = null) }
+        startOver(ThreadIds.groupContext(group.groupIdHex))
+        host.update { it.copy(chatGroup = group, chatPartner = null, chatTitle = ClanSpaces.groupChatName(it.isClanSpace(), group), chatContext = ThreadIds.groupContext(group.groupIdHex), chatOlder = "", chatOlderLoad = OlderLoad.IDLE, screen = Screen.CHAT, replyTo = null) }
         loadChat()
         beside.groupOpened()
     }
@@ -124,9 +163,6 @@ class ChatsController internal constructor(private val host: FeatureHost, privat
             openGroupChat(group)
         }
 
-    /** Group messages this phone could not open and has asked the box for the key of, so it asks once for each. */
-    private val askedForKeys = java.util.Collections.synchronizedSet(mutableSetOf<String>())
-
     /**
      * The newest message of each chat in [recent], opened on this phone,
      * for the list of chats: by the group's id or the other person's key.
@@ -147,12 +183,11 @@ class ChatsController internal constructor(private val host: FeatureHost, privat
             val kept = newest[key]
             if (kept == null || kept.header.timestamp < msg.header.timestamp) newest[key] = msg
         }
-        // A group's keys are learned when its chat is opened, and forgotten
-        // with the app. Ask for them here too, or every group would say
-        // only who wrote.
-        val locked = newest.values.filter { it.sessionId.isNotEmpty() && !it.header.senderPubkey.contentEquals(id.memberPubkey) && beside.groupSessions.decryptPayload(it) == null }
-        if (locked.map { askedForKeys.add(ThreadIds.itemId(it)) }.any { it }) {
-            try { learnGroupKeys(host.client(), id) } catch (e: Exception) { /* The list says who wrote. */ }
+        // A group's keys are forgotten with the app. Ask for them here too,
+        // or every group would say only who wrote.
+        val locked = newest.values.filter { it.sessionId.isNotEmpty() && beside.groupSessions.decryptPayload(it) == null }
+        if (locked.isNotEmpty()) {
+            try { beside.groupSessions.fetchKeys(host.client(), locked) } catch (e: Exception) { /* The list says who wrote. */ }
         }
         return newest.mapValues { (_, msg) ->
             NewestLine(Hex.encode(msg.header.senderPubkey), msg.header.timestamp, if (msg.sessionId.isNotEmpty()) groupText(msg) else directText(msg, id))
@@ -167,11 +202,6 @@ class ChatsController internal constructor(private val host: FeatureHost, privat
     private fun groupText(msg: TinyMessage): String? {
         val payload = beside.groupSessions.decryptPayload(msg) ?: return host.family()?.ownTexts?.get(ThreadIds.itemId(msg))
         return PayloadV2.parse(payload.text).text.takeIf { it.isNotBlank() } ?: ChatList.PICTURE.takeIf { payload.mediaRef.isNotEmpty() }
-    }
-
-    /** Takes in the group keys that others shared with this phone. */
-    private fun learnGroupKeys(c: NodeClient, id: Identity) {
-        for (f in c.contentRecent(id, id.deviceHex(), win.tinyweb.wire.ContentTypes.GROUP_KEY_SHARE, 200)) beside.groupSessions.acceptShare(f.envelope)
     }
 
     /**
@@ -246,19 +276,71 @@ class ChatsController internal constructor(private val host: FeatureHost, privat
 
     private fun readOpenChat() {
         val id = host.identity() ?: return; val s = state; val c = host.client()
-        val raw: List<TinyMessage>
         val group = s.chatGroup
-        if (group != null) {
-            // Accept pending shares, then filter recent by group.
-            try { learnGroupKeys(c, id) } catch (e: Exception) { }
-            raw = c.recentMessages(id, id.memberHex(), 100).filter { it.sessionId.isNotEmpty() && Hex.encode(it.header.groupId).equals(group.groupIdHex, true) }
+        val chat = readSoFar(s.chatContext)
+        val page = if (group != null) {
+            newestOf(group.groupIdHex, id, c, chat)
         } else {
             val partner = s.chatPartner ?: return
-            val chat = c.conversation(id, id.memberHex(), partner.pubkeyHex)
-            keepReaders(partner.pubkeyHex, chat.readers)
-            raw = chat.messages.filter { it.sessionId.isEmpty() }
+            val listed = c.conversation(id, id.memberHex(), partner.pubkeyHex)
+            keepReaders(partner.pubkeyHex, listed.readers)
+            oneOnOne(listed)
         }
-        val sorted = raw.sortedWith(compareBy({ it.header.timestamp }, { it.messageIndex }))
+        chat.history.lay(page)
+        show(chat, s, id, c)
+        if (group != null) {
+            try { beside.groupSessions.saveKeys(c) } catch (e: Exception) { /* Again at the next look. */ }
+        }
+    }
+
+    /** Only what is between the two: a group's posts belong in the group. */
+    private fun oneOnOne(page: MessageList) = MessageList(page.messages.filter { it.sessionId.isEmpty() }, page.readers, page.older)
+
+    /** A group's newest messages. An older box gives only those among the newest of all chats. */
+    private fun newestOf(groupIdHex: String, id: Identity, c: NodeClient, chat: OpenChat?): MessageList {
+        if (chat?.withoutPages != true) c.groupMessages(id, id.memberHex(), groupIdHex)?.let { return it }
+        chat?.withoutPages = true
+        return MessageList(c.recentMessages(id, id.memberHex(), 100).filter { it.sessionId.isNotEmpty() && Hex.encode(it.header.groupId).equals(groupIdHex, true) })
+    }
+
+    /** Reads the page before the messages on screen. The screen asks when its top comes near. */
+    fun loadOlderMessages() {
+        val asked = state
+        if (asked.chatOlder.isEmpty() || asked.chatOlderLoad == OlderLoad.LOADING) return
+        host.update { it.copy(chatOlderLoad = OlderLoad.LOADING) }
+        host.scope.launch {
+            val done = try {
+                withContext(Dispatchers.IO) { readOlder(asked) }
+                OlderLoad.IDLE
+            } catch (e: Exception) {
+                android.util.Log.w("TinyWeb", "older messages: ${HumanError.detail(e)}")
+                OlderLoad.FAILED
+            }
+            host.update { if (it.chatContext == asked.chatContext) it.copy(chatOlderLoad = done) else it }
+        }
+    }
+
+    private fun readOlder(s: UiState) {
+        val id = host.signedIn(); val c = host.client()
+        val chat = readSoFar(s.chatContext)
+        val group = s.chatGroup; val partner = s.chatPartner
+        val page = when {
+            group != null -> c.groupMessages(id, id.memberHex(), group.groupIdHex, s.chatOlder)
+            partner != null -> oneOnOne(c.conversation(id, id.memberHex(), partner.pubkeyHex, s.chatOlder))
+            else -> null
+        } ?: return
+        chat.wantsThePast = true
+        if (chat.history.addOlder(page, s.chatOlder)) show(chat, s, id, c)
+    }
+
+    /** Puts what was read of a chat on the screen, unless another one is there by now. */
+    private fun show(chat: OpenChat, s: UiState, id: Identity, c: NodeClient) {
+        val group = s.chatGroup
+        val sorted: List<TinyMessage>; val older: String; val onTop: Int
+        synchronized(chat.history) { sorted = chat.history.messages; older = chat.history.older; onTop = chat.history.addedOnTop }
+        if (group != null) {
+            try { beside.groupSessions.fetchKeys(c, sorted) } catch (e: Exception) { /* They show as lacking a key. */ }
+        }
         val tsToItemId = sorted.associate { it.header.timestamp to ThreadIds.itemId(it) }
         val names = state.members.associate { it.pubkeyHex.lowercase() to it.username }
         val byId = mutableMapOf<String, ChatLine>()
@@ -282,11 +364,12 @@ class ChatsController internal constructor(private val host: FeatureHost, privat
                     senderName = if (mine) "You" else names[Hex.encode(msg.header.senderPubkey).lowercase()] ?: Hex.encode(msg.header.senderPubkey).take(8),
                     timestamp = msg.header.timestamp, undecryptable = payload == null,
                     replyToId = replyToId, mediaRefHex = mediaRefHex,
+                    lacksKey = payload == null && beside.groupSessions.lacksKey(msg),
                 )
             } else {
                 // Media payloads are DirectMessage protobuf (caption
                 // + media_ref); legacy payloads are PayloadV2 text.
-                val decoded = Chat.decodeDirect(msg, id)
+                val decoded = chat.opened.getOrPut(ThreadIds.itemId(msg)) { Chat.decodeDirect(msg, id) }
                 ChatLine(
                     id = ThreadIds.itemId(msg), text = decoded.text, mine = mine,
                     senderName = if (mine) "You" else names[Hex.encode(msg.header.senderPubkey).lowercase()] ?: Hex.encode(msg.header.senderPubkey).take(8),
@@ -298,19 +381,22 @@ class ChatsController internal constructor(private val host: FeatureHost, privat
             byId[line.id] = line; line
         }.map { line -> line.copy(replyPreview = line.replyToId?.let { byId[it]?.let { q -> "${q.senderName}: ${q.text?.take(60) ?: "…"}" } }) }
         // Reactions for this context.
-        val badgesByTarget = mutableMapOf<String, MutableList<ReactionBadge>>()
         try {
-            val rows = c.reactions(id, s.chatContext).filter { !it.removed }
-            for ((target, rs) in rows.groupBy { it.targetId }) {
-                badgesByTarget[target] = rs.groupBy { it.emoji }.map { (emoji, rs2) ->
-                    ReactionBadge(emoji, rs2.size, rs2.any { it.actorHex.equals(id.memberHex(), true) }, rs2.map { it.actorHex })
-                }.toMutableList()
-            }
+            val oldest = if (chat.wantsThePast) 0L else sorted.firstOrNull()?.header?.timestamp ?: 0L
+            val since = chat.reactions.since(oldest)
+            chat.reactions.take(c.reactions(id, s.chatContext, since = since), since)
         } catch (e: Exception) { }
+        val badgesByTarget = chat.reactions.standing.groupBy { it.targetId }.mapValues { (_, rs) ->
+            rs.groupBy { it.emoji }.map { (emoji, rs2) ->
+                ReactionBadge(emoji, rs2.size, rs2.any { it.actorHex.equals(id.memberHex(), true) }, rs2.map { it.actorHex })
+            }
+        }
         val listed = lines.map { it.id }.toSet()
         host.update { st ->
+            if (st.chatContext != s.chatContext) return@update st
             st.copy(
                 chatLines = lines.map { l -> l.copy(reactions = badgesByTarget[l.id] ?: emptyList()) },
+                chatOlder = older, chatLinesOnTop = onTop,
                 // A sent text the box now lists is that line from here on.
                 outbox = st.outbox.filterNot { it.status == OutgoingStatus.SENT && it.itemId in listed },
             )
@@ -550,7 +636,7 @@ class ChatsController internal constructor(private val host: FeatureHost, privat
      */
     private fun landedCopy(out: OutgoingText, id: Identity, c: NodeClient): String? {
         val listed = if (out.groupIdHex != null) {
-            c.recentMessages(id, id.memberHex(), 100).filter { Hex.encode(it.header.groupId).equals(out.groupIdHex, true) }
+            newestOf(out.groupIdHex, id, c, null).messages
         } else {
             c.conversation(id, id.memberHex(), checkNotNull(out.partnerHex)).messages
         }

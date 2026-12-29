@@ -308,9 +308,15 @@ class MessageList(
     val messages: List<TinyMessage>,
     /** Who else reads the chat: sent with the messages between two people, by a box that knows. */
     val readers: ChatReaders = ChatReaders(),
+    /**
+     * Where the page before this one ends, to ask for it with. Empty when
+     * this one reaches the chat's beginning, and from a box that knows no pages.
+     */
+    val older: String = "",
 ) {
     companion object {
         fun parse(bytes: ByteArray): MessageList {
+            var older = ""
             val msgs = mutableListOf<TinyMessage>()
             var readers = ChatReaders()
             val r = ProtoReader(bytes)
@@ -320,10 +326,11 @@ class MessageList(
                     1 -> msgs.add(TinyMessage.parse(r.readBytes()))
                     2 -> r.readVarintValue()
                     3 -> readers = ChatReaders.parse(r.readBytes())
+                    4 -> older = String(r.readBytes(), Charsets.UTF_8)
                     else -> r.skip(wt)
                 }
             }
-            return MessageList(msgs, readers)
+            return MessageList(msgs, readers, older)
         }
     }
 }
@@ -500,6 +507,8 @@ object ContentTypes {
     const val CHORE_DEFINITION = 181
     const val CHORE_UPDATE = 182
     const val PHOTO_POST = 184
+    /** 185 is spoken for (locked photos). */
+    const val SAVED_GROUP_KEY = 186
 }
 
 /** MessageReaction (content.proto fields 1-8), signed-not-encrypted record. */

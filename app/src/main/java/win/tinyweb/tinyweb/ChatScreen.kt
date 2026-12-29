@@ -222,11 +222,13 @@ internal fun ChatScreen(vm: AppViewModel, s: UiState) {
         }
     }
     // The box's lines plus this phone's texts on their way, with the words beneath.
-    val shown = remember(s.chatLines, s.outbox, s.chatContext) { chatLinesWithOutbox(s.chatLines, s.outbox, s.chatContext) }
+    val shown = remember(s.chatLines, s.outbox, s.chatContext) { withoutRunsLackingKeys(chatLinesWithOutbox(s.chatLines, s.outbox, s.chatContext)) }
+    // Counted without the pages that came on top: those are no new messages.
+    val atItsEnd = s.chatLines.size - s.chatLinesOnTop + s.outbox.count { it.context == s.chatContext }
     var countSeen by remember(s.chatContext) { mutableStateOf(0) }
-    LaunchedEffect(shown.size, headerHeight, composerHeight) {
-        val justSent = shown.size != countSeen && shown.lastOrNull()?.mine == true
-        countSeen = shown.size
+    LaunchedEffect(atItsEnd, headerHeight, composerHeight) {
+        val justSent = atItsEnd != countSeen && shown.lastOrNull()?.mine == true
+        countSeen = atItsEnd
         if (shown.isNotEmpty() && (wasAtBottom || justSent)) {
             wasAtBottom = true
             withFrameNanos { } // The list has laid the new messages out by then.
@@ -236,6 +238,13 @@ internal fun ChatScreen(vm: AppViewModel, s: UiState) {
             // To its end, when the newest one is taller than the screen.
             chatListState.scrollBy(Float.MAX_VALUE)
         }
+    }
+    // Older messages come before the top does. The list keeps the message
+    // on top of the screen where it is when others are put above it.
+    LaunchedEffect(chatListState, s.chatContext, s.chatOlder, s.chatOlderLoad) {
+        if (s.chatOlder.isEmpty() || s.chatOlderLoad != OlderLoad.IDLE) return@LaunchedEffect
+        snapshotFlow { chatListState.layoutInfo.totalItemsCount > 0 && chatListState.firstVisibleItemIndex < 20 }
+            .collect { nearTop -> if (nearTop) vm.chats.loadOlderMessages() }
     }
     // When the keyboard opens, imePadding shrinks the list viewport
     // but the scroll offset stays put — pin the tail back in view if
@@ -268,6 +277,15 @@ internal fun ChatScreen(vm: AppViewModel, s: UiState) {
         }) {
             LazyColumn(Modifier.fillMaxSize(), state = chatListState, verticalArrangement = Arrangement.spacedBy(6.dp), contentPadding = with(androidx.compose.ui.platform.LocalDensity.current) { PaddingValues(top = headerHeight.toDp() + 12.dp, bottom = composerHeight.toDp() + 12.dp) }) {
                 items(shown, key = { it.id }) { line ->
+                    if (line.lacksKey) {
+                        Text(
+                            "Messages that this phone has no key for",
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        return@items
+                    }
                     // A column, so the words beneath sit under the bubble.
                     androidx.compose.foundation.layout.Column(Modifier.fillMaxWidth()) {
                         val extras = LocalTinyWebColors.current
@@ -332,6 +350,18 @@ internal fun ChatScreen(vm: AppViewModel, s: UiState) {
                             DropdownMenuItem(text = { Text("↪ Reply") }, onClick = { vm.chats.setReply(line); menuFor = null })
                         }
                     }
+                }
+            }
+        }
+        // Over the list and not in it, so that nothing moves when it comes or goes.
+        if (s.chatOlderLoad != OlderLoad.IDLE && chatListState.firstVisibleItemIndex < 20) {
+            Box(Modifier.align(Alignment.TopCenter).padding(top = with(androidx.compose.ui.platform.LocalDensity.current) { headerHeight.toDp() } + 8.dp)) {
+                if (s.chatOlderLoad == OlderLoad.FAILED) {
+                    Surface(onClick = { vm.chats.loadOlderMessages() }, shape = RoundedCornerShape(50)) {
+                        Text("Couldn't load older messages. Try again", modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp), style = MaterialTheme.typography.bodySmall)
+                    }
+                } else {
+                    androidx.compose.material3.CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
                 }
             }
         }

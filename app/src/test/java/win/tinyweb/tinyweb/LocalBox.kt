@@ -24,6 +24,8 @@ class LocalBox(private val answer: (path: String) -> String?) {
     val targets = CopyOnWriteArrayList<String>()
     /** Raw bytes for a path (a protobuf list, say), asked before [answer]. */
     @Volatile var bytesAnswer: ((path: String) -> ByteArray?)? = null
+    /** The same by the whole target, `/path?query`, asked first. */
+    @Volatile var bytesForTarget: ((target: String) -> ByteArray?)? = null
 
     init {
         thread(isDaemon = true) {
@@ -57,7 +59,7 @@ class LocalBox(private val answer: (path: String) -> String?) {
         if (length > 0) { sent.add(path to String(body, Charsets.UTF_8)); sentBytes.add(path to body) }
         asked.add("${request[0]} $path")
         targets.add("${request[0]} ${request[1]}")
-        bytesAnswer?.invoke(path)?.let { raw ->
+        (bytesForTarget?.invoke(request[1]) ?: bytesAnswer?.invoke(path))?.let { raw ->
             client.getOutputStream().apply {
                 write("HTTP/1.1 200 OK\r\nContent-Type: application/x-protobuf\r\nContent-Length: ${raw.size}\r\nConnection: close\r\n\r\n".toByteArray())
                 write(raw); flush()

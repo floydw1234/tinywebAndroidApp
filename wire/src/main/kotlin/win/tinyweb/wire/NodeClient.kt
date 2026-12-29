@@ -1543,8 +1543,10 @@ class NodeClient(
         return parsePushNotices(String(bytes, Charsets.UTF_8)) ?: throw java.io.IOException("push notices: unreadable answer")
     }
 
-    fun contentRecent(identity: Identity, forHex: String, contentType: Int, limit: Int = 100): List<FetchedEnvelope> {
-        val q = "for=$forHex&content_type=$contentType&limit=$limit"
+    fun contentRecent(identity: Identity, forHex: String, contentType: Int, limit: Int = 100, sessions: Collection<String> = emptyList()): List<FetchedEnvelope> {
+        // Named sessions are the only group keys that come; an older box takes no notice.
+        val named = if (sessions.isEmpty()) "" else "&sessions=${sessions.joinToString(",")}"
+        val q = "for=$forHex&content_type=$contentType&limit=$limit$named"
         val (code, bytes) = openConnection("GET", "/content/recent", q, identity, null, null)
         if (!(code == 200)) throw httpFailure("content recent", bytes, code)
         val text = String(bytes, Charsets.UTF_8)
@@ -1569,11 +1571,34 @@ class NodeClient(
     }
 
     /** GET /messages/conversation?user=&with=: the messages between two people, and who else reads them. */
-    fun conversation(identity: Identity, userHex: String, withHex: String): MessageList {
-        val q = "user=$userHex&with=$withHex"
+    fun conversation(identity: Identity, userHex: String, withHex: String, before: String = ""): MessageList {
+        val q = "user=$userHex&with=$withHex${if (before.isEmpty()) "" else "&before=$before"}"
         val (code, bytes) = openConnection("GET", "/messages/conversation", q, identity, null, null)
         if (!(code == 200)) throw httpFailure("conversation", bytes, code)
         return MessageList.parse(bytes)
+    }
+
+    /**
+     * GET /messages/group?user=&group=[&before=] (signed, MessageList
+     * protobuf): a group's newest messages, newest first, or the page before
+     * the one that gave [before] as `older`. Null from an older box.
+     */
+    fun groupMessages(identity: Identity, userHex: String, groupIdHex: String, before: String = ""): MessageList? {
+        val q = "user=$userHex&group=${groupIdHex.lowercase()}${if (before.isEmpty()) "" else "&before=$before"}"
+        val (code, bytes) = openConnection("GET", "/messages/group", q, identity, null, null)
+        if (code == 404) return null
+        if (!(code == 200)) throw httpFailure("group messages", bytes, code)
+        return MessageList.parse(bytes)
+    }
+
+    /** GET /groups/keys?sessions= (signed): the group keys this person's phones saved. None from an older box. */
+    fun savedGroupKeys(identity: Identity, sessions: Collection<String>): List<Envelope> {
+        val (code, bytes) = openConnection("GET", "/groups/keys", "sessions=${sessions.joinToString(",")}", identity, null, null)
+        if (code in 400..499) return emptyList()
+        if (!(code == 200)) throw httpFailure("saved group keys", bytes, code)
+        return extractJsonObjects(String(bytes, Charsets.UTF_8), "keys").mapNotNull { row ->
+            extractJsonString(row, "envelope")?.let { Envelope.parse(Hex.decode(it)) }
+        }
     }
 
     /** GET /messages/conversations?user= (signed, ConversationList protobuf). The box fixes the limit at 100. */
@@ -1595,9 +1620,11 @@ class NodeClient(
         val createdAt: Long = 0L, val updatedAt: Long = 0L,
     )
 
-    fun reactions(identity: Identity, context: String, targetId: String? = null): List<ReactionRow> {
+    /** With [since], only those changed then or later, taken away ones too; an older box sends them all. */
+    fun reactions(identity: Identity, context: String, targetId: String? = null, since: Long? = null): List<ReactionRow> {
         var q = "context=${URLEncoder.encode(context, "UTF-8")}"
         if (targetId != null) q += "&target_id=${URLEncoder.encode(targetId, "UTF-8")}"
+        if (since != null) q += "&include_removed=1&since=$since"
         val (code, bytes) = openConnection("GET", "/reactions", q, identity, null, null)
         if (!(code == 200)) throw httpFailure("reactions", bytes, code)
         val text = String(bytes, Charsets.UTF_8)
@@ -2121,8 +2148,9 @@ class NodeClient(
         return BackupKeys.decodeApproveResult(String(bytes, Charsets.UTF_8))
     }
 
-    fun recentMessages(identity: Identity, userHex: String, limit: Int = 50): List<TinyMessage> {
-        val q = "user=$userHex&limit=$limit"
+    /** With [eachChat], also the newest message of every chat that has none among them. */
+    fun recentMessages(identity: Identity, userHex: String, limit: Int = 50, eachChat: Boolean = false): List<TinyMessage> {
+        val q = "user=$userHex&limit=$limit${if (eachChat) "&each_chat=1" else ""}"
         val (code, bytes) = openConnection("GET", "/messages/recent", q, identity, null, null)
         if (!(code == 200)) throw httpFailure("recent messages", bytes, code)
         return TinyMessage.parseList(bytes)

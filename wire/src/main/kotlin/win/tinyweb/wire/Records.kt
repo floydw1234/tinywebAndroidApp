@@ -116,9 +116,9 @@ object PayloadV2 {
 
 /**
  * In-memory group session state for one identity: own sender session per
- * group, receiver sessions per session id, plaintext cache (avoids replay
- * errors on refetch). Re-accepting shares + replaying in index order
- * rebuilds receivers after process restart.
+ * group, what opens each session's messages, and the texts already opened.
+ * After the app was closed the box gives it all back: the keys shared with
+ * this phone, and those this person saved, this phone's own among them.
  */
 class GroupSessions(private val me: Identity) {
     private val own = mutableMapOf<String, SenderSession>()
@@ -126,13 +126,20 @@ class GroupSessions(private val me: Identity) {
     private val receivers = mutableMapOf<String, ReceiverSession>()
     private val cache = mutableMapOf<String, GroupMessagePayload>()
 
+    /** From which message on each session is saved on the box. */
+    private val savedFrom = mutableMapOf<String, Long>()
+    private val notTaken = mutableSetOf<String>()
+    /** When the box was last asked for a session's keys. */
+    private val askedAt = mutableMapOf<String, Long>()
+
     @Synchronized
     fun ownSession(groupIdHex: String): SenderSession? = own[groupIdHex.lowercase()]
 
     /**
-     * Forgets this phone's own session for a group, so the next send starts
+     * Leaves this phone's own session for a group, so the next send starts
      * a fresh one shared with every device the box lists (iOS
      * `markGroupSessionStale`). For when the box answers [isSessionRetired].
+     * What was sent under it can still be read.
      */
     @Synchronized
     fun dropOwn(groupIdHex: String) {
@@ -149,6 +156,10 @@ class GroupSessions(private val me: Identity) {
         fun isSessionRetired(e: Throwable): Boolean =
             e is NodeHttpException && e.statusCode == 403 &&
                 (e.serverError ?: e.responseBody).contains("retired", ignoreCase = true)
+
+        /** The most sessions one request names. */
+        private const val AT_ONCE = 50
+        private const val ASK_AGAIN_AFTER_MS = 60_000L
     }
 
     @Synchronized
@@ -157,20 +168,28 @@ class GroupSessions(private val me: Identity) {
         own[key]?.let { return it to ownRoot[key]!! }
         val (s, root) = SenderSession.create(groupId, me.memberPubkey)
         own[key] = s; ownRoot[key] = root
+        receivers[Hex.encode(s.sessionId)] = ReceiverSession(groupId, s.sessionId, me.memberPubkey, root, senderDevice = me.devicePubkey)
         return s to root
     }
 
     /** Returns session id hex if newly accepted for us. */
     @Synchronized
     fun acceptShare(env: Envelope): String? {
+        val sHex = try { Hex.encode(GroupKeyShare.parse(env.payloadCiphertext).sessionId) } catch (e: Exception) { return null }
+        // One that opens everything is not looked at twice.
+        if (receivers[sHex]?.firstIndex == 0L) return sHex
         val opened = Chat.openShareEnvelope(env, me) ?: return null
         val (sessionId, rootKey) = opened
         val share = GroupKeyShare.parse(env.payloadCiphertext)
-        val sHex = Hex.encode(sessionId)
-        if (!receivers.containsKey(sHex)) {
-            receivers[sHex] = ReceiverSession(share.groupId, sessionId, share.senderMemberPubkey, rootKey)
-        }
+        take(ReceiverSession(share.groupId, sessionId, share.senderMemberPubkey, rootKey, senderDevice = share.senderDevicePubkey))
         return sHex
+    }
+
+    /** Takes a session this phone lacks, or one it has from an earlier message on. Never another key in place of a right one. */
+    private fun take(found: ReceiverSession) {
+        val id = Hex.encode(found.sessionId)
+        val held = receivers[id]
+        if (held == null || held.goesBackFurther(found)) receivers[id] = found
     }
 
     fun decrypt(msg: TinyMessage): String? = decryptPayload(msg)?.text
@@ -188,8 +207,6 @@ class GroupSessions(private val me: Identity) {
     @Synchronized
     fun decryptPayload(msg: TinyMessage): GroupMessagePayload? {
         cacheKey(msg).let { cache[it]?.let { p -> return p } }
-        // Own messages: re-derive by replaying own session keys is not
-        // possible after restart; cache only lives in-memory.
         val recv = receivers[Hex.encode(msg.sessionId)] ?: return null
         // The session's key says whose session it is, and the signature who
         // wrote the message. The name on the message must be that same person.
@@ -199,5 +216,66 @@ class GroupSessions(private val me: Identity) {
             val payload = GroupMessagePayload.parse(plain)
             cache[cacheKey(msg)] = payload; payload
         } catch (e: Exception) { null }
+    }
+
+    /** Whether this phone has no key for the message, which the box may still have for it. */
+    @Synchronized
+    fun lacksKey(msg: TinyMessage): Boolean =
+        cacheKey(msg) !in cache && receivers[Hex.encode(msg.sessionId)]?.lacks(msg.messageIndex) != false
+
+    /**
+     * Asks the box for the keys of these messages' sessions that this phone
+     * lacks: those shared with it, then those another phone of this person,
+     * or this one before it was closed, saved. Not again for a while: a box
+     * without them won't have them five seconds later.
+     */
+    fun fetchKeys(client: NodeClient, messages: Collection<TinyMessage>, nowMs: Long = System.currentTimeMillis()) {
+        val wanted = synchronized(this) {
+            messages.filter { lacksKey(it) }.map { Hex.encode(it.sessionId) }.distinct()
+                .filter { id -> askedAt[id]?.let { nowMs - it >= ASK_AGAIN_AFTER_MS } ?: true }
+                .onEach { askedAt[it] = nowMs }
+        }
+        try {
+            for (some in wanted.chunked(AT_ONCE)) {
+                for (share in client.contentRecent(me, me.deviceHex(), ContentTypes.GROUP_KEY_SHARE, 200, some)) acceptShare(share.envelope)
+                val missing = synchronized(this) { some.filter { receivers[it]?.firstIndex != 0L } }
+                if (missing.isNotEmpty()) takeSaved(client, missing)
+            }
+        } catch (e: Exception) {
+            // Not reached: the next look asks again.
+            synchronized(this) { wanted.forEach { askedAt.remove(it) } }
+            throw e
+        }
+    }
+
+    private fun takeSaved(client: NodeClient, sessions: List<String>) {
+        val asked = sessions.toSet()
+        for (envelope in client.savedGroupKeys(me, sessions)) {
+            val found = SavedGroupKey.open(envelope, me, asked) ?: continue
+            synchronized(this) { take(found); savedFrom[Hex.encode(found.sessionId)] = found.firstIndex }
+        }
+    }
+
+    /**
+     * Saves this phone's group keys on the box, sealed to the person's own
+     * key: for their next phone, and for this one once the app was closed,
+     * which holds them in memory only. Asks first what is there already.
+     */
+    fun saveKeys(client: NodeClient, now: Long = System.currentTimeMillis() / 1000) {
+        fun unsaved() = synchronized(this) {
+            receivers.filter { (id, session) -> id !in notTaken && (savedFrom[id] ?: Long.MAX_VALUE) > session.firstIndex }
+        }
+        for (some in unsaved().keys.filter { synchronized(this) { it !in savedFrom } }.chunked(AT_ONCE)) takeSaved(client, some)
+        for ((id, session) in unsaved()) {
+            val envelope = SavedGroupKey.envelope(session, me, now)
+            val taken = envelope != null && try {
+                client.submitContent(me, envelope); true
+            } catch (e: NodeHttpException) {
+                // 409: it has one that opens as much. An older box takes none.
+                if (e.statusCode !in 400..499) throw e
+                e.statusCode == 409
+            }
+            synchronized(this) { if (taken) savedFrom[id] = session.firstIndex else notTaken.add(id) }
+        }
     }
 }

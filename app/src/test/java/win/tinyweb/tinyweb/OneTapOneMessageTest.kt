@@ -77,10 +77,10 @@ class OneTapOneMessageTest {
 
     @Synchronized private fun keep(bytes: ByteArray) { if (kept.none { it.contentEquals(bytes) }) kept.add(bytes) }
 
-    /** The kept messages as the box lists them: each one as field 1. */
+    /** The kept messages as the box lists them, newest first: each one as field 1. */
     private fun listing(): ByteArray {
         val out = ByteArrayOutputStream()
-        for (m in kept) {
+        for (m in kept.reversed()) {
             out.write(0x0A)
             var n = m.size
             while (n >= 0x80) { out.write((n and 0x7F) or 0x80); n = n ushr 7 }

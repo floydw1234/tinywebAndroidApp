@@ -112,7 +112,12 @@ data class ChatLine(
     val delivery: Delivery? = null,
     /** Set on a text still in this phone's outbox: not yet in what the box lists. */
     val localId: String? = null,
+    /** This phone has no key for it. */
+    val lacksKey: Boolean = false,
 )
+
+/** How the page before the messages on screen is coming along. */
+enum class OlderLoad { IDLE, LOADING, FAILED }
 
 /** The words beneath your own message, as iOS Messages has them. */
 enum class Delivery(val words: String?) { SENDING(null), DELIVERED("Delivered"), NOT_DELIVERED("Not Delivered") }
@@ -238,6 +243,10 @@ data class UiState(
     val chatTitle: String = "", val chatContext: String = "", val chatGroup: NodeGroup? = null,
     val chatPartner: NodeUser? = null, val profileMember: NodeUser? = null,
     val chatLines: List<ChatLine> = emptyList(), val replyTo: ChatLine? = null,
+    /** Where the open chat goes on further back; empty at its beginning. */
+    val chatOlder: String = "", val chatOlderLoad: OlderLoad = OlderLoad.IDLE,
+    /** How many of [chatLines] were read by scrolling up. */
+    val chatLinesOnTop: Int = 0,
     val events: List<NodeClient.EventRow> = emptyList(),
     // RSVPs: latest answer per member for each event, by event id hex.
     val rsvpsByEvent: Map<String, List<NodeEventRsvp>> = emptyMap(),
@@ -585,7 +594,7 @@ fun isEventCreator(event: NodeClient.EventRow, myMemberHex: String?): Boolean =
 fun leftGroupState(state: UiState, groups: List<NodeGroup>, bulletin: NodeGroup?): UiState =
     state.copy(
         groups = groups, bulletin = bulletin,
-        chatGroup = null, chatPartner = null, chatLines = emptyList(), replyTo = null,
+        chatGroup = null, chatPartner = null, chatLines = emptyList(), chatOlder = "", chatLinesOnTop = 0, replyTo = null,
         screen = Screen.CHATS,
     )
 
@@ -1434,7 +1443,7 @@ class AppViewModel(
                 val effUsers = users ?: _state.value.members
                 val b = bulletin ?: _state.value.bulletin
                 val convs = _state.value.conversations
-                val recent = c.recentMessages(id, id.memberHex(), 100)
+                val recent = c.recentMessages(id, id.memberHex(), 100, eachChat = true)
                 val computed = mutableMapOf<String, Int>()
                 for (u in effUsers) {
                     if (u.pubkeyHex.equals(id.memberHex(), true)) continue

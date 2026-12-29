@@ -69,7 +69,7 @@ class GenuineSenderTest {
         assertEquals("m2", String(receiver.open(2, sent[2])))
         assertTrue(runCatching { receiver.open(1, ByteArray(40)) }.isFailure)
         for (index in listOf(1, 0, 3)) assertEquals("m$index", String(receiver.open(index.toLong(), sent[index])))
-        assertTrue("no message opens twice", runCatching { receiver.open(3, sent[3]) }.isFailure)
+        assertEquals("an old chat is read again and again", "m3", String(receiver.open(3, sent[3])))
     }
 
     @Test
